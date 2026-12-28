@@ -3,9 +3,11 @@
 
 use std::ops::Range;
 
-/// Thumbnails are at most this large. GPUI packs images up to 512 px into
-/// shared textures; a larger one costs a texture of its own.
-const MAX_THUMB_PX: u32 = 512;
+/// GPUI packs images up to this size into shared textures. A larger one costs
+/// a texture of its own, so it is only for large cells.
+const SHARED_THUMB_PX: u32 = 512;
+/// The size of the images from the server.
+const MAX_THUMB_PX: u32 = 800;
 /// Thumbnail sizes are multiples of this, so that a small change of the
 /// window width does not decode all images again.
 const THUMB_STEP_PX: u32 = 128;
@@ -19,13 +21,6 @@ pub struct Grid {
 }
 
 impl Grid {
-    /// The grid that fills `width` with cells of at least `min_cell`.
-    pub fn fit(width: f32, min_cell: f32, gap: f32) -> Self {
-        let columns = (((width + gap) / (min_cell + gap)).floor() as usize).max(1);
-        let cell = ((width - gap * (columns - 1) as f32) / columns as f32).max(1.0);
-        Self { columns, cell, gap }
-    }
-
     pub fn rows(&self, items: usize) -> usize {
         items.div_ceil(self.columns)
     }
@@ -42,9 +37,13 @@ impl Grid {
 
     /// The thumbnail size to decode for this cell, in pixels.
     pub fn thumb_px(&self, scale: f32) -> u32 {
-        ((self.cell * scale).ceil() as u32)
-            .next_multiple_of(THUMB_STEP_PX)
-            .min(MAX_THUMB_PX)
+        let side = (self.cell * scale).ceil() as u32;
+        // A little too small is not visible.
+        if side > SHARED_THUMB_PX / 4 * 5 {
+            MAX_THUMB_PX
+        } else {
+            side.next_multiple_of(THUMB_STEP_PX).min(SHARED_THUMB_PX)
+        }
     }
 }
 
@@ -75,16 +74,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_cells_fill_the_width() {
-        for width in [100.0, 640.0, 1279.0, 2560.0] {
-            let grid = Grid::fit(width, 200.0, 16.0);
-            let used = grid.cell * grid.columns as f32 + 16.0 * (grid.columns - 1) as f32;
-            assert!((used - width).abs() < 0.01, "{width}: {used}");
-            assert!(grid.cell >= 200.0 || grid.columns == 1);
-        }
-    }
-
-    #[test]
     fn rows_and_items() {
         let grid = Grid {
             columns: 4,
@@ -106,7 +95,8 @@ mod tests {
         };
         assert_eq!(grid(200.0).thumb_px(1.0), 256);
         assert_eq!(grid(200.0).thumb_px(2.0), 512);
-        assert_eq!(grid(900.0).thumb_px(2.0), 512);
+        assert_eq!(grid(300.0).thumb_px(2.0), 512);
+        assert_eq!(grid(400.0).thumb_px(2.0), 800);
     }
 
     #[test]

@@ -39,7 +39,7 @@ const TABLES: &str = "BEGIN;
 
 /// Each upgrade is one version more. The offline copy is in this database, so
 /// a change of the tables is a new line here, and never a change of an old one.
-const UPGRADES: [&str; 2] = [
+const UPGRADES: [&str; 3] = [
     // The full JSON of a page. Without the ETag, the server sends it again.
     "ALTER TABLE pages ADD COLUMN raw BLOB;
      UPDATE pages SET etag = NULL;
@@ -57,6 +57,8 @@ const UPGRADES: [&str; 2] = [
          PRIMARY KEY (channel, block)
      ) WITHOUT ROWID;
      CREATE INDEX originals_url ON originals (url);",
+    // A setting can have a value.
+    "ALTER TABLE settings ADD COLUMN value REAL;",
 ];
 
 /// An edit of a block possibly does not change the date of its channel. Thus
@@ -265,6 +267,28 @@ impl Store {
             .query_row("SELECT 1 FROM settings WHERE name = ?1", [name], |_| Ok(()))
             .optional()
             .map(|row| row.is_some())
+    }
+
+    /// The size of the blocks that the user selected.
+    pub fn block_size(&self) -> Result<Option<f32>> {
+        let row = self
+            .db()
+            .query_row(
+                "SELECT value FROM settings WHERE name = 'block size'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(row.flatten())
+    }
+
+    pub fn set_block_size(&self, size: f32) -> Result<()> {
+        self.db()
+            .execute(
+                "REPLACE INTO settings (name, value) VALUES ('block size', ?1)",
+                [size],
+            )
+            .map(|_| ())
     }
 
     /// True when the user wants an offline copy of the channels.
@@ -709,5 +733,8 @@ mod tests {
         assert_eq!(store.etag(MY_CHANNELS, 1).unwrap(), None);
         assert!(!store.sync_is_on().unwrap());
         store.save_page(0, "a", 1, &list(&[]), b"x").unwrap();
+        assert_eq!(store.block_size().unwrap(), None);
+        store.set_block_size(150.5).unwrap();
+        assert_eq!(store.block_size().unwrap(), Some(150.5));
     }
 }

@@ -12,8 +12,11 @@ mod scrollbar;
 mod secrets;
 mod settings;
 mod sidebar;
+mod slider;
+mod system;
 mod theme;
 mod thumbs;
+mod zoom;
 
 use std::path::{Path, PathBuf};
 use std::process;
@@ -28,7 +31,7 @@ use gpui::{
 
 use crate::browser::{
     Back, Bottom, Browser, OpenPalette, OpenSettings, PageDown, PageUp, Paste, Quit, Refresh,
-    ShowDataFolder, SignIn, SignOut, ToggleSidebar, ToggleSync, Top, ZoomIn, ZoomOut,
+    ShowDataFolder, SignIn, SignOut, ToggleSidebar, ToggleSync, Top, ZoomIn, ZoomOut, ZoomReset,
 };
 
 /// A shortcut with ⌘ on macOS and Ctrl on the other systems.
@@ -208,6 +211,7 @@ fn commands(cx: &mut App) {
             MenuItem::action("Show or Hide the Sidebar", ToggleSidebar),
             MenuItem::action("Larger Blocks", ZoomIn),
             MenuItem::action("Smaller Blocks", ZoomOut),
+            MenuItem::action("Default Block Size", ZoomReset),
         ]),
     ]);
 }
@@ -236,6 +240,7 @@ fn shortcuts() -> Vec<KeyBinding> {
         KeyBinding::new(main_key!("="), ZoomIn, None),
         KeyBinding::new(main_key!("+"), ZoomIn, None),
         KeyBinding::new(main_key!("-"), ZoomOut, None),
+        KeyBinding::new(main_key!("0"), ZoomReset, None),
         KeyBinding::new(main_key!(","), OpenSettings, None),
         KeyBinding::new(main_key!("shift-p"), OpenPalette, None),
         KeyBinding::new("space", PageDown, Some("Grid")),

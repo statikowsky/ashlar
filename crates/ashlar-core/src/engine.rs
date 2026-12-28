@@ -265,6 +265,19 @@ impl Engine {
         self.in_background(|shared| shared.measure_originals());
     }
 
+    /// The size of the blocks from the last time, in points.
+    pub fn block_size(&self) -> Option<f32> {
+        self.shared.store.block_size().ok().flatten()
+    }
+
+    pub fn save_block_size(&self, size: f32) {
+        self.in_background(move |shared| {
+            if let Err(error) = shared.store.set_block_size(size) {
+                eprintln!("ashlar: the block size is not saved: {error}");
+            }
+        });
+    }
+
     pub fn sync_is_on(&self) -> bool {
         self.shared.sync.is_on()
     }

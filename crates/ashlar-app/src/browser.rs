@@ -16,19 +16,23 @@ use ashlar_core::{
 };
 use async_channel::Receiver;
 use gpui::{
-    Action, Context, Entity, FocusHandle, Focusable, IntoElement, KeyContext, MouseButton,
-    ParentElement, PromptLevel, Render, SharedString, StyleRefinement, Styled,
-    UniformListScrollHandle, Window, actions, div, point, prelude::*, px, uniform_list,
+    Action, Context, DispatchPhase, Entity, FocusHandle, Focusable, HitboxBehavior, IntoElement,
+    KeyContext, MouseButton, ParentElement, PinchEvent, Pixels, Point, PromptLevel, Render,
+    ScrollEvent, SharedString, StyleRefinement, Styled, TouchPhase, UniformListScrollHandle,
+    Window, actions, canvas, div, point, prelude::*, px, uniform_list,
 };
 
-use crate::cell::{self, CAPTION};
+use crate::cell::{self, Sides};
 use crate::palette::{self, Choice, Palette};
 use crate::scrollbar::Scrollbar;
 use crate::secrets;
 use crate::settings::{Mark, Settings};
 use crate::sidebar::{self, OpenChannel, Sidebar};
+use crate::slider::{Slide, Slider};
+use crate::system;
 use crate::theme::Theme;
 use crate::thumbs::Thumbs;
+use crate::zoom::{At, GAP, Layout, Space, Zoom, row_height};
 
 actions!(
     ashlar,
@@ -38,6 +42,7 @@ actions!(
         Refresh,
         ZoomIn,
         ZoomOut,
+        ZoomReset,
         PageUp,
         PageDown,
         Top,
@@ -54,7 +59,6 @@ actions!(
     ]
 );
 
-const GAP: f32 = 20.0;
 const MARGIN: f32 = 24.0;
 const HEADER: f32 = 48.0;
 /// The space for the window buttons of macOS, which are inside the header.
@@ -63,9 +67,13 @@ const WINDOW_BUTTONS: f32 = if cfg!(target_os = "macos") {
 } else {
     MARGIN
 };
-/// The smallest cell of each zoom step, in points.
-const ZOOM: [f32; 5] = [110.0, 160.0, 210.0, 300.0, 440.0];
-const DEFAULT_ZOOM: usize = 2;
+/// A narrower header has no space for the slider.
+const SLIDER_SPACE: f32 = 460.0;
+/// How fast the mouse wheel changes the size.
+const WHEEL_SPEED: f32 = 0.004;
+/// The trackpad sends scroll events after the fingers left it. Those of a
+/// zoom must not scroll the grid. A longer pause is a new scroll.
+const MOMENTUM_PAUSE: Duration = Duration::from_millis(100);
 /// A drag of the scrollbar passes many pages. Ashlar asks the server only
 /// when the mouse stops for this time, because the server limits requests.
 const DRAG_PAUSE: Duration = Duration::from_millis(120);
@@ -98,8 +106,15 @@ pub struct Browser {
     drag: (Range<usize>, Instant),
     /// A scroll position to set when the content is there.
     restore: Option<f32>,
+    /// The grid of this frame, and its place.
     grid: Grid,
-    zoom: usize,
+    space: Space,
+    zoom: Zoom,
+    slider: Slider,
+    /// The last scroll event that changed the size.
+    wheel: Option<Instant>,
+    /// The size of the images that the grid needs, in pixels.
+    px: u32,
     visible: Range<usize>,
     /// The last request to the engine; the same one is not sent twice.
     asked: Option<(Range<usize>, u32, bool)>,
@@ -145,6 +160,7 @@ impl Browser {
             }
         })
         .detach();
+        let zoom = Zoom::new(engine.block_size());
         Self {
             engine,
             events,
@@ -157,8 +173,20 @@ impl Browser {
             scrollbar: Scrollbar::default(),
             drag: (0..0, Instant::now()),
             restore: None,
-            grid: Grid::fit(1.0, 1.0, GAP),
-            zoom: DEFAULT_ZOOM,
+            grid: Grid {
+                columns: 1,
+                cell: 1.0,
+                gap: GAP,
+            },
+            space: Space {
+                width: 1.0,
+                height: 1.0,
+                items: 0,
+            },
+            zoom,
+            slider: Slider::default(),
+            wheel: None,
+            px: 0,
             visible: 0..0,
             asked: None,
             down: true,
@@ -199,6 +227,7 @@ impl Browser {
         self.message = None;
         self.visible = 0..0;
         self.asked = None;
+        self.zoom.stop();
         self.set_scroll_top(0.0);
         self.restore = (scroll > 0.0).then_some(scroll);
         cx.notify();
@@ -386,7 +415,7 @@ impl Browser {
     }
 
     fn row_height(&self) -> f32 {
-        self.grid.cell + CAPTION + GAP
+        row_height(self.grid)
     }
 
     pub fn scroll_top(&self) -> f32 {
@@ -402,36 +431,44 @@ impl Browser {
     }
 
     pub fn max_scroll_top(&self) -> f32 {
-        self.scroll
-            .0
-            .borrow()
-            .base_handle
-            .max_offset()
-            .y
-            .as_f32()
-            .abs()
+        let rows = self.grid.rows(self.channel.len());
+        (rows as f32 * self.row_height() - self.space.height).max(0.0)
     }
 
     /// Calculates the grid for this frame. The first visible item stays at
-    /// the top when the number of columns changes.
-    fn layout(&mut self, window: &Window) {
+    /// the top when the number of columns changes with the window.
+    fn layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let size = window.viewport_size();
-        let width = size.width.as_f32() - self.sidebar_width() - 2.0 * MARGIN;
-        let height = size.height.as_f32() - HEADER;
-        let old_height = self.row_height();
-        let old_row = self.scroll_top() / old_height;
-        let first = old_row as usize * self.grid.columns;
-        let grid = Grid::fit(width, ZOOM[self.zoom], GAP);
-        if grid != self.grid {
-            self.grid = grid;
-            self.set_scroll_top((grid.row_of(first) as f32 + old_row.fract()) * self.row_height());
+        self.space = Space {
+            width: size.width.as_f32() - self.sidebar_width() - 2.0 * MARGIN,
+            height: size.height.as_f32() - HEADER,
+            items: self.channel.len(),
+        };
+        if let Some(layout) = self.zoom.frame(self.space, Instant::now()) {
+            self.put(layout);
+            if !self.zoom.is_moving() {
+                self.engine.save_block_size(self.zoom.wish());
+            }
+        }
+        if self.zoom.needs_frames() {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
+        if !self.zoom.is_moving() {
+            let old_row = self.scroll_top() / self.row_height();
+            let first = old_row as usize * self.grid.columns;
+            let grid = self.zoom.grid_at_rest(self.space);
+            if grid != self.grid {
+                self.grid = grid;
+                let row = grid.row_of(first) as f32 + old_row.fract();
+                self.set_scroll_top(row * self.row_height());
+            }
         }
         if let Some(top) = self.restore.take_if(|_| !self.channel.is_empty()) {
             self.set_scroll_top(top);
         }
         let row = self.row_height();
         let top = self.scroll_top().max(0.0);
-        let rows = (top / row) as usize..((top + height) / row).ceil() as usize;
+        let rows = (top / row) as usize..((top + self.space.height) / row).ceil() as usize;
         let visible = self.grid.items(rows, self.channel.len());
         if visible.start != self.visible.start {
             self.down = visible.start > self.visible.start;
@@ -439,8 +476,78 @@ impl Browser {
         self.visible = visible;
     }
 
-    /// False while a drag of the scrollbar moves.
+    fn put(&mut self, layout: Layout) {
+        self.grid = layout.grid;
+        self.set_scroll_top(layout.top);
+    }
+
+    /// The zoom, its space and the scroll position, for a new gesture.
+    fn zoom(&mut self, cx: &mut Context<Self>) -> (&mut Zoom, Space, f32, Instant) {
+        let top = self.scroll_top();
+        self.zoom.smooth = !cx.reduce_motion() && !system::reduces_motion();
+        cx.notify();
+        (&mut self.zoom, self.space, top, Instant::now())
+    }
+
+    pub fn zoom_step(&mut self, step: isize, cx: &mut Context<Self>) {
+        let (zoom, space, top, now) = self.zoom(cx);
+        zoom.step(step, space, top, now);
+    }
+
+    fn zoom_reset(&mut self, _: &ZoomReset, _: &mut Window, cx: &mut Context<Self>) {
+        let (zoom, space, top, now) = self.zoom(cx);
+        zoom.reset(space, top, now);
+    }
+
+    pub fn slide(&mut self, slide: Slide, cx: &mut Context<Self>) {
+        let (zoom, space, top, now) = self.zoom(cx);
+        match slide {
+            Slide::To(part) => zoom.slide(part, space, top, now),
+            Slide::End => zoom.release(now),
+        }
+    }
+
+    pub fn pinch(&mut self, event: &PinchEvent, at: At, cx: &mut Context<Self>) {
+        let (zoom, space, top, now) = self.zoom(cx);
+        zoom.pinch(1.0 + event.delta, at, space, top, now);
+        if matches!(event.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+            zoom.release(now);
+        }
+    }
+
+    /// A scroll with ⌘ or Ctrl changes the size. Gives true when the list
+    /// must not get the event.
+    fn wheel(&mut self, event: &ScrollEvent, at: At, line: Pixels, cx: &mut Context<Self>) -> bool {
+        let distance = event.delta.pixel_delta(line).y.as_f32();
+        let now = Instant::now();
+        if event.modifiers.secondary(cx) {
+            self.wheel = Some(now);
+            let (zoom, space, top, now) = self.zoom(cx);
+            zoom.wheel((distance * WHEEL_SPEED).exp(), at, space, top, now);
+            return true;
+        }
+        let old = self.wheel.take_if(|old| now - *old > MOMENTUM_PAUSE);
+        let same_scroll = event.delta.precise() && event.touch_phase != TouchPhase::Started;
+        if old.is_none()
+            && same_scroll
+            && let Some(wheel) = &mut self.wheel
+        {
+            *wheel = now;
+            return true;
+        }
+        if self.zoom.is_moving() {
+            self.zoom.pan(distance);
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    /// False while the user drags the scrollbar or changes the size.
     fn rests(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.zoom.is_held() {
+            return false;
+        }
         if !self.scrollbar.is_dragging() {
             return true;
         }
@@ -458,7 +565,12 @@ impl Browser {
 
     /// Tells the engine what the screen needs.
     fn ask(&mut self, scale: f32, cx: &mut Context<Self>) {
-        let px = self.grid.thumb_px(scale);
+        // A gesture passes many sizes. The images load again only for the last.
+        if self.px == 0 || !self.zoom.is_held() {
+            self.px = self.zoom.grid_at_rest(self.space).thumb_px(scale);
+            self.thumbs.want(self.px);
+        }
+        let px = self.px;
         let rests = self.rests(cx);
         let ask = Some((self.visible.clone(), px, rests));
         if self.asked == ask {
@@ -476,7 +588,7 @@ impl Browser {
             .filter_map(|index| {
                 let thumb = self.channel.item(index)?.thumb.as_ref()?;
                 let key = ThumbKey::new(&thumb.url);
-                self.thumbs.needs(key, px).then(|| ThumbJob {
+                self.thumbs.needs(key).then(|| ThumbJob {
                     key,
                     url: thumb.url.clone(),
                     px,
@@ -602,6 +714,7 @@ impl Browser {
             ("Refresh", Box::new(Refresh)),
             ("Larger Blocks", Box::new(ZoomIn)),
             ("Smaller Blocks", Box::new(ZoomOut)),
+            ("Default Block Size", Box::new(ZoomReset)),
             ("Go to the Top", Box::new(Top)),
             ("Go to the End", Box::new(Bottom)),
             ("Settings", Box::new(OpenSettings)),
@@ -706,17 +819,16 @@ impl Browser {
         cx.notify();
     }
 
-    fn zoom(&mut self, step: isize, cx: &mut Context<Self>) {
-        self.zoom = self.zoom.saturating_add_signed(step).min(ZOOM.len() - 1);
-        cx.notify();
-    }
-
     fn scroll_by(&mut self, screens: f32, window: &Window, cx: &mut Context<Self>) {
         let screen = window.viewport_size().height.as_f32() - HEADER - self.row_height() / 2.0;
         self.scroll_to(self.scroll_top() + screens * screen, cx);
     }
 
     fn scroll_to(&mut self, top: f32, cx: &mut Context<Self>) {
+        if let Some(layout) = self.zoom.stop() {
+            self.put(layout);
+            self.engine.save_block_size(self.zoom.wish());
+        }
         self.set_scroll_top(top.clamp(0.0, self.max_scroll_top()));
         cx.notify();
     }
@@ -760,7 +872,92 @@ impl Browser {
             .child(div().flex_1())
             .children(self.hidden_progress(theme))
             .children(right.map(|text| div().flex_none().text_color(theme.text_muted).child(text)))
+            .children(self.zoom_control(theme, cx))
             .children(self.sign_in_button(theme, cx))
+    }
+
+    /// The slider for the size, between a small and a large square.
+    fn zoom_control(
+        &self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let grid = self.sign_in == SignInPanel::Closed
+            && !self.settings_open
+            && !self.channel.is_empty()
+            && self.space.width >= SLIDER_SPACE;
+        let part = self.zoom.part(self.space).filter(|_| grid)?;
+        let (muted, text) = (theme.text_muted, theme.text);
+        let square = |id: &'static str, side: f32, step: isize| {
+            div()
+                .id(id)
+                .debug_selector(|| id.into())
+                .group(id)
+                .size(px(28.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| this.zoom_step(step, cx)))
+                .child(
+                    div()
+                        .size(px(side))
+                        .border_1()
+                        .border_color(muted)
+                        .group_hover(id, move |style| style.border_color(text)),
+                )
+        };
+        let browser = cx.weak_entity();
+        let slide = move |slide, cx: &mut gpui::App| {
+            let _ = browser.update(cx, |this, cx| this.slide(slide, cx));
+        };
+        let control = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            // The large square is in line with the edge of the grid.
+            .mr(px(-8.0))
+            .child(square("smaller", 7.0, -1))
+            .child(self.slider.show(part, slide, theme))
+            .child(square("larger", 12.0, 1));
+        Some(control)
+    }
+
+    /// Takes the pinch and the scroll events before the list gets them.
+    fn sensor(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let browser = cx.weak_entity();
+        canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |bounds, hitbox, window, _| {
+                let at = move |position: Point<Pixels>| {
+                    let place = position - bounds.origin;
+                    At::Point(place.x.as_f32() - MARGIN, place.y.as_f32())
+                };
+                window.on_mouse_event({
+                    let (browser, hitbox) = (browser.clone(), hitbox.clone());
+                    move |event: &PinchEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Capture && hitbox.should_handle_scroll(window) {
+                            let at = at(event.position);
+                            let _ = browser.update(cx, |this, cx| this.pinch(event, at, cx));
+                            cx.stop_propagation();
+                        }
+                    }
+                });
+                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture && hitbox.should_handle_scroll(window) {
+                        let (at, line) = (at(event.position), window.line_height());
+                        let taken = browser.update(cx, |this, cx| this.wheel(event, at, line, cx));
+                        if taken.unwrap_or(false) {
+                            cx.stop_propagation();
+                        }
+                    }
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
     }
 
     /// The progress of the offline copy, when the sidebar cannot show it.
@@ -835,31 +1032,62 @@ impl Browser {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let side = self.grid.cell;
         let items = self.grid.items(row..row + 1, self.channel.len());
+        let sides = Sides {
+            cell: self.grid.cell,
+            text: self.grid.cell,
+        };
         div()
             .h(px(self.row_height()))
             .px(px(MARGIN))
             .flex()
             .gap(px(GAP))
-            .children(items.map(|index| {
-                let cell = div().id(index).w(px(side)).flex_none();
-                let Some(item) = self.channel.item(index).cloned() else {
-                    self.missing += 1;
-                    return cell.child(div().size(px(side)).bg(theme.empty));
-                };
-                let key = item.thumb.as_ref().map(|thumb| ThumbKey::new(&thumb.url));
-                let image = key.and_then(|key| self.thumbs.draw(key));
-                self.missing += usize::from(key.is_some() && image.is_none());
-                let line = theme.line_hover;
-                cell.cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.click(index, cx)))
-                    .child(
-                        cell::square(&item, image, side, theme)
-                            .hover(|style| style.border_color(line)),
-                    )
-                    .child(cell::caption(&item, theme))
-            }))
+            .children(items.map(|index| self.block(index, sides, theme, cx)))
+    }
+
+    /// One block with its caption.
+    fn block(
+        &mut self,
+        index: usize,
+        sides: Sides,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let cell = div().id(index).w(px(sides.cell)).flex_none();
+        let Some(item) = self.channel.item(index).cloned() else {
+            self.missing += 1;
+            return cell.child(div().size(px(sides.cell)).bg(theme.empty));
+        };
+        let key = item.thumb.as_ref().map(|thumb| ThumbKey::new(&thumb.url));
+        let image = key.and_then(|key| self.thumbs.draw(key));
+        self.missing += usize::from(key.is_some() && image.is_none());
+        let line = theme.line_hover;
+        cell.cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| this.click(index, cx)))
+            .child(cell::square(&item, image, sides, theme).hover(|style| style.border_color(line)))
+            .child(cell::caption(&item, sides, theme))
+    }
+
+    /// The blocks in a zoom: each one has its own place.
+    fn moving_blocks(&mut self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        self.missing = 0;
+        let sides = Sides {
+            cell: self.grid.cell,
+            text: self.zoom.grid_at_rest(self.space).cell,
+        };
+        let blocks = self.zoom.blocks(Instant::now()).into_iter();
+        let blocks = blocks.map(|(index, x, y)| {
+            self.block(index, sides, theme, cx)
+                .absolute()
+                .left(px(MARGIN + x))
+                .top(px(y))
+        });
+        div()
+            .debug_selector(|| "moving".into())
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .children(blocks)
     }
 
     fn body(&mut self, theme: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -898,7 +1126,19 @@ impl Browser {
         }
         let rows = self.grid.rows(self.channel.len());
         let theme = *theme;
-        let scrollbar = self.scrollbar.show(&self.scroll, cx.entity_id(), &theme);
+        let max = self.max_scroll_top();
+        let scrollbar = self
+            .scrollbar
+            .show(&self.scroll, Some(max), cx.entity_id(), &theme);
+        let body = div().relative().flex_1().min_h_0();
+        if self.zoom.is_moving() {
+            let blocks = self.moving_blocks(&theme, cx).into_any_element();
+            return body
+                .child(blocks)
+                .child(self.sensor(cx))
+                .child(scrollbar)
+                .into_any_element();
+        }
         let list = uniform_list(
             "grid",
             rows,
@@ -912,11 +1152,8 @@ impl Browser {
             }),
         )
         .track_scroll(&self.scroll);
-        div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .child(list.size_full())
+        body.child(list.size_full())
+            .child(self.sensor(cx))
             .child(scrollbar)
             .into_any_element()
     }
@@ -932,8 +1169,8 @@ impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(window);
         self.take_events(window, cx);
-        self.thumbs.begin_frame();
-        self.layout(window);
+        self.thumbs.begin_frame(window);
+        self.layout(window, cx);
         self.ask(window.scale_factor(), cx);
         let sidebar = (self.sidebar_width() > 0.0)
             .then(|| self.sidebar.clone())
@@ -972,8 +1209,9 @@ impl Render for Browser {
             .on_action(cx.listener(|this, _: &ShowDataFolder, _, cx| {
                 cx.reveal_path(this.engine.data());
             }))
-            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(1, cx)))
-            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(-1, cx)))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_step(1, cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_step(-1, cx)))
+            .on_action(cx.listener(Self::zoom_reset))
             .on_action(
                 cx.listener(|this, _: &PageDown, window, cx| this.scroll_by(1.0, window, cx)),
             )
@@ -1021,6 +1259,11 @@ mod tests {
     use ashlar_core::{ChannelInfo, Config, Visibility};
     use gpui::{ClipboardItem, Modifiers, TestAppContext, VisualTestContext, size};
 
+    const MAIN_KEY: &str = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
     const PALETTE: &str = if cfg!(target_os = "macos") {
         "cmd-shift-p"
     } else {
@@ -1194,8 +1437,111 @@ mod tests {
         assert_eq!(top(cx), 0.0);
         cx.dispatch_action(ToggleSidebar);
         assert_eq!(columns(cx), 5);
-        cx.dispatch_action(ZoomIn);
+        for (key, after) in [("=", 4), ("=", 3), ("-", 4), ("-", 5), ("-", 6), ("0", 5)] {
+            cx.simulate_keystrokes(&format!("{MAIN_KEY}-{key}"));
+            assert_eq!(columns(cx), after);
+        }
+        wait_for_zoom(&browser, cx);
+        assert_eq!(columns(cx), 5);
+    }
+
+    /// Draws frames until the blocks are at rest.
+    fn wait_for_zoom(browser: &Entity<Browser>, cx: &mut VisualTestContext) {
+        let start = Instant::now();
+        while browser.read_with(cx, |browser, _| browser.zoom.is_moving()) {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+            browser.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
+    fn a_pinch_and_a_scroll_with_the_key_change_the_size(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        sign_in(&browser, cx);
+        paste("some-channel", cx);
+        fill(&browser, 500, cx);
+        let side = |cx: &mut VisualTestContext| browser.read_with(cx, |b, _| b.grid.cell);
+        let top = |cx: &mut VisualTestContext| browser.read_with(cx, |b, _| b.scroll_top());
+        let columns = |cx: &mut VisualTestContext| browser.read_with(cx, |b, _| b.grid.columns);
+        let position = point(px(700.0), px(400.0));
+        let start = side(cx);
+        let pinch = |delta: f32, phase, cx: &mut VisualTestContext| {
+            cx.simulate_event(PinchEvent {
+                position,
+                delta,
+                phase,
+                ..Default::default()
+            });
+        };
+        pinch(0.0, TouchPhase::Started, cx);
+        pinch(0.05, TouchPhase::Moved, cx);
+        let moving = cx.debug_bounds("moving").unwrap();
+        assert_eq!(
+            moving.size,
+            size(px(1280.0 - sidebar::WIDTH), px(840.0 - HEADER))
+        );
+        // The blocks follow the fingers, and do not wait for a full step.
+        assert!((side(cx) - start * 1.05).abs() < 0.5);
+        assert_eq!(columns(cx), 4);
+        pinch(0.3, TouchPhase::Moved, cx);
         assert_eq!(columns(cx), 3);
+        pinch(0.0, TouchPhase::Ended, cx);
+        wait_for_zoom(&browser, cx);
+        assert_eq!(columns(cx), 3);
+
+        let scroll = |y: f32, modifiers, cx: &mut VisualTestContext| {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(y))),
+                modifiers,
+                ..Default::default()
+            });
+        };
+        let key = cx.update(|_, cx| Modifiers::secondary_key(cx));
+        scroll(-200.0, key, cx);
+        wait_for_zoom(&browser, cx);
+        assert!(columns(cx) > 3);
+        assert_eq!(top(cx), 0.0);
+        // The rest of a zoom does not scroll. A new scroll does.
+        scroll(-1.0, key, cx);
+        scroll(-90.0, Modifiers::default(), cx);
+        wait_for_zoom(&browser, cx);
+        assert_eq!(top(cx), 0.0);
+        std::thread::sleep(MOMENTUM_PAUSE * 2);
+        scroll(-90.0, Modifiers::default(), cx);
+        assert_eq!(top(cx), 90.0);
+    }
+
+    #[gpui::test]
+    fn the_slider_changes_the_size(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        sign_in(&browser, cx);
+        assert!(cx.debug_bounds("larger").is_none());
+        paste("some-channel", cx);
+        fill(&browser, 500, cx);
+        let columns = |cx: &mut VisualTestContext| browser.read_with(cx, |b, _| b.grid.columns);
+        let larger = cx.debug_bounds("larger").unwrap();
+        let smaller = cx.debug_bounds("smaller").unwrap();
+        cx.simulate_click(larger.center(), Modifiers::default());
+        assert_eq!(columns(cx), 3);
+        cx.simulate_click(smaller.center(), Modifiers::default());
+        assert_eq!(columns(cx), 4);
+        // A press at the left end of the track, and a drag to the right end.
+        let left = point(smaller.right() + px(2.0), smaller.center().y);
+        let right = point(larger.left() - px(2.0), left.y);
+        cx.simulate_mouse_down(left, MouseButton::Left, Modifiers::default());
+        assert_eq!(columns(cx), 8);
+        cx.simulate_mouse_move(right, MouseButton::Left, Modifiers::default());
+        assert_eq!(columns(cx), 2);
+        assert!(browser.read_with(cx, |browser, _| browser.zoom.is_held()));
+        cx.simulate_mouse_up(right, MouseButton::Left, Modifiers::default());
+        assert!(!browser.read_with(cx, |browser, _| browser.zoom.is_moving()));
+        // The settings page has no blocks.
+        cx.dispatch_action(OpenSettings);
+        assert!(cx.debug_bounds("larger").is_none());
     }
 
     #[gpui::test]

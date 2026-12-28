@@ -53,6 +53,8 @@ The terms of Are.na restrict automated downloads, so do not make this faster or 
 | ⌘⇧P | Command palette: commands, your channels, and links |
 | ⌘, | Settings |
 | ⌘+ and ⌘- | Larger and smaller blocks |
+| ⌘0 | Default block size |
+| Pinch, or ⌘ and scroll | Change the block size smoothly |
 | ⌘R | Refresh |
 | Space, ⇧Space, Home, End | Scroll |
 

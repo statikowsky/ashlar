@@ -1,4 +1,5 @@
-//! `--measure`: the start time and the frame times of a fast scroll, on a
+//! `--measure`: the start time and the frame times of a fast scroll and of a
+//! zoom, on a
 //! made-up channel. `--shot`: a picture of the window. Both run in a ghost
 //! window, so they do not disturb the user.
 
@@ -11,9 +12,10 @@ use ashlar_core::thumbs::DiskCache;
 use ashlar_core::{
     Account, ChannelInfo, ChannelState, Item, Kind, PER_PAGE, Thumb, ThumbKey, Visibility,
 };
-use gpui::{App, Entity, Window};
+use gpui::{App, Entity, PinchEvent, TouchPhase, Window};
 
 use crate::browser::Browser;
+use crate::zoom::At;
 
 const ITEMS: usize = 3000;
 /// Different pictures; the items share their contents, not their files.
@@ -21,6 +23,11 @@ const PICTURES: usize = 32;
 /// Points in one second: about four screens.
 const SPEED: f32 = 3000.0;
 const SCROLL_TIME: Duration = Duration::from_secs(6);
+/// Two fingers go to the smallest blocks, to the largest ones, and back. Then
+/// the keys do the same.
+const PINCH_TIME: f32 = 4.0;
+const KEYS: [isize; 12] = [-1, -1, -1, -1, 1, 1, 1, 1, 1, 1, -1, -1];
+const KEY_TIME: f32 = 0.25;
 const FILL_LIMIT: Duration = Duration::from_secs(20);
 
 /// A channel of images, with its image files in the cache `dir`.
@@ -117,6 +124,10 @@ struct Run {
     frames: Vec<f32>,
     /// The frames that drew a cell without its image: number and time.
     late: Vec<(usize, usize)>,
+    zoom_frames: Vec<f32>,
+    zoom_late: Vec<(usize, usize)>,
+    /// The number of keys until now.
+    keys: usize,
 }
 
 /// Measures, prints one line, and quits.
@@ -131,6 +142,9 @@ pub fn run(browser: Entity<Browser>, start: Instant, window: &mut Window, _: &mu
             last: now,
             frames: Vec::new(),
             late: Vec::new(),
+            zoom_frames: Vec::new(),
+            zoom_late: Vec::new(),
+            keys: 0,
         };
         step(Rc::new(RefCell::new(run)), window);
     });
@@ -163,6 +177,10 @@ impl Run {
             }
             return false;
         };
+        if now - filled > SCROLL_TIME {
+            let zoom = (now - filled - SCROLL_TIME).as_secs_f32();
+            return self.zoom_frame(zoom, time.as_secs_f32(), missing, cx);
+        }
         self.frames.push(time.as_secs_f32() * 1000.0);
         if missing > 0 {
             self.late.push((self.frames.len(), missing));
@@ -170,29 +188,66 @@ impl Run {
         self.browser.update(cx, |browser, _| {
             browser.set_scroll_top(browser.scroll_top() + SPEED * time.as_secs_f32());
         });
-        now - filled > SCROLL_TIME
+        false
+    }
+
+    fn zoom_frame(&mut self, at: f32, time: f32, missing: usize, cx: &mut App) -> bool {
+        self.zoom_frames.push(time * 1000.0);
+        if missing > 0 {
+            self.zoom_late.push((self.zoom_frames.len(), missing));
+        }
+        let key = ((at - PINCH_TIME) / KEY_TIME) as usize;
+        self.browser.update(cx, |browser, cx| {
+            if at < PINCH_TIME {
+                let speed = if (1.0..3.0).contains(&at) { 0.8 } else { -0.8 };
+                let phase = if at + time * 2.0 < PINCH_TIME {
+                    TouchPhase::Moved
+                } else {
+                    TouchPhase::Ended
+                };
+                let event = PinchEvent {
+                    delta: speed * time,
+                    phase,
+                    ..Default::default()
+                };
+                browser.pinch(&event, At::Point(500.0, 400.0), cx);
+            } else if self.keys <= key && key < KEYS.len() {
+                browser.zoom_step(KEYS[key], cx);
+                self.keys = key + 1;
+            }
+        });
+        key > KEYS.len()
     }
 
     fn print(&self) {
-        let mut frames = self.frames.clone();
-        frames.sort_by(f32::total_cmp);
-        let at = |part: f32| frames[((frames.len() - 1) as f32 * part) as usize];
         let filled = self
             .filled
             .map_or(0, |time| (time - self.start).as_millis());
         println!(
-            "first frame {} ms, all images {filled} ms | scroll: {} frames, p50 {:.1} ms, p95 {:.1} ms, p99 {:.1} ms, max {:.1} ms, frames with a missing image: {} (first {:?}, last {:?})",
-            self.first_frame.as_millis(),
-            frames.len(),
-            at(0.5),
-            at(0.95),
-            at(0.99),
-            at(1.0),
-            self.late.len(),
-            self.late.first(),
-            self.late.last(),
+            "first frame {} ms, all images {filled} ms",
+            self.first_frame.as_millis()
         );
+        print("scroll", &self.frames, &self.late);
+        print("zoom", &self.zoom_frames, &self.zoom_late);
     }
+}
+
+fn print(name: &str, frames: &[f32], late: &[(usize, usize)]) {
+    let mut frames = frames.to_vec();
+    frames.sort_by(f32::total_cmp);
+    let at = |part: f32| frames[((frames.len() - 1) as f32 * part) as usize];
+    println!(
+        "{name}: {} frames, p50 {:.1} ms, p95 {:.1} ms, p99 {:.1} ms, max {:.1} ms, \
+         frames with a missing image: {} (first {:?}, last {:?})",
+        frames.len(),
+        at(0.5),
+        at(0.95),
+        at(0.99),
+        at(1.0),
+        late.len(),
+        late.first(),
+        late.last(),
+    );
 }
 
 /// Saves a picture of the window when all its images are there, and quits.

@@ -167,7 +167,9 @@ impl Render for Sidebar {
             }),
         )
         .track_scroll(&self.scroll);
-        let scrollbar = self.scrollbar.show(&self.scroll, cx.entity_id(), &theme);
+        let scrollbar = self
+            .scrollbar
+            .show(&self.scroll, None, cx.entity_id(), &theme);
         div()
             .size_full()
             .flex()

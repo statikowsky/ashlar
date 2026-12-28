@@ -74,17 +74,17 @@ impl Scrollbar {
     }
 
     /// The scrollbar at the right edge of the parent, which must be
-    /// `relative`. `view` is the view to draw again after a change.
+    /// `relative`. `max` is the largest scroll position, if the
+    /// list does not know it, and `view` is the view to draw again after a change.
     pub fn show(
         &self,
         list: &UniformListScrollHandle,
+        max: Option<f32>,
         view: EntityId,
         theme: &Theme,
     ) -> impl IntoElement + use<> {
         let list = list.0.borrow().base_handle.clone();
         let (state, theme) = (self.0.clone(), *theme);
-        // The list is before this element, so its length is already correct
-        // in this frame.
         let place = canvas(
             |bounds, window, _| {
                 window.insert_hitbox(bounds, HitboxBehavior::BlockMouseExceptScroll)
@@ -92,7 +92,7 @@ impl Scrollbar {
             move |bounds, hitbox, window, _| {
                 let track = Track {
                     view: bounds.size.height.as_f32(),
-                    max: list.max_offset().y.as_f32().abs(),
+                    max: max.unwrap_or_else(|| list.max_offset().y.as_f32().abs()),
                 };
                 if track.max < 1.0 {
                     state.grab.set(None);

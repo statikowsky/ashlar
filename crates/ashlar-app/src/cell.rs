@@ -4,23 +4,40 @@ use std::sync::Arc;
 
 use ashlar_core::{Item, Kind};
 use gpui::{
-    AnyElement, Div, ImageSource, ParentElement, RenderImage, SharedString, Styled, div, img,
-    prelude::*, px, relative, rgb,
+    Div, ImageSource, ParentElement, RenderImage, SharedString, Styled, div, img, px, relative, rgb,
 };
 
 use crate::theme::Theme;
 
 pub const CAPTION: f32 = 32.0;
 
+/// The sides of a cell, in points.
+#[derive(Clone, Copy)]
+pub struct Sides {
+    pub cell: f32,
+    /// The text breaks its lines as in a cell of this size. In a zoom the
+    /// size of the cell changes in each frame, but the lines must not.
+    pub text: f32,
+}
+
 /// The square of a block. `image` is there when it is ready to draw.
-pub fn square(item: &Item, image: Option<Arc<RenderImage>>, side: f32, theme: &Theme) -> Div {
+pub fn square(item: &Item, image: Option<Arc<RenderImage>>, sides: Sides, theme: &Theme) -> Div {
+    let side = sides.cell;
+    // Without the border.
+    let text_side = px(sides.text - 2.0);
     let square = div().size(px(side)).relative().overflow_hidden();
     match (&item.thumb, item.kind) {
         (_, Kind::Channel) => square
             .border_1()
             .border_color(theme.channel(item.visibility))
             .text_color(theme.channel(item.visibility))
-            .child(channel(item)),
+            .child(
+                channel(item)
+                    .absolute()
+                    .left(px((side - sides.text) / 2.0))
+                    .top(px((side - sides.text) / 2.0))
+                    .size(text_side),
+            ),
         (Some(thumb), _) => {
             let (width, height) = if thumb.aspect >= 1.0 {
                 (side, side / thumb.aspect)
@@ -41,16 +58,15 @@ pub fn square(item: &Item, image: Option<Arc<RenderImage>>, side: f32, theme: &T
         (None, _) => square
             .border_1()
             .border_color(theme.line)
-            .child(text(item, theme)),
+            .child(text(item, theme).flex_none().size(text_side)),
     }
 }
 
-fn channel(item: &Item) -> AnyElement {
+fn channel(item: &Item) -> Div {
     let title = SharedString::from(item.title.clone().unwrap_or_default());
     let owner = item.owner.as_deref().unwrap_or_default();
     let items = if item.count == 1 { "item" } else { "items" };
     div()
-        .size_full()
         .p_3()
         .flex()
         .flex_col()
@@ -73,11 +89,10 @@ fn channel(item: &Item) -> AnyElement {
                 .truncate()
                 .child(format!("{owner} · {} {items}", item.count)),
         )
-        .into_any_element()
 }
 
-fn text(item: &Item, theme: &Theme) -> AnyElement {
-    let body = div().size_full().p_3().text_color(theme.text);
+fn text(item: &Item, theme: &Theme) -> Div {
+    let body = div().p_3().text_color(theme.text);
     match &item.text {
         Some(text) => body
             .text_size(px(12.5))
@@ -91,23 +106,27 @@ fn text(item: &Item, theme: &Theme) -> AnyElement {
             .text_color(theme.text_muted)
             .child(kind_name(item.kind)),
     }
-    .into_any_element()
 }
 
-pub fn caption(item: &Item, theme: &Theme) -> Div {
+pub fn caption(item: &Item, sides: Sides, theme: &Theme) -> Div {
     let title = match item.kind {
         Kind::Channel => None,
         _ => item.title.clone(),
     };
-    div()
-        .h(px(CAPTION))
-        .pt(px(7.0))
-        .w_full()
+    let line = div()
+        .ml(px((sides.cell - sides.text) / 2.0))
+        .w(px(sides.text))
         .truncate()
         .text_center()
         .text_size(px(12.0))
         .text_color(theme.text_muted)
-        .children(title.map(SharedString::from))
+        .children(title.map(SharedString::from));
+    div()
+        .h(px(CAPTION))
+        .pt(px(7.0))
+        .w_full()
+        .overflow_hidden()
+        .child(line)
 }
 
 fn kind_name(kind: Kind) -> &'static str {

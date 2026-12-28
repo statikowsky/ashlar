@@ -25,6 +25,9 @@ tempfile = "3"
 objc2 = "0.6"
 raw-window-handle = "0.6"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
+
 [features]
 # UI changes show in the running app: ./dev.sh
 hot-reload = ["gpui/hot-reload"]
