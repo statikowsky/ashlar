@@ -210,6 +210,7 @@ dependencies = [
  "image",
  "objc2 0.6.5",
  "raw-window-handle",
+ "tempfile",
 ]
 
 [[package]]

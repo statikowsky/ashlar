@@ -1,16 +1,16 @@
 //! The Are.na API, version 3. Blocking calls, for the engine's threads.
 
 use std::io;
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ureq::Agent;
 use ureq::http::HeaderMap;
 
 use crate::PER_PAGE;
-use crate::model::{self, ChannelInfo, Item};
+use crate::model::{self, Account, ChannelInfo, Item};
 
-const BASE: &str = "https://api.are.na/v3";
+pub const BASE: &str = "https://api.are.na/v3";
 const USER_AGENT: &str = concat!("Ashlar/", env!("CARGO_PKG_VERSION"));
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// The shortest time to wait after the answer 429, in seconds.
@@ -20,8 +20,9 @@ const MAX_IMAGE_BYTES: u64 = 32 << 20;
 #[derive(Debug, PartialEq)]
 pub enum Error {
     NotFound,
-    /// The channel is private, or the token is not valid.
     NoAccess,
+    /// The token is not valid.
+    BadToken,
     RateLimited,
     Other(String),
 }
@@ -31,6 +32,7 @@ impl std::fmt::Display for Error {
         match self {
             Error::NotFound => f.write_str("This channel does not exist, or it is private."),
             Error::NoAccess => f.write_str("You do not have access to this channel."),
+            Error::BadToken => f.write_str("Are.na does not accept this token."),
             Error::RateLimited => f.write_str("Are.na received too many requests. Ashlar waits."),
             Error::Other(text) => f.write_str(text),
         }
@@ -99,16 +101,23 @@ impl Budget {
     }
 }
 
+/// The token of the user, when the app knows if there is one.
+type Auth = Option<Option<Arc<str>>>;
+
 pub struct Client {
+    base: String,
     agent: Agent,
     /// Images come from other hosts, and the token must not go there.
     images: Agent,
-    token: Option<String>,
+    auth: Mutex<Auth>,
+    auth_known: Condvar,
     budget: Mutex<Budget>,
 }
 
 impl Client {
-    pub fn new(token: Option<String>) -> Self {
+    /// The requests wait for the first [`Client::set_token`]: a request
+    /// without the token would report a private channel as missing.
+    pub fn new(base: String) -> Self {
         let agent = |connections| {
             Agent::config_builder()
                 .timeout_global(Some(TIMEOUT))
@@ -119,44 +128,86 @@ impl Client {
                 .new_agent()
         };
         Self {
+            base,
             agent: agent(4),
             images: agent(16),
-            token,
+            auth: Mutex::default(),
+            auth_known: Condvar::new(),
             budget: Mutex::default(),
+        }
+    }
+
+    pub fn set_token(&self, token: Option<&str>) {
+        *lock(&self.auth) = Some(token.map(Into::into));
+        // Another account has another budget.
+        *lock(&self.budget) = Budget::default();
+        self.auth_known.notify_all();
+    }
+
+    fn token(&self) -> Option<Arc<str>> {
+        let mut auth = lock(&self.auth);
+        loop {
+            if let Some(token) = &*auth {
+                return token.clone();
+            }
+            auth = self
+                .auth_known
+                .wait(auth)
+                .unwrap_or_else(|poison| poison.into_inner());
         }
     }
 
     /// The time to wait before the next API request, if the budget is empty.
     pub fn wait_time(&self) -> Option<Duration> {
-        let budget = self.budget.lock().unwrap_or_else(|p| p.into_inner());
+        let budget = lock(&self.budget);
         (budget.remaining == Some(0) && now() < budget.reset)
             .then(|| Duration::from_secs(budget.reset - now()))
     }
 
+    /// The account of `token`. This does not use or change the token of the
+    /// client.
+    pub fn account(&self, token: &str) -> Result<Account, Error> {
+        let answer = self.get("/me", None, Some(token))?;
+        model::parse_me(&answer.body).map_err(bad_json)
+    }
+
     pub fn channel(&self, slug: &str) -> Result<ChannelInfo, Error> {
-        let (_, body, _) = self.get(&format!("{BASE}/channels/{slug}"), None)?;
-        model::parse_channel(&body).map_err(bad_json)
+        let answer = self.get(&format!("/channels/{slug}"), None, self.token().as_deref())?;
+        model::parse_channel(&answer.body).map_err(bad_json)
     }
 
     /// `page` starts at 1.
     pub fn contents(&self, slug: &str, page: u32, etag: Option<&str>) -> Result<Contents, Error> {
-        let url = format!("{BASE}/channels/{slug}/contents?per={PER_PAGE}&page={page}");
-        let (status, body, etag) = self.get(&url, etag)?;
-        if status == 304 {
-            return Ok(Contents::NotModified);
-        }
-        let (items, total) = model::parse_page(&body).map_err(bad_json)?;
-        Ok(Contents::New { items, total, etag })
+        self.page(&format!("/channels/{slug}/contents?"), page, etag)
     }
 
-    fn get(&self, url: &str, etag: Option<&str>) -> Result<(u16, Vec<u8>, Option<String>), Error> {
-        self.budget
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+    /// The channels of a user, the last changed one first. With the token of
+    /// that user, the private ones too.
+    pub fn channels_of(&self, user: u64, page: u32, etag: Option<&str>) -> Result<Contents, Error> {
+        let path = format!("/users/{user}/contents?type=Channel&sort=updated_at_desc&");
+        self.page(&path, page, etag)
+    }
+
+    fn page(&self, path: &str, page: u32, etag: Option<&str>) -> Result<Contents, Error> {
+        let path = format!("{path}per={PER_PAGE}&page={page}");
+        let answer = self.get(&path, etag, self.token().as_deref())?;
+        if answer.status == 304 {
+            return Ok(Contents::NotModified);
+        }
+        let (items, total) = model::parse_page(&answer.body).map_err(bad_json)?;
+        Ok(Contents::New {
+            items,
+            total,
+            etag: answer.etag,
+        })
+    }
+
+    fn get(&self, path: &str, etag: Option<&str>, token: Option<&str>) -> Result<Answer, Error> {
+        lock(&self.budget)
             .take(now())
             .map_err(|_| Error::RateLimited)?;
-        let mut request = self.agent.get(url);
-        if let Some(token) = &self.token {
+        let mut request = self.agent.get(format!("{}{path}", self.base));
+        if let Some(token) = token {
             request = request.header("Authorization", format!("Bearer {token}"));
         }
         if let Some(etag) = etag {
@@ -165,23 +216,22 @@ impl Client {
         let mut response = request.call()?;
         let headers = response.headers();
         let remaining = number(headers, "x-ratelimit-remaining").map(|n| n as u32);
-        self.budget
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .update(remaining, number(headers, "x-ratelimit-reset"));
+        lock(&self.budget).update(remaining, number(headers, "x-ratelimit-reset"));
         let etag = headers
             .get("etag")
             .and_then(|tag| tag.to_str().ok())
             .map(str::to_owned);
         match response.status().as_u16() {
-            status @ (200 | 304) => Ok((status, response.body_mut().read_to_vec()?, etag)),
-            401 | 403 => Err(Error::NoAccess),
+            status @ (200 | 304) => Ok(Answer {
+                status,
+                body: response.body_mut().read_to_vec()?,
+                etag,
+            }),
+            401 => Err(Error::BadToken),
+            403 => Err(Error::NoAccess),
             404 => Err(Error::NotFound),
             429 => {
-                self.budget
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .refused(now());
+                lock(&self.budget).refused(now());
                 Err(Error::RateLimited)
             }
             status => Err(Error::Other(format!("Are.na gave the error {status}."))),
@@ -202,6 +252,16 @@ impl Client {
         let body = response.body_mut().with_config().limit(MAX_IMAGE_BYTES);
         body.read_to_vec().map_err(io::Error::other)
     }
+}
+
+struct Answer {
+    status: u16,
+    body: Vec<u8>,
+    etag: Option<String>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
 fn number(headers: &HeaderMap, name: &str) -> Option<u64> {

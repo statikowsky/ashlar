@@ -1,0 +1,139 @@
+//! The user's channels. A view of its own: gpui draws it again only when it
+//! changes, so a scroll in the grid does not pay for it.
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use ashlar_core::{Account, Item};
+use gpui::{
+    Context, EventEmitter, IntoElement, ParentElement, Render, SharedString, Styled, Window, div,
+    prelude::*, px, uniform_list,
+};
+
+use crate::theme::Theme;
+
+pub const WIDTH: f32 = 248.0;
+const ROW: f32 = 28.0;
+/// The window buttons of macOS are above the list.
+const TOP: f32 = if cfg!(target_os = "macos") {
+    48.0
+} else {
+    12.0
+};
+
+pub struct OpenChannel(pub Arc<str>);
+
+pub struct Sidebar {
+    account: Account,
+    channels: Option<Vec<Item>>,
+    selected: Option<Arc<str>>,
+}
+
+impl EventEmitter<OpenChannel> for Sidebar {}
+
+impl Sidebar {
+    pub fn new(account: Account, selected: Option<Arc<str>>) -> Self {
+        Self {
+            account,
+            channels: None,
+            selected,
+        }
+    }
+
+    pub fn set_channels(&mut self, channels: Vec<Item>, cx: &mut Context<Self>) {
+        // The check at each start usually finds the same list.
+        if self.channels.as_ref() != Some(&channels) {
+            self.channels = Some(channels);
+            cx.notify();
+        }
+    }
+
+    pub fn select(&mut self, slug: Option<Arc<str>>, cx: &mut Context<Self>) {
+        if self.selected != slug {
+            self.selected = slug;
+            cx.notify();
+        }
+    }
+
+    fn row(&self, index: usize, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let item = self.channels.as_ref()?.get(index)?;
+        let slug = item.slug.clone()?;
+        let selected = self.selected.as_ref() == Some(&slug);
+        let title = SharedString::from(item.title.clone().unwrap_or_default());
+        let row = div()
+            .id(index)
+            .size_full()
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .cursor_pointer()
+            .text_color(if selected {
+                theme.text
+            } else {
+                theme.text_muted
+            })
+            .when(selected, |row| row.bg(theme.selected))
+            .hover(|style| style.text_color(theme.text))
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenChannel(slug.clone()))))
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(7.0))
+                    .bg(theme.channel(item.visibility)),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(title))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(11.0))
+                    .text_color(theme.text_muted)
+                    .debug_selector(|| format!("count-{index}"))
+                    .child(item.count.to_string()),
+            );
+        // The list gives a row the width of its contents, if the row has none.
+        let place = div().w_full().h(px(ROW)).px_2().child(row);
+        Some(place.into_any_element())
+    }
+}
+
+impl Render for Sidebar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::of(window);
+        let count = self.channels.as_ref().map_or(0, Vec::len);
+        let empty = self.channels.as_ref().is_some_and(Vec::is_empty);
+        let list = uniform_list(
+            "channels",
+            count,
+            cx.processor(move |this, rows: Range<usize>, _, cx| {
+                rows.filter_map(|row| this.row(row, &theme, cx))
+                    .collect::<Vec<_>>()
+            }),
+        );
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .pt(px(TOP))
+            .bg(theme.sidebar)
+            .text_size(px(13.0))
+            .when(empty, |this| {
+                this.child(
+                    div()
+                        .px_4()
+                        .text_color(theme.text_muted)
+                        .child("You have no channels"),
+                )
+            })
+            .child(list.flex_1())
+            .child(
+                div()
+                    .flex_none()
+                    .px_4()
+                    .py_3()
+                    .truncate()
+                    .text_color(theme.text_muted)
+                    .child(SharedString::from(self.account.name.clone())),
+            )
+    }
+}

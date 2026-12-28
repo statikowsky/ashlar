@@ -4,27 +4,40 @@
 //! visible rows, and it tells the engine which pages and images it wants.
 
 use std::ops::Range;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use ashlar_core::api::Error;
 use ashlar_core::channel::INFO_PAGE;
 use ashlar_core::grid::{Grid, load_order};
-use ashlar_core::{ChannelState, Engine, Event, Kind, ThumbJob, ThumbKey, links};
+use ashlar_core::{Account, ChannelState, Engine, Event, Item, Kind, ThumbJob, ThumbKey, links};
 use async_channel::Receiver;
 use gpui::{
-    Context, FocusHandle, Focusable, IntoElement, MouseButton, ParentElement, Render, SharedString,
-    Styled, UniformListScrollHandle, Window, actions, div, point, prelude::*, px, uniform_list,
+    Context, Entity, FocusHandle, Focusable, IntoElement, MouseButton, ParentElement, Render,
+    SharedString, StyleRefinement, Styled, UniformListScrollHandle, Window, actions, div, point,
+    prelude::*, px, uniform_list,
 };
 
 use crate::cell::{self, CAPTION};
+use crate::secrets;
+use crate::sidebar::{self, OpenChannel, Sidebar};
 use crate::theme::Theme;
 use crate::thumbs::Thumbs;
 
 actions!(
     ashlar,
     [
-        Paste, Back, Refresh, ZoomIn, ZoomOut, PageUp, PageDown, Top, Bottom
+        Paste,
+        Back,
+        Refresh,
+        ZoomIn,
+        ZoomOut,
+        PageUp,
+        PageDown,
+        Top,
+        Bottom,
+        SignIn,
+        SignOut,
+        ToggleSidebar
     ]
 );
 
@@ -44,8 +57,17 @@ const DEFAULT_ZOOM: usize = 2;
 /// More events than this wait for the next frame.
 const EVENTS_PER_FRAME: usize = 256;
 
+/// The panel for the token, in place of the grid.
+#[derive(PartialEq)]
+enum SignInPanel {
+    Closed,
+    Open(Option<SharedString>),
+    /// The server checks the token.
+    Checking,
+}
+
 pub struct Browser {
-    engine: Rc<Engine>,
+    engine: Arc<Engine>,
     events: Receiver<Event>,
     /// The number of the current opening; see [`Engine::open`].
     open: u64,
@@ -64,6 +86,12 @@ pub struct Browser {
     asked: Option<(Range<usize>, u32)>,
     down: bool,
     message: Option<SharedString>,
+    /// There is no token, so the header offers the sign-in.
+    guest: bool,
+    sign_in: SignInPanel,
+    /// The channels of the user who is signed in.
+    sidebar: Option<Entity<Sidebar>>,
+    sidebar_open: bool,
     focus: FocusHandle,
     /// Cells without their image in the last frame, for the measurements.
     pub missing: usize,
@@ -71,7 +99,7 @@ pub struct Browser {
 
 impl Browser {
     pub fn new(
-        engine: Rc<Engine>,
+        engine: Arc<Engine>,
         events: Receiver<Event>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -80,7 +108,7 @@ impl Browser {
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(event) = wake.recv().await {
                 let applied = this.update_in(cx, |this, window, cx| {
-                    this.apply(event, window);
+                    this.apply(event, window, cx);
                     cx.notify();
                 });
                 if applied.is_err() {
@@ -105,6 +133,10 @@ impl Browser {
             asked: None,
             down: true,
             message: None,
+            guest: false,
+            sign_in: SignInPanel::Closed,
+            sidebar: None,
+            sidebar_open: true,
             focus: cx.focus_handle(),
             missing: 0,
         }
@@ -124,6 +156,8 @@ impl Browser {
     fn show(&mut self, slug: Arc<str>, scroll: f32, cx: &mut Context<Self>) {
         self.open = self.engine.open(slug.clone());
         self.slug = Some(slug);
+        self.sign_in = SignInPanel::Closed;
+        self.select_in_sidebar(cx);
         self.channel = ChannelState::default();
         self.message = None;
         self.visible = 0..0;
@@ -133,10 +167,66 @@ impl Browser {
         cx.notify();
     }
 
-    /// Shows a channel that is not on the server, for the measurements.
-    pub fn show_local(&mut self, channel: ChannelState, cx: &mut Context<Self>) {
+    /// Shows data that is not on the server, for the measurements.
+    pub fn show_local(
+        &mut self,
+        channel: ChannelState,
+        account: Account,
+        channels: Vec<Item>,
+        cx: &mut Context<Self>,
+    ) {
         self.channel = channel;
+        self.signed_in(account, cx);
+        self.set_channels(channels, cx);
         cx.notify();
+    }
+
+    fn signed_in(&mut self, account: Account, cx: &mut Context<Self>) {
+        self.guest = false;
+        if self.sidebar.is_none() {
+            let sidebar = cx.new(|_| Sidebar::new(account, self.slug.clone()));
+            cx.subscribe(&sidebar, |this, _, OpenChannel(slug), cx| {
+                this.open(slug.clone(), cx);
+            })
+            .detach();
+            self.sidebar = Some(sidebar);
+        }
+    }
+
+    fn set_channels(&mut self, channels: Vec<Item>, cx: &mut Context<Self>) {
+        if let Some(sidebar) = &self.sidebar {
+            sidebar.update(cx, |sidebar, cx| sidebar.set_channels(channels, cx));
+        }
+    }
+
+    fn select_in_sidebar(&self, cx: &mut Context<Self>) {
+        if let Some(sidebar) = &self.sidebar {
+            sidebar.update(cx, |sidebar, cx| sidebar.select(self.slug.clone(), cx));
+        }
+    }
+
+    /// The width of the sidebar, or 0 when it does not show.
+    fn sidebar_width(&self) -> f32 {
+        if self.sidebar.is_some() && self.sidebar_open {
+            sidebar::WIDTH
+        } else {
+            0.0
+        }
+    }
+
+    /// Keeps the new token in the password store of the system.
+    fn save_token(&self, token: String, cx: &mut Context<Self>) {
+        let saved = secrets::write(token, cx);
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = saved.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.message =
+                        Some(format!("You are signed in, but only until you quit: {error}").into());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     /// Takes the results of the engine. Each frame does this itself: gpui
@@ -148,12 +238,12 @@ impl Browser {
             let Ok(event) = self.events.try_recv() else {
                 return;
             };
-            self.apply(event, window);
+            self.apply(event, window, cx);
         }
         cx.on_next_frame(window, |_, _, cx| cx.notify());
     }
 
-    fn apply(&mut self, event: Event, window: &mut Window) {
+    fn apply(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         self.asked = None;
         let current = self.open;
         match event {
@@ -188,6 +278,40 @@ impl Browser {
                 let text = format!("Are.na request limit: wait {} s", time.as_secs());
                 self.message = Some(text.into());
             }
+            Event::SignedIn { account, new_token } => {
+                if let Some(token) = new_token {
+                    // Another account can have another sidebar.
+                    self.sidebar = None;
+                    self.save_token(token, cx);
+                    // A private channel can be available now.
+                    self.channel.mark_stale();
+                    self.message = None;
+                }
+                self.sign_in = SignInPanel::Closed;
+                self.signed_in(account, cx);
+            }
+            Event::Guest => self.guest = true,
+            Event::SignInFailed(error) if self.sign_in == SignInPanel::Checking => {
+                self.sign_in = SignInPanel::Open(Some(error.to_string().into()));
+            }
+            Event::SignInFailed(Error::BadToken) => {
+                self.guest = true;
+                self.message = Some("Are.na does not accept the saved token".into());
+            }
+            Event::SignInFailed(error) | Event::ChannelsFailed(error) => {
+                self.message = Some(error.to_string().into());
+            }
+            Event::Channels(channels) => self.set_channels(channels, cx),
+            Event::SignedOut => {
+                self.sidebar = None;
+                self.guest = true;
+                self.slug = None;
+                self.channel = ChannelState::default();
+                self.history.clear();
+                self.thumbs.clear(window);
+                self.message = None;
+                window.set_window_title("Ashlar");
+            }
             Event::Thumb { key, px, pixels } => self.thumbs.put(key, px, pixels, window),
             Event::ThumbFailed { key } => self.thumbs.fail(key),
             _ => {}
@@ -196,7 +320,8 @@ impl Browser {
 
     /// True when the screen shows all it can show.
     pub fn is_filled(&self) -> bool {
-        self.channel.is_loaded() && self.missing == 0 && !self.visible.is_empty()
+        self.sign_in != SignInPanel::Closed
+            || self.channel.is_loaded() && self.missing == 0 && !self.visible.is_empty()
     }
 
     fn row_height(&self) -> f32 {
@@ -230,7 +355,7 @@ impl Browser {
     /// the top when the number of columns changes.
     fn layout(&mut self, window: &Window) {
         let size = window.viewport_size();
-        let width = size.width.as_f32() - 2.0 * MARGIN;
+        let width = size.width.as_f32() - self.sidebar_width() - 2.0 * MARGIN;
         let height = size.height.as_f32() - HEADER;
         let old_height = self.row_height();
         let old_row = self.scroll_top() / old_height;
@@ -293,16 +418,55 @@ impl Browser {
         let text = cx
             .read_from_clipboard()
             .and_then(|clipboard| clipboard.text());
-        match text.as_deref().and_then(links::channel_slug) {
-            Some(slug) => self.open(slug.into(), cx),
-            None => {
-                self.message = Some("The clipboard has no Are.na channel link".into());
-                cx.notify();
+        let text = text.as_deref().unwrap_or_default().trim();
+        match (&self.sign_in, links::channel_slug(text)) {
+            (SignInPanel::Checking, _) => {}
+            (SignInPanel::Open(_), _) if links::is_token(text) => {
+                self.sign_in = SignInPanel::Checking;
+                self.engine.sign_in(text.to_owned());
             }
+            (SignInPanel::Open(_), _) => {
+                self.sign_in = SignInPanel::Open(Some("The clipboard has no token".into()));
+            }
+            (SignInPanel::Closed, Some(slug)) => self.open(slug.into(), cx),
+            (SignInPanel::Closed, None) => {
+                self.message = Some("The clipboard has no Are.na channel link".into());
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn open_sign_in(&mut self, _: &SignIn, _: &mut Window, cx: &mut Context<Self>) {
+        if self.sign_in == SignInPanel::Closed {
+            self.sign_in = SignInPanel::Open(None);
+            cx.notify();
         }
     }
 
+    fn sign_out(&mut self, _: &SignOut, _: &mut Window, cx: &mut Context<Self>) {
+        let deleted = secrets::delete(cx);
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = deleted.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.message = Some(error.into());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        self.engine.sign_out();
+    }
+
+    fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_open = !self.sidebar_open;
+        cx.notify();
+    }
+
     fn back(&mut self, _: &Back, _: &mut Window, cx: &mut Context<Self>) {
+        if self.sign_in != SignInPanel::Closed {
+            self.sign_in = SignInPanel::Closed;
+            return cx.notify();
+        }
         if let Some((slug, scroll)) = self.history.pop() {
             self.show(slug, scroll, cx);
         }
@@ -311,6 +475,7 @@ impl Browser {
     fn refresh(&mut self, _: &Refresh, _: &mut Window, cx: &mut Context<Self>) {
         self.channel.mark_stale();
         self.thumbs.retry();
+        self.engine.refresh_channels();
         self.message = None;
         self.asked = None;
         cx.notify();
@@ -352,7 +517,11 @@ impl Browser {
         div()
             .h(px(HEADER))
             .flex_none()
-            .pl(px(WINDOW_BUTTONS))
+            .pl(px(if self.sidebar_width() > 0.0 {
+                MARGIN
+            } else {
+                WINDOW_BUTTONS
+            }))
             .pr(px(MARGIN))
             .flex()
             .items_center()
@@ -365,6 +534,51 @@ impl Browser {
             .children(title.map(|title| div().min_w_0().truncate().child(title)))
             .child(div().flex_1())
             .children(right.map(|text| div().flex_none().text_color(theme.text_muted).child(text)))
+            .children(self.sign_in_button(theme, cx))
+    }
+
+    fn sign_in_button(
+        &self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let show = self.guest && self.sign_in == SignInPanel::Closed;
+        show.then(|| {
+            button("sign-in", "Sign in", theme)
+                .on_click(cx.listener(|this, _, window, cx| this.open_sign_in(&SignIn, window, cx)))
+        })
+    }
+
+    fn sign_in_panel(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let step = |text: &'static str| div().text_color(theme.text_muted).child(text);
+        let note: SharedString = match &self.sign_in {
+            SignInPanel::Checking => "Ashlar checks the token…".into(),
+            SignInPanel::Open(Some(error)) => error.clone(),
+            _ => "The token stays on this computer, in the password store of the system.".into(),
+        };
+        let panel = div()
+            .w(px(380.0))
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_3()
+            .text_size(px(13.0))
+            .child(div().text_size(px(20.0)).child("Sign in to Are.na"))
+            .child(step(
+                "1. Create a personal access token on are.na. The permission “read” is sufficient.",
+            ))
+            .child(
+                button("create-token", "Open are.na", theme)
+                    .on_click(|_, _, cx| cx.open_url(links::TOKENS_URL)),
+            )
+            .child(step("2. Copy the token, then paste it here."))
+            .child(
+                button("paste-token", "Paste the token", theme)
+                    .on_click(cx.listener(|this, _, window, cx| this.paste(&Paste, window, cx))),
+            )
+            .child(div().pt_2().text_color(theme.text_muted).child(note));
+        let center = div().flex_1().flex().items_center().justify_center();
+        center.child(panel).into_any_element()
     }
 
     fn row(
@@ -401,6 +615,9 @@ impl Browser {
     }
 
     fn body(&mut self, theme: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if self.sign_in != SignInPanel::Closed {
+            return self.sign_in_panel(theme, cx);
+        }
         if self.channel.is_empty() {
             let key = if cfg!(target_os = "macos") {
                 "⌘V"
@@ -409,6 +626,7 @@ impl Browser {
             };
             let text = match (&self.message, &self.slug) {
                 (Some(message), _) => message.clone(),
+                (None, None) if self.sidebar.is_some() => "Select a channel".into(),
                 (None, None) => format!("Copy an Are.na channel link, then press {key}").into(),
                 (None, Some(_)) if self.channel.is_loaded() => "This channel is empty".into(),
                 (None, Some(_)) => "".into(),
@@ -452,10 +670,20 @@ impl Render for Browser {
         self.thumbs.begin_frame();
         self.layout(window);
         self.ask(window.scale_factor());
+        let sidebar = (self.sidebar_width() > 0.0)
+            .then(|| self.sidebar.clone())
+            .flatten();
+        let sidebar = sidebar.map(|sidebar| {
+            sidebar.cached(
+                StyleRefinement::default()
+                    .w(px(sidebar::WIDTH))
+                    .h_full()
+                    .flex_none(),
+            )
+        });
         div()
             .size_full()
             .flex()
-            .flex_col()
             .bg(theme.background)
             .text_color(theme.text)
             .key_context("Browser")
@@ -463,6 +691,9 @@ impl Render for Browser {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::back))
             .on_action(cx.listener(Self::refresh))
+            .on_action(cx.listener(Self::open_sign_in))
+            .on_action(cx.listener(Self::sign_out))
+            .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(1, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(-1, cx)))
             .on_action(
@@ -475,7 +706,241 @@ impl Render for Browser {
                 MouseButton::Navigate(gpui::NavigationDirection::Back),
                 cx.listener(|this, _, window, cx| this.back(&Back, window, cx)),
             )
-            .child(self.header(&theme, cx))
-            .child(self.body(&theme, cx))
+            .children(sidebar)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(self.header(&theme, cx))
+                    .child(self.body(&theme, cx)),
+            )
+    }
+}
+
+fn button(id: &'static str, label: &'static str, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+    let line = theme.line_hover;
+    div()
+        .id(id)
+        .flex_none()
+        .px_3()
+        .py_1()
+        .border_1()
+        .border_color(theme.line)
+        .cursor_pointer()
+        .hover(move |style| style.border_color(line))
+        .child(label)
+}
+
+/// The mouse and the keyboard, in the test window of gpui.
+/// `cargo test --features shots --target-dir target/shots`
+#[cfg(all(test, feature = "shots"))]
+mod tests {
+    use super::*;
+    use ashlar_core::{ChannelInfo, Config, Visibility};
+    use gpui::{ClipboardItem, Modifiers, TestAppContext, VisualTestContext, size};
+
+    fn channel(index: u64) -> Item {
+        Item {
+            id: index,
+            kind: Kind::Channel,
+            title: Some(format!("Channel {index}").into()),
+            text: None,
+            thumb: None,
+            slug: Some(format!("c{index}").into()),
+            owner: None,
+            count: 1,
+            visibility: Visibility::Private,
+        }
+    }
+
+    fn window(cx: &mut TestAppContext) -> (Entity<Browser>, &mut VisualTestContext) {
+        let dir = tempfile::tempdir().unwrap();
+        // No server: the tests give the events themselves.
+        let config = Config {
+            cache: dir.path().into(),
+            api: "http://127.0.0.1:1".into(),
+        };
+        let engine = Arc::new(Engine::start(config, |_| {}).unwrap());
+        cx.update(crate::commands);
+        let (browser, cx) = cx.add_window_view(|window, cx| {
+            let browser = Browser::new(engine, async_channel::unbounded().1, window, cx);
+            window.focus(&browser.focus, cx);
+            browser
+        });
+        cx.simulate_resize(size(px(1280.0), px(840.0)));
+        (browser, cx)
+    }
+
+    fn give(browser: &Entity<Browser>, event: Event, cx: &mut VisualTestContext) {
+        browser.update_in(cx, |browser, window, cx| {
+            browser.apply(event, window, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    fn sign_in(browser: &Entity<Browser>, cx: &mut VisualTestContext) {
+        let account = Account {
+            id: 1,
+            name: "Ana".into(),
+        };
+        give(
+            browser,
+            Event::SignedIn {
+                account,
+                new_token: Some("t".into()),
+            },
+            cx,
+        );
+        give(browser, Event::Channels((0..40).map(channel).collect()), cx);
+    }
+
+    fn fill(browser: &Entity<Browser>, total: usize, cx: &mut VisualTestContext) {
+        let open = browser.read_with(cx, |browser, _| browser.open);
+        let items = (100..100 + total as u64).map(channel).collect();
+        let info = ChannelInfo {
+            id: 1,
+            slug: "x".into(),
+            title: "X".into(),
+            owner: "O".into(),
+            total,
+        };
+        give(
+            browser,
+            Event::Info {
+                open,
+                info,
+                fresh: true,
+            },
+            cx,
+        );
+        give(
+            browser,
+            Event::Page {
+                open,
+                page: 1,
+                items,
+                total,
+                fresh: true,
+            },
+            cx,
+        );
+    }
+
+    fn slug(browser: &Entity<Browser>, cx: &mut VisualTestContext) -> Option<String> {
+        browser.read_with(cx, |browser, _| browser.slug.as_deref().map(str::to_owned))
+    }
+
+    fn click(x: f32, y: f32, cx: &mut VisualTestContext) {
+        cx.simulate_click(point(px(x), px(y)), Modifiers::default());
+    }
+
+    fn paste(text: &str, cx: &mut VisualTestContext) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
+        cx.dispatch_action(Paste);
+    }
+
+    #[gpui::test]
+    fn a_pasted_link_opens_a_channel(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        paste("https://example.com", cx);
+        assert_eq!(slug(&browser, cx), None);
+        assert!(browser.read_with(cx, |browser, _| browser.message.is_some()));
+        paste("https://www.are.na/ana/some-channel", cx);
+        assert_eq!(slug(&browser, cx).as_deref(), Some("some-channel"));
+    }
+
+    #[gpui::test]
+    fn the_sidebar_opens_channels_and_back_returns(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        sign_in(&browser, cx);
+        // The third row of the list.
+        click(100.0, 48.0 + 2.5 * 28.0, cx);
+        assert_eq!(slug(&browser, cx).as_deref(), Some("c2"));
+        click(100.0, 48.0 + 4.5 * 28.0, cx);
+        assert_eq!(slug(&browser, cx).as_deref(), Some("c4"));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(slug(&browser, cx).as_deref(), Some("c2"));
+    }
+
+    #[gpui::test]
+    fn a_long_title_does_not_push_the_count_out(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        sign_in(&browser, cx);
+        let mut channels: Vec<Item> = (0..2).map(channel).collect();
+        channels[1].title = Some("A very long title ".repeat(9).into());
+        give(&browser, Event::Channels(channels), cx);
+        let right = |name, cx: &mut VisualTestContext| {
+            cx.debug_bounds(name).map(|bounds| bounds.right().as_f32())
+        };
+        assert_eq!(right("count-0", cx), Some(sidebar::WIDTH - 16.0));
+        assert_eq!(right("count-1", cx), Some(sidebar::WIDTH - 16.0));
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_channel_in_the_grid_opens_it(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        sign_in(&browser, cx);
+        paste("some-channel", cx);
+        fill(&browser, 50, cx);
+        click(sidebar::WIDTH + MARGIN + 50.0, HEADER + 50.0, cx);
+        assert_eq!(slug(&browser, cx).as_deref(), Some("c100"));
+    }
+
+    #[gpui::test]
+    fn the_keys_scroll_zoom_and_hide_the_sidebar(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        sign_in(&browser, cx);
+        paste("some-channel", cx);
+        fill(&browser, 50, cx);
+        let columns = |cx: &mut VisualTestContext| browser.read_with(cx, |b, _| b.grid.columns);
+        let top = |cx: &mut VisualTestContext| browser.read_with(cx, |b, _| b.scroll_top());
+        assert_eq!(columns(cx), 4);
+        cx.simulate_keystrokes("space");
+        assert!(top(cx) > 100.0);
+        cx.simulate_keystrokes("end");
+        let end = browser.read_with(cx, |browser, _| browser.max_scroll_top());
+        assert_eq!(top(cx), end);
+        cx.simulate_keystrokes("home");
+        assert_eq!(top(cx), 0.0);
+        cx.dispatch_action(ToggleSidebar);
+        assert_eq!(columns(cx), 5);
+        cx.dispatch_action(ZoomIn);
+        assert_eq!(columns(cx), 3);
+    }
+
+    #[gpui::test]
+    fn the_sign_in_panel_accepts_only_a_token(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        give(&browser, Event::Guest, cx);
+        cx.dispatch_action(SignIn);
+        paste("https://www.are.na/ana/some-channel", cx);
+        // A link does not open a channel here, and does not go to the server.
+        assert_eq!(slug(&browser, cx), None);
+        assert!(browser.read_with(cx, |b, _| matches!(b.sign_in, SignInPanel::Open(Some(_)))));
+        paste("abcdefghij0123456789", cx);
+        assert!(browser.read_with(cx, |b, _| b.sign_in == SignInPanel::Checking));
+        give(&browser, Event::SignInFailed(Error::BadToken), cx);
+        assert!(browser.read_with(cx, |b, _| matches!(b.sign_in, SignInPanel::Open(Some(_)))));
+        cx.simulate_keystrokes("escape");
+        assert!(browser.read_with(cx, |b, _| b.sign_in == SignInPanel::Closed));
+    }
+
+    #[gpui::test]
+    fn a_sign_out_removes_the_channels_from_the_screen(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        sign_in(&browser, cx);
+        paste("some-channel", cx);
+        fill(&browser, 50, cx);
+        cx.dispatch_action(SignOut);
+        give(&browser, Event::SignedOut, cx);
+        assert_eq!(slug(&browser, cx), None);
+        browser.read_with(cx, |browser, _| {
+            assert!(browser.sidebar.is_none() && browser.channel.is_empty() && browser.guest);
+            assert!(browser.history.is_empty());
+        });
     }
 }

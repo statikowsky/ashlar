@@ -9,11 +9,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fast_image_resize::Resizer;
 
-use crate::api::{Client, Contents, Error};
+use crate::PER_PAGE;
+use crate::api::{self, Client, Contents, Error};
 use crate::channel::INFO_PAGE;
-use crate::model::{ChannelInfo, Item};
+use crate::model::{Account, ChannelInfo, Item};
 use crate::queue::{Job, Queue};
-use crate::store::Store;
+use crate::store::{CachedPage, MY_CHANNELS, Store};
 use crate::thumbs::{DiskCache, MAX_DISK_BYTES, Pixels, ThumbJob, ThumbKey, decode};
 
 const PAGE_WORKERS: usize = 3;
@@ -23,9 +24,20 @@ const DOWNLOAD_WORKERS: usize = 12;
 const DISK: usize = 0;
 const DOWNLOAD: usize = 1;
 
-pub struct Paths {
+pub struct Config {
     /// The folder for the database and the images. All of it is a cache.
     pub cache: PathBuf,
+    /// The address of the API; the tests have their own.
+    pub api: String,
+}
+
+impl Config {
+    pub fn new(cache: PathBuf) -> Self {
+        Self {
+            cache,
+            api: api::BASE.into(),
+        }
+    }
 }
 
 /// An event of a channel has the number that [`Engine::open`] gave, so the
@@ -53,6 +65,20 @@ pub enum Event {
         page: u32,
         error: Error,
     },
+    /// The user is signed in. `new_token` is there after
+    /// [`Engine::sign_in`]: the app must keep it.
+    SignedIn {
+        account: Account,
+        new_token: Option<String>,
+    },
+    /// There is no token.
+    Guest,
+    SignInFailed(Error),
+    /// All local data is deleted.
+    SignedOut,
+    /// The user's channels, the last changed one first.
+    Channels(Vec<Item>),
+    ChannelsFailed(Error),
     /// The API budget is empty for this time.
     Waiting(Duration),
     Thumb {
@@ -96,22 +122,22 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Starts the threads. `sink` gets the events, on those threads.
+    /// Starts the threads. `sink` gets the events, on those threads. The API
+    /// requests wait for [`Engine::set_token`].
     pub fn start(
-        paths: Paths,
-        token: Option<String>,
+        config: Config,
         sink: impl Fn(Event) + Send + Sync + 'static,
     ) -> Result<Self, String> {
         let failed = |error: &dyn std::fmt::Display| {
             format!(
                 "The cache folder {} does not work: {error}",
-                paths.cache.display()
+                config.cache.display()
             )
         };
-        let disk = DiskCache::new(paths.cache.join("images")).map_err(|e| failed(&e))?;
-        let store = Store::open(&paths.cache.join("cache.db")).map_err(|e| failed(&e))?;
+        let disk = DiskCache::new(config.cache.join("images")).map_err(|e| failed(&e))?;
+        let store = Store::open(&config.cache.join("cache.db")).map_err(|e| failed(&e))?;
         let shared = Arc::new(Shared {
-            client: Client::new(token),
+            client: Client::new(config.api),
             store,
             disk,
             pages: Queue::default(),
@@ -136,12 +162,67 @@ impl Engine {
         })
     }
 
+    /// Gives the saved token, or tells that there is none. With a token, the
+    /// cached account and channels come as events at once.
+    pub fn set_token(&self, token: Option<String>) {
+        let Some(token) = token else {
+            self.shared.client.set_token(None);
+            return (self.shared.sink)(Event::Guest);
+        };
+        self.in_background(move |shared| {
+            if let Ok(Some(account)) = shared.store.account() {
+                (shared.sink)(Event::SignedIn {
+                    account,
+                    new_token: None,
+                });
+                if let Ok(channels) = shared.store.my_channels() {
+                    (shared.sink)(Event::Channels(channels));
+                }
+            }
+            shared.client.set_token(Some(&token));
+            shared.connect(&token, false);
+        });
+    }
+
+    /// Checks a new token. If it is correct, the app uses it from now on.
+    pub fn sign_in(&self, token: String) {
+        self.in_background(move |shared| shared.connect(&token, true));
+    }
+
+    /// Forgets the token, and deletes all local data: it can contain private
+    /// channels.
+    pub fn sign_out(&self) {
+        self.in_background(|shared| {
+            shared.client.set_token(None);
+            if let Err(error) = shared.store.wipe() {
+                eprintln!("ashlar: the cache is not deleted: {error}");
+            }
+            if let Err(error) = shared.disk.wipe() {
+                eprintln!("ashlar: the images are not deleted: {error}");
+            }
+            (shared.sink)(Event::SignedOut);
+        });
+    }
+
+    /// Asks the server for the user's channels again.
+    pub fn refresh_channels(&self) {
+        self.in_background(|shared| {
+            if let Ok(Some(account)) = shared.store.account() {
+                shared.sync_channels(&account);
+            }
+        });
+    }
+
+    fn in_background(&self, work: impl FnOnce(&Shared) + Send + 'static) {
+        let shared = self.shared.clone();
+        thread::spawn(move || work(&shared));
+    }
+
     /// Opens a channel: its cached contents come as events at once. Gives
     /// the number of this opening.
     pub fn open(&self, slug: Arc<str>) -> u64 {
         let open = self.opens.fetch_add(1, Ordering::Relaxed) + 1;
-        let shared = self.shared.clone();
-        thread::spawn(move || {
+        self.in_background(move |shared| {
             if let Ok(Some(channel)) = shared.store.load(&slug) {
                 let total = channel.info.total;
                 (shared.sink)(Event::Info {
@@ -190,8 +271,9 @@ impl Engine {
 
     /// Makes the disk cache smaller, in the background.
     pub fn tidy(&self) {
-        let shared = self.shared.clone();
-        thread::spawn(move || shared.disk.prune(MAX_DISK_BYTES));
+        self.in_background(|shared| {
+            let _ = shared.disk.prune(MAX_DISK_BYTES);
+        });
     }
 }
 
@@ -206,13 +288,78 @@ fn spawn(shared: &Arc<Shared>, name: &str, count: usize, work: fn(&Shared)) {
 }
 
 impl Shared {
+    fn wait_for_budget(&self) {
+        if let Some(wait) = self.client.wait_time() {
+            (self.sink)(Event::Waiting(wait));
+            thread::sleep(wait);
+        }
+    }
+
+    /// Finds the account of `token`, then its channels. A `new` token becomes
+    /// the token of the app only if the server accepts it.
+    fn connect(&self, token: &str, new: bool) {
+        let account = match self.client.account(token) {
+            Ok(account) => account,
+            Err(error) => return (self.sink)(Event::SignInFailed(error)),
+        };
+        if new {
+            // The cache can have private channels of another user.
+            let other = |old: Account| old.id != account.id;
+            if self.store.account().ok().flatten().is_some_and(other) {
+                let _ = self.store.wipe();
+                let _ = self.disk.wipe();
+            }
+            self.client.set_token(Some(token));
+        }
+        let _ = self.store.save_account(self.store.session(), &account);
+        (self.sink)(Event::SignedIn {
+            account: account.clone(),
+            new_token: new.then(|| token.to_owned()),
+        });
+        self.sync_channels(&account);
+    }
+
+    /// Gets the list of the user's channels, page by page. A first list shows
+    /// while it grows; a known one is replaced only when it is complete.
+    fn sync_channels(&self, account: &Account) {
+        let session = self.store.session();
+        let grows = self.store.my_channels().is_ok_and(|list| list.is_empty());
+        let mut channels = Vec::new();
+        let mut page = 1;
+        loop {
+            self.wait_for_budget();
+            let cached = self.store.page(MY_CHANNELS, page).ok().flatten();
+            let etag = cached.as_ref().and_then(|cached| cached.etag.as_deref());
+            let data = match (self.client.channels_of(account.id, page, etag), cached) {
+                (Ok(Contents::New { items, total, etag }), _) => {
+                    let data = CachedPage { etag, items, total };
+                    let _ = self.store.save_page(session, MY_CHANNELS, page, &data);
+                    data
+                }
+                (Ok(Contents::NotModified), Some(cached)) => cached,
+                (Ok(Contents::NotModified), None) => return,
+                (Err(Error::RateLimited), _) => continue,
+                (Err(error), _) => return (self.sink)(Event::ChannelsFailed(error)),
+            };
+            if self.store.session() != session {
+                return;
+            }
+            let last = data.items.is_empty() || page as usize * PER_PAGE >= data.total;
+            channels.extend(data.items);
+            if last {
+                return (self.sink)(Event::Channels(channels));
+            }
+            if grows {
+                (self.sink)(Event::Channels(channels.clone()));
+            }
+            page += 1;
+        }
+    }
+
     fn work_on_pages(&self) {
         loop {
             let job = self.pages.next(0);
-            if let Some(wait) = self.client.wait_time() {
-                (self.sink)(Event::Waiting(wait));
-                thread::sleep(wait);
-            }
+            self.wait_for_budget();
             let event = self.fetch(&job);
             // Before the event: the UI answers it with a new list.
             self.pages.finish(job.key());
@@ -226,11 +373,12 @@ impl Shared {
             ref slug,
             page,
         } = *job;
+        let session = self.store.session();
         if page == INFO_PAGE {
             return match self.client.channel(slug) {
                 Ok(info) => {
                     // The cache is an extra: without it, the app still works.
-                    let _ = self.store.save_info(&info);
+                    let _ = self.store.save_info(session, &info);
                     let _ = self.store.mark_opened(&info.slug, now());
                     Event::Info {
                         open,
@@ -245,13 +393,12 @@ impl Shared {
         match self.client.contents(slug, page, etag.as_deref()) {
             Ok(Contents::NotModified) => Event::PageFresh { open, page },
             Ok(Contents::New { items, total, etag }) => {
-                let _ = self
-                    .store
-                    .save_page(slug, page, etag.as_deref(), &items, total);
+                let data = CachedPage { etag, items, total };
+                let _ = self.store.save_page(session, slug, page, &data);
                 Event::Page {
                     open,
                     page,
-                    items,
+                    items: data.items,
                     total,
                     fresh: true,
                 }
@@ -281,9 +428,13 @@ impl Shared {
         let mut resizer = Resizer::new();
         loop {
             let job = self.thumbs.next(DOWNLOAD);
+            let session = self.store.session();
             let pixels = self.client.image(&job.url).and_then(|file| {
                 let pixels = decode(&file, job.px, &mut resizer)?;
                 let _ = self.disk.write(job.key, &file);
+                if self.store.session() != session {
+                    self.disk.remove(job.key);
+                }
                 Ok(pixels)
             });
             self.thumb_done(&job, pixels.ok());

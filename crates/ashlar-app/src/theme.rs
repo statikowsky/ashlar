@@ -1,5 +1,6 @@
 //! The colors. Neutral, so that the blocks are the only color on the screen.
 
+use ashlar_core::Visibility;
 use gpui::{Rgba, Window, WindowAppearance, rgb};
 
 #[derive(Clone, Copy)]
@@ -12,8 +13,12 @@ pub struct Theme {
     pub empty: Rgba,
     pub text: Rgba,
     pub text_muted: Rgba,
-    /// Channels, as on Are.na.
-    pub channel: Rgba,
+    pub sidebar: Rgba,
+    pub selected: Rgba,
+    /// The colors of channels, as on Are.na.
+    public: Rgba,
+    closed: Rgba,
+    private: Rgba,
 }
 
 impl Theme {
@@ -26,7 +31,11 @@ impl Theme {
                 empty: rgb(0x1B1B1B),
                 text: rgb(0xE6E6E6),
                 text_muted: rgb(0x8C8C8C),
-                channel: rgb(0x4DBE46),
+                sidebar: rgb(0x191919),
+                selected: rgb(0x2A2A2A),
+                public: rgb(0x4DBE46),
+                closed: rgb(0xB4B4B4),
+                private: rgb(0xE5685F),
             },
             _ => Self {
                 background: rgb(0xFFFFFF),
@@ -35,8 +44,20 @@ impl Theme {
                 empty: rgb(0xF4F4F4),
                 text: rgb(0x222222),
                 text_muted: rgb(0x767676),
-                channel: rgb(0x178310),
+                sidebar: rgb(0xF7F7F7),
+                selected: rgb(0xE8E8E8),
+                public: rgb(0x178310),
+                closed: rgb(0x4B4B4B),
+                private: rgb(0xB93D3D),
             },
+        }
+    }
+
+    pub fn channel(&self, visibility: Visibility) -> Rgba {
+        match visibility {
+            Visibility::Public => self.public,
+            Visibility::Closed => self.closed,
+            Visibility::Private => self.private,
         }
     }
 }

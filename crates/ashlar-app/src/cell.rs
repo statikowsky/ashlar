@@ -18,8 +18,8 @@ pub fn square(item: &Item, image: Option<Arc<RenderImage>>, side: f32, theme: &T
     match (&item.thumb, item.kind) {
         (_, Kind::Channel) => square
             .border_1()
-            .border_color(theme.channel)
-            .text_color(theme.channel)
+            .border_color(theme.channel(item.visibility))
+            .text_color(theme.channel(item.visibility))
             .child(channel(item)),
         (Some(thumb), _) => {
             let (width, height) = if thumb.aspect >= 1.0 {

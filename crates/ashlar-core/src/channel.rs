@@ -124,6 +124,7 @@ mod tests {
             slug: None,
             owner: None,
             count: 0,
+            visibility: Default::default(),
         })
         .collect()
     }

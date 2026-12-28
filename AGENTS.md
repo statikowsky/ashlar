@@ -17,7 +17,15 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - Show the cached content first, then ask the server. The ETag makes an unchanged page cheap.
 - For a change to drawing, scrolling or the start, run `./check.sh --measure` before and after, and report both.
 
+## Rules for the token
+- The token goes only to the API host, never to the image hosts, and never into a log, an error text or an argument of a process.
+- API requests wait until the app knows if there is a token (`Client::set_token`).
+- Everything in the cache can be private: a sign-out deletes all of it. A write to the cache needs the `session` from before its request, so that a late answer does not come back after a sign-out.
+
 ## Rules for tests
+- `crates/ashlar-core/tests/engine.rs` has a small local server in place of Are.na. `browser.rs` has the mouse and keyboard tests; they need `--features shots --target-dir target/shots`.
+- The UI tests must not use the password store: it has the owner's real token.
+- In a debug build, `ASHLAR_API` is the address of another server.
 - Do not open a normal window in a test: it takes the owner's focus. Use `--ghost`, `--measure` or `--shot`.
 - A picture of the UI: `cargo run --features shots --target-dir target/shots -- <slug> --shot out.png`.
 - A guest can send 30 API requests in a minute. Do not send requests in a loop.

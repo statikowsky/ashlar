@@ -7,23 +7,25 @@ mod browser;
 mod cell;
 mod ghost;
 mod measure;
+mod secrets;
+mod sidebar;
 mod theme;
 mod thumbs;
 
 use std::path::PathBuf;
 use std::process;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use ashlar_core::{Engine, Event, Paths, links};
+use ashlar_core::{Config, Engine, Event, links};
 use gpui::{
     App, AppContext as _, Bounds, Focusable as _, KeyBinding, Menu, MenuItem, TitlebarOptions,
     WindowBounds, WindowOptions, actions, point, px, size,
 };
 
 use crate::browser::{
-    Back, Bottom, Browser, PageDown, PageUp, Paste, Refresh, Top, ZoomIn, ZoomOut,
+    Back, Bottom, Browser, PageDown, PageUp, Paste, Refresh, SignIn, SignOut, ToggleSidebar, Top,
+    ZoomIn, ZoomOut,
 };
 
 actions!(ashlar, [Quit]);
@@ -42,7 +44,8 @@ macro_rules! main_key {
     };
 }
 
-const USAGE: &str = "usage: ashlar [channel link or slug] [--ghost] [--measure] [--shot file.png]";
+const USAGE: &str =
+    "usage: ashlar [channel link or slug] [--sign-in] [--ghost] [--measure] [--shot file.png]";
 
 #[derive(Default)]
 struct Options {
@@ -51,6 +54,8 @@ struct Options {
     ghost: bool,
     measure: bool,
     shot: Option<PathBuf>,
+    /// Starts with the sign-in panel.
+    sign_in: bool,
 }
 
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
@@ -59,6 +64,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
         match arg.as_str() {
             "--ghost" => options.ghost = true,
             "--measure" => options.measure = true,
+            "--sign-in" => options.sign_in = true,
             "--shot" => options.shot = Some(args.next().ok_or(USAGE)?.into()),
             flag if flag.starts_with('-') => return Err(USAGE.into()),
             text => {
@@ -102,13 +108,13 @@ fn main() {
         process::exit(2);
     });
     let (sender, events) = async_channel::unbounded();
-    let token = std::env::var("ARENA_TOKEN")
-        .ok()
-        .filter(|token| !token.is_empty());
-    let paths = Paths {
-        cache: cache_dir(options.measure),
-    };
-    let engine = Engine::start(paths, token, move |event| {
+    let mut config = Config::new(cache_dir(options.measure));
+    if cfg!(debug_assertions)
+        && let Ok(api) = std::env::var("ASHLAR_API")
+    {
+        config.api = api;
+    }
+    let engine = Engine::start(config, move |event| {
         let _ = sender.try_send(event);
     })
     .unwrap_or_else(|error| {
@@ -117,8 +123,23 @@ fn main() {
     });
     gpui_platform::application().run(move |cx: &mut App| {
         commands(cx);
-        open_window(Rc::new(engine), events, options, start, cx);
+        let engine = Arc::new(engine);
+        give_token(&engine, options.ghost, cx);
+        open_window(engine, events, options, start, cx);
     });
+}
+
+/// The token is in `ARENA_TOKEN`, or in the password store of the system. A
+/// ghost window does not read the store: that can open a system dialog.
+fn give_token(engine: &Arc<Engine>, ghost: bool, cx: &App) {
+    let token = std::env::var("ARENA_TOKEN")
+        .ok()
+        .filter(|token| !token.is_empty());
+    if ghost || token.is_some() {
+        return engine.set_token(token);
+    }
+    let engine = engine.clone();
+    secrets::read(move |token| engine.set_token(token), cx);
 }
 
 fn commands(cx: &mut App) {
@@ -131,13 +152,19 @@ fn commands(cx: &mut App) {
     .detach();
     cx.bind_keys(shortcuts());
     cx.set_menus([
-        Menu::new("Ashlar").items([MenuItem::action("Quit Ashlar", Quit)]),
+        Menu::new("Ashlar").items([
+            MenuItem::action("Sign In…", SignIn),
+            MenuItem::action("Sign Out", SignOut),
+            MenuItem::separator(),
+            MenuItem::action("Quit Ashlar", Quit),
+        ]),
         Menu::new("Channel").items([
             MenuItem::action("Open the Copied Link", Paste),
             MenuItem::action("Back", Back),
             MenuItem::action("Refresh", Refresh),
         ]),
         Menu::new("View").items([
+            MenuItem::action("Show or Hide the Sidebar", ToggleSidebar),
             MenuItem::action("Larger Blocks", ZoomIn),
             MenuItem::action("Smaller Blocks", ZoomOut),
         ]),
@@ -149,6 +176,8 @@ fn shortcuts() -> Vec<KeyBinding> {
         KeyBinding::new(main_key!("q"), Quit, None),
         KeyBinding::new(main_key!("v"), Paste, None),
         KeyBinding::new(main_key!("["), Back, None),
+        KeyBinding::new(main_key!("left"), Back, None),
+        KeyBinding::new(main_key!("b"), ToggleSidebar, None),
         KeyBinding::new("escape", Back, None),
         KeyBinding::new(main_key!("r"), Refresh, None),
         KeyBinding::new(main_key!("="), ZoomIn, None),
@@ -166,7 +195,7 @@ fn shortcuts() -> Vec<KeyBinding> {
 }
 
 fn open_window(
-    engine: Rc<Engine>,
+    engine: Arc<Engine>,
     events: async_channel::Receiver<Event>,
     options: Options,
     start: Instant,
@@ -205,11 +234,17 @@ fn open_window(
         browser.update(cx, |browser, cx| {
             if options.measure {
                 match measure::channel(&cache_dir(true)) {
-                    Ok(channel) => browser.show_local(channel, cx),
+                    Ok(channel) => {
+                        let (account, channels) = measure::account();
+                        browser.show_local(channel, account, channels, cx);
+                    }
                     Err(error) => eprintln!("ashlar: no channel to measure: {error}"),
                 }
             } else if let Some(slug) = options.slug.or_else(|| engine.last_opened()) {
                 browser.open(slug, cx);
+            }
+            if options.sign_in {
+                browser.open_sign_in(&SignIn, window, cx);
             }
         });
         if options.measure {

@@ -13,8 +13,8 @@ pub mod store;
 pub mod thumbs;
 
 pub use channel::ChannelState;
-pub use engine::{Engine, Event, Paths};
-pub use model::{ChannelInfo, Item, Kind, Thumb};
+pub use engine::{Config, Engine, Event};
+pub use model::{Account, ChannelInfo, Item, Kind, Thumb, Visibility};
 pub use thumbs::{Pixels, ThumbJob, ThumbKey};
 
 /// The number of items in one API page. 50 items are about 27 KB with gzip.

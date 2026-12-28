@@ -8,7 +8,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use ashlar_core::thumbs::DiskCache;
-use ashlar_core::{ChannelInfo, ChannelState, Item, Kind, PER_PAGE, Thumb, ThumbKey};
+use ashlar_core::{
+    Account, ChannelInfo, ChannelState, Item, Kind, PER_PAGE, Thumb, ThumbKey, Visibility,
+};
 use gpui::{App, Entity, Window};
 
 use crate::browser::Browser;
@@ -49,6 +51,7 @@ pub fn channel(dir: &Path) -> std::io::Result<ChannelState> {
             slug: None,
             owner: None,
             count: 0,
+            visibility: Visibility::Public,
         })
         .collect();
     let mut channel = ChannelState::default();
@@ -65,6 +68,27 @@ pub fn channel(dir: &Path) -> std::io::Result<ChannelState> {
         channel.put_page(page as u32 + 1, items.to_vec(), ITEMS, true);
     }
     Ok(channel)
+}
+
+/// A user with 300 channels, for the sidebar.
+pub fn account() -> (Account, Vec<Item>) {
+    let kinds = [Visibility::Public, Visibility::Closed, Visibility::Private];
+    let channel = |index: usize| Item {
+        id: index as u64,
+        kind: Kind::Channel,
+        title: Some(format!("Channel number {index}").into()),
+        text: None,
+        thumb: None,
+        slug: Some(format!("channel-{index}").into()),
+        owner: None,
+        count: index as u32,
+        visibility: kinds[index % 3],
+    };
+    let account = Account {
+        id: 0,
+        name: "Measure".into(),
+    };
+    (account, (0..300).map(channel).collect())
 }
 
 /// An 800 × 600 JPEG with the detail of a photo.
@@ -112,15 +136,17 @@ pub fn run(browser: Entity<Browser>, start: Instant, window: &mut Window, _: &mu
 
 fn step(run: Rc<RefCell<Run>>, window: &mut Window) {
     window.on_next_frame(move |window, cx| {
+        let browser = run.borrow().browser.clone();
         let done = run.borrow_mut().frame(cx);
         if done {
             run.borrow().print();
             cx.quit();
         } else {
+            // Like a real scroll: only this view changes.
+            browser.update(cx, |_, cx| cx.notify());
             step(run, window);
         }
     });
-    window.refresh();
 }
 
 impl Run {

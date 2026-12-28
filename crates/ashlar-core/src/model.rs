@@ -21,6 +21,25 @@ pub enum Kind {
     Other,
 }
 
+/// Who can see a channel, and who can add to it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Visibility {
+    /// Everybody can see it and add to it.
+    #[default]
+    Public,
+    /// Everybody can see it.
+    Closed,
+    Private,
+}
+
+/// The user who signed in. The API also sends the email address; Ashlar does
+/// not need it, so it does not keep it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Account {
+    pub id: u64,
+    pub name: Arc<str>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Thumb {
     /// The 800 px version. The server never enlarges, so it can be smaller.
@@ -46,6 +65,7 @@ pub struct Item {
     pub owner: Option<Arc<str>>,
     /// The number of items in a channel.
     pub count: u32,
+    pub visibility: Visibility,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -104,6 +124,13 @@ struct WireItem {
     slug: Option<String>,
     owner: Option<WireOwner>,
     counts: Option<WireCounts>,
+    visibility: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WireMe {
+    id: u64,
+    name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -146,6 +173,14 @@ pub fn parse_channel(json: &[u8]) -> Result<ChannelInfo, serde_json::Error> {
     })
 }
 
+pub fn parse_me(json: &[u8]) -> Result<Account, serde_json::Error> {
+    let wire: WireMe = serde_json::from_slice(json)?;
+    Ok(Account {
+        id: wire.id,
+        name: wire.name.unwrap_or_default().into(),
+    })
+}
+
 fn parse_item(value: serde_json::Value) -> Item {
     let id = value.get("id").and_then(|id| id.as_u64()).unwrap_or(0);
     let Ok(wire) = serde_json::from_value::<WireItem>(value) else {
@@ -158,6 +193,7 @@ fn parse_item(value: serde_json::Value) -> Item {
             slug: None,
             owner: None,
             count: 0,
+            visibility: Visibility::default(),
         };
     };
     let kind = match wire.kind.as_str() {
@@ -198,6 +234,11 @@ fn parse_item(value: serde_json::Value) -> Item {
         slug: wire.slug.map(Into::into),
         owner: wire.owner.and_then(|o| o.name).map(Into::into),
         count: wire.counts.map_or(0, |c| c.contents),
+        visibility: match wire.visibility.as_deref() {
+            Some("private") => Visibility::Private,
+            Some("closed") => Visibility::Closed,
+            _ => Visibility::Public,
+        },
     }
 }
 
@@ -234,7 +275,7 @@ mod tests {
         let json = br#"{"data":[
             {"id":1,"type":"Image","title":" A\n b ","image":{"blurhash":"LEHV6nWB2yk8pyo0adR*.7kCMdnj","small":{"src":"s","src_2x":"s2","width":400,"height":200}}},
             {"id":2,"type":7},
-            {"id":3,"type":"Channel","slug":"c","title":"C","owner":{"name":"O"},"counts":{"contents":9}},
+            {"id":3,"type":"Channel","slug":"c","title":"C","owner":{"name":"O"},"counts":{"contents":9},"visibility":"private"},
             {"id":4,"type":"Text","title":"","content":{"plain":" hello "}},
             {"id":5,"type":"Link","image":null,"content":null}
         ],"meta":{"total_count":128}}"#;
@@ -246,6 +287,7 @@ mod tests {
         assert_eq!(thumb.aspect, 2.0);
         assert_eq!((items[1].id, items[1].kind), (2, Kind::Other));
         assert_eq!((items[2].count, items[2].owner.as_deref()), (9, Some("O")));
+        assert_eq!(items[2].visibility, Visibility::Private);
         assert_eq!(items[3].title, None);
         assert_eq!(items[3].text.as_deref(), Some("hello"));
         assert!(items[4].thumb.is_none());

@@ -2,7 +2,7 @@
 
 A fast native [Are.na](https://www.are.na) client for macOS and Windows, in Rust with [GPUI](https://gpui.rs).
 
-Status: first step. It shows public channels as a grid of blocks. It has no sign-in screen and cannot add blocks yet.
+Status: it shows your channels in a sidebar and each channel as a grid of blocks. It cannot add blocks yet.
 
 ## Run
 
@@ -13,12 +13,25 @@ cargo run --release -- arena-influences        # full speed
 
 The argument is a channel link or a slug. Without one, Ashlar opens the last channel.
 
-For private channels, set `ARENA_TOKEN` to a [personal access token](https://www.are.na/settings/personal-access-tokens).
+## Sign in
+
+Click `Sign in`, create a [personal access token](https://www.are.na/settings/personal-access-tokens) with the permission `read`, copy it, and press ⌘V. Ashlar keeps the token in the macOS Keychain or in the Windows Credential Manager. Without a sign-in, you can open public channels.
+
+`Ashlar > Sign Out` deletes the token and all local data.
+
+For development, `ARENA_TOKEN` replaces the saved token.
+
+## Data
+
+Ashlar does not copy your account. It asks for the list of your channels, for the 50 blocks around the ones on the screen, and for their images. It keeps them in a cache (`~/Library/Caches/Ashlar`, or `%LOCALAPPDATA%\Ashlar\Cache` on Windows), shows the cache first, and then asks the server for changes.
+
+## Keys
 
 | Key | Action |
 | --- | --- |
 | ⌘V | Open the channel link in the clipboard |
-| ⌘[ or Esc | Back |
+| ⌘←, ⌘[ or Esc | Back |
+| ⌘B | Show or hide the sidebar |
 | ⌘+ and ⌘- | Larger and smaller blocks |
 | ⌘R | Refresh |
 | Space, ⇧Space, Home, End | Scroll |

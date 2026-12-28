@@ -118,6 +118,11 @@ impl DiskCache {
         let _ = fs::remove_file(self.path(key));
     }
 
+    /// Deletes all images, for a sign-out.
+    pub fn wipe(&self) -> io::Result<()> {
+        self.prune(0)
+    }
+
     /// Deletes the oldest files until the cache has at most `max` bytes.
     pub fn prune(&self, max: u64) -> io::Result<()> {
         let mut files: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
@@ -209,6 +214,8 @@ mod tests {
         cache.prune(250).unwrap();
         assert!(cache.read(keys[0]).is_none());
         assert!(cache.read(keys[1]).is_some() && cache.read(keys[2]).is_some());
+        cache.wipe().unwrap();
+        assert!(cache.read(keys[1]).is_none() && cache.read(keys[2]).is_none());
     }
 
     #[test]

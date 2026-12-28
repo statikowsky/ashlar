@@ -95,6 +95,14 @@ impl Thumbs {
         self.failed.insert(key);
     }
 
+    /// Forgets all images, for a sign-out.
+    pub fn clear(&mut self, window: &mut Window) {
+        for (_, entry) in std::mem::take(&mut self.entries) {
+            self.release(entry, window);
+        }
+        self.failed.clear();
+    }
+
     /// Tries the failed images again.
     pub fn retry(&mut self) {
         self.failed.clear();

@@ -18,6 +18,9 @@ gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders"]
 async-channel = "2"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 
+[dev-dependencies]
+tempfile = "3"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 raw-window-handle = "0.6"
@@ -25,5 +28,6 @@ raw-window-handle = "0.6"
 [features]
 # UI changes show in the running app: ./dev.sh
 hot-reload = ["gpui/hot-reload"]
-# --shot: saves the window as a PNG, without showing it.
+# --shot (saves the window as a PNG, without showing it) and the UI tests.
+# Use it with `--target-dir target/shots`: it changes how gpui is compiled.
 shots = ["gpui/test-support", "gpui_platform/test-support", "image/png"]
