@@ -12,17 +12,30 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
+# A Mac cannot build GPUI for Windows, so this is the only Windows check. The
+# steps compile gpui in different ways and share nothing, so they are jobs.
 jobs:
-  # A Mac cannot build GPUI for Windows, so this is the only Windows check.
   windows:
+    name: Windows ${{ matrix.name }}
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: clippy
+            run: cargo clippy --workspace --all-targets -- -D warnings
+          - name: test
+            run: cargo test --workspace
+          - name: build
+            run: cargo build --release
     steps:
       - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
-      - run: cargo build --release
+        with:
+          key: ${{ matrix.name }}
+      - run: ${{ matrix.run }}
       - uses: actions/upload-artifact@v4
+        if: matrix.name == 'build'
         with:
           name: ashlar-windows
           path: target/release/ashlar.exe
