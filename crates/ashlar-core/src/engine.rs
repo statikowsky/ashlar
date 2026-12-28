@@ -14,6 +14,7 @@ use crate::PER_PAGE;
 use crate::api::{self, Client, Contents, Error};
 use crate::channel::INFO_PAGE;
 use crate::model::{Account, ChannelInfo, Item};
+use crate::originals::{Folder, Originals};
 use crate::queue::{Job, Queue};
 use crate::store::{CachedPage, MY_CHANNELS, Store};
 use crate::sync::{self, Switch, SyncState};
@@ -88,6 +89,8 @@ pub enum Event {
     Sync(SyncState),
     /// The size of all local data, after [`Engine::measure_storage`].
     Storage(u64),
+    /// The original images and files, after [`Engine::measure_originals`].
+    Originals(Originals),
     /// The API budget is empty for this time.
     Waiting(Duration),
     Thumb {
@@ -120,6 +123,7 @@ pub(crate) struct Shared {
     pub(crate) client: Client,
     pub(crate) store: Store,
     pub(crate) disk: DiskCache,
+    pub(crate) originals: Folder,
     pub(crate) sync: Switch,
     pub(crate) pace: Duration,
     pages: Queue<PageJob, 1>,
@@ -153,6 +157,7 @@ impl Engine {
             client: Client::new(config.api),
             store,
             disk,
+            originals: Folder::new(&config.data),
             sync,
             pace: config.pace,
             pages: Queue::default(),
@@ -239,6 +244,27 @@ impl Engine {
         );
     }
 
+    /// Adds the original images and files to the offline copy, or stops that.
+    /// The files that are here stay.
+    pub fn set_originals(&self, on: bool) {
+        self.in_background(move |shared| {
+            let saved = shared.store.set_originals(shared.store.session(), on);
+            if let Err(error) = saved {
+                eprintln!("ashlar: the setting is not saved: {error}");
+            }
+            // A new run has the new setting.
+            if shared.sync.is_on() {
+                shared.switch_sync(true);
+            }
+            shared.measure_originals();
+        });
+    }
+
+    /// Counts the original images and files; [`Event::Originals`] has them.
+    pub fn measure_originals(&self) {
+        self.in_background(|shared| shared.measure_originals());
+    }
+
     pub fn sync_is_on(&self) -> bool {
         self.shared.sync.is_on()
     }
@@ -253,7 +279,7 @@ impl Engine {
         self.in_background(|shared| {
             let images = shared.disk.size().unwrap_or(0);
             let database = shared.store.size().unwrap_or(0);
-            (shared.sink)(Event::Storage(images + database));
+            (shared.sink)(Event::Storage(images + database + shared.originals.size()));
         });
     }
 
@@ -374,8 +400,9 @@ impl Shared {
     /// Deletes all local data.
     fn wipe(&self) {
         self.switch_sync(false);
-        if let Err(error) = self.store.wipe() {
-            eprintln!("ashlar: the database is not deleted: {error}");
+        match self.store.wipe() {
+            Ok(files) => self.originals.delete(&files),
+            Err(error) => eprintln!("ashlar: the database is not deleted: {error}"),
         }
         if let Err(error) = self.disk.wipe() {
             eprintln!("ashlar: the images are not deleted: {error}");

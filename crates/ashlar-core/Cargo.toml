@@ -14,6 +14,10 @@ rusqlite = { version = "0.41", default-features = false, features = ["bundled", 
 flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 fast_image_resize = "5"
+fs4 = "1.1.1"
 
 [dev-dependencies]
 tempfile = "3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+xattr = "1.7.0"

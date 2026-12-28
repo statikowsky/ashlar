@@ -9,7 +9,7 @@ use std::thread;
 use std::time::Duration;
 
 use ashlar_core::api::Error;
-use ashlar_core::{Config, Engine, Event, Missing, SyncState, ThumbJob, ThumbKey};
+use ashlar_core::{Config, Engine, Event, Missing, Part, SyncState, ThumbJob, ThumbKey};
 
 const TOKEN: &str = "good-token";
 const WAIT: Duration = Duration::from_secs(5);
@@ -104,10 +104,17 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<Request>>) {
 }
 
 /// A user with 120 private channels. Channel 1 has a text, channel 9 gives an
-/// error, and each other one has an image. Image 7 does not exist.
+/// error, and each other one has an image. The small image 7 and the original
+/// image 8 do not exist. The channels 2 and 3 have the same original.
 fn route(request: &Request) -> (u16, Vec<u8>) {
     let signed_in = request.token.as_deref() == Some(TOKEN);
     let path = request.path.as_str();
+    if let Some(id) = path.strip_prefix("/original/") {
+        return match id {
+            "8" => (404, Vec::new()),
+            _ => (200, format!("file {id}").into()),
+        };
+    }
     if path == "/image/7" {
         return (404, Vec::new());
     }
@@ -136,7 +143,7 @@ fn route(request: &Request) -> (u16, Vec<u8>) {
     if path.starts_with("/v3/users/7/contents?type=Channel") {
         let page: usize = path.rsplit('=').next().unwrap().parse().unwrap();
         let items: Vec<String> = ((page - 1) * 50..(page * 50).min(120))
-            .map(|id| format!(r#"{{"id":{id},"type":"Channel","slug":"c{id}","title":"C {id}","visibility":"private","updated_at":"1","counts":{{"contents":1}}}}"#))
+            .map(|id| format!(r#"{{"id":{id},"type":"Channel","slug":"c{id}","title":"C {}","visibility":"private","updated_at":"1","counts":{{"contents":1}}}}"#, if id == 11 { 10 } else { id }))
             .collect();
         return (
             200,
@@ -155,7 +162,8 @@ fn route(request: &Request) -> (u16, Vec<u8>) {
         && id != "9"
     {
         let host = &request.host;
-        return (200, format!(r#"{{"data":[{{"id":{id},"type":"Image","description":"all words","image":{{"small":{{"src":"http://{host}/image/{id}","width":4,"height":4}}}}}}],"meta":{{"total_count":1}}}}"#).into());
+        let file = if id == "3" { "2" } else { id };
+        return (200, format!(r#"{{"data":[{{"id":{id},"type":"Image","description":"all words","image":{{"src":"http://{host}/original/{file}","filename":"p{id}.png","small":{{"src":"http://{host}/image/{id}","width":4,"height":4}}}}}}],"meta":{{"total_count":1}}}}"#).into());
     }
     if path == "/v3/channels/c1" {
         return (
@@ -329,6 +337,7 @@ fn the_offline_copy_works_without_a_server() {
         let missing = Missing {
             channels: 1,
             images: 1,
+            files: 0,
         };
         *state == SyncState::Done(missing)
     };
@@ -340,7 +349,10 @@ fn the_offline_copy_works_without_a_server() {
         engine.set_sync(true);
         let mut last = 0;
         wait_for_sync(&events, |state| {
-            if let SyncState::Copies { done, total, slug } = state {
+            if let SyncState::Copies {
+                done, total, slug, ..
+            } = state
+            {
                 let (done, total) = (*done, *total);
                 assert!(done >= last && done <= total && total == 120);
                 // Each channel has one block, and the list is in order.
@@ -429,4 +441,82 @@ fn a_sign_out_deletes_the_offline_copy_in_the_middle_of_its_work() {
     let count = server.requests("").len();
     thread::sleep(Duration::from_millis(100));
     assert_eq!(server.requests("").len(), count);
+}
+
+#[test]
+fn the_original_images_are_normal_files() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = server.engine(dir.path());
+    engine.sign_in(TOKEN.into());
+    wait_for_channels(&events, 120);
+    engine.set_originals(true);
+    engine.set_sync(true);
+    let mut files = 0;
+    let missing = Missing {
+        channels: 1,
+        images: 1,
+        files: 1,
+    };
+    wait_for_sync(&events, |state| {
+        if let SyncState::Copies {
+            part: Part::Files,
+            done,
+            total,
+            ..
+        } = state
+        {
+            assert_eq!((*done, *total), (files, 118));
+            files += 1;
+        }
+        *state == SyncState::Done(missing)
+    });
+    let originals = dir.path().join("Originals");
+    let read = |path: &str| std::fs::read_to_string(originals.join(path)).unwrap_or_default();
+    assert_eq!(read("C 5/p5.png"), "file 5");
+    assert_eq!(
+        (read("C 2/p2.png"), read("C 3/p3.png")),
+        ("file 2".into(), "file 2".into())
+    );
+    // The channels 10 and 11 have the same title.
+    assert_eq!(
+        (read("C 10/p10.png"), read("C 10 2/p11.png")),
+        ("file 10".into(), "file 11".into())
+    );
+    // One folder for each channel with a file.
+    assert_eq!(std::fs::read_dir(&originals).unwrap().count(), 117);
+    let requests = server.requests("/original/");
+    // The two channels with the same image need one download.
+    assert_eq!(requests.len(), 117);
+    assert!(requests.iter().all(|request| request.token.is_none()));
+
+    engine.measure_originals();
+    let count = wait(&events, |event| match event {
+        Event::Originals(originals) => Some(originals),
+        _ => None,
+    });
+    assert_eq!((count.on, count.files), (true, 118));
+
+    // The image of a block changed: the new file takes the place of the old.
+    let database = rusqlite::Connection::open(dir.path().join("cache.db")).unwrap();
+    database
+        .execute_batch(
+            "UPDATE originals SET url = 'old' WHERE block = 5;
+             UPDATE copied SET originals = 0 WHERE slug = 'c5';",
+        )
+        .unwrap();
+    std::fs::write(originals.join("C 5/p5.png"), "old").unwrap();
+    std::fs::write(originals.join("C 5/mine.txt"), "mine").unwrap();
+    engine.refresh_channels();
+    wait_for_sync(&events, |state| matches!(state, SyncState::Done(_)));
+    assert_eq!(read("C 5/p5.png"), "file 5");
+    assert_eq!(server.requests("/original/").len(), 118);
+
+    // A sign-out deletes only the files that Ashlar made.
+    engine.sign_out();
+    wait(&events, |event| {
+        matches!(event, Event::SignedOut).then_some(())
+    });
+    assert_eq!(read("C 5/mine.txt"), "mine");
+    assert_eq!(read("C 5/p5.png"), "");
+    assert_eq!(std::fs::read_dir(&originals).unwrap().count(), 1);
 }

@@ -29,13 +29,17 @@ The data is in `~/Library/Application Support/Ashlar`, or in `%LOCALAPPDATA%\Ash
 
 ### Offline copy
 
-`Settings > Keep my channels on this computer` copies all blocks of your own channels, with their full JSON, and the images of the grid (800 px). It does not copy original images, attachments, or the channels of other people.
+`Settings > Keep my channels on this computer` copies all blocks of your own channels, with their full JSON, and the images of the grid (800 px). It does not copy the channels of other people.
+
+`Also copy original images and files` adds the originals: normal files, such as JPG and PDF, in `Originals/<channel>/` in the data folder. They come after the blocks. You can open and copy them without Ashlar.
 
 - The bottom of the sidebar shows its progress, and an arrow marks the channel that it copies now. Without the sidebar, the header shows the progress.
 - It sends at most 60 requests in a minute, and leaves 30 requests of the limit to the rest of the app.
 - After the first time, it copies only the channels that changed. It checks the list each hour, and all pages of each channel once in 7 days.
 - Its images do not count for the limit of 1 GB.
-- "Off" deletes nothing at once, but the images are then a normal cache. A sign-out deletes the copy, after a question.
+- A block that you remove from a channel keeps its original file. An image that changes on Are.na replaces its old file.
+- The copy of the originals stops when the disk has less than 5 GB of free space.
+- "Off" deletes nothing at once, but the images are then a normal cache. A sign-out deletes the copy, after a question. In `Originals`, it deletes only the files that Ashlar made.
 
 The terms of Are.na restrict automated downloads, so do not make this faster or wider without their permission.
 

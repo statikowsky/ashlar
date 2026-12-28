@@ -1,6 +1,6 @@
 //! The Are.na API, version 3. Blocking calls, for the engine's threads.
 
-use std::io;
+use std::io::{self, Read as _};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -57,6 +57,23 @@ pub enum Contents {
     NotModified,
 }
 
+/// Why a file did not arrive.
+#[derive(Debug)]
+pub enum FileError {
+    /// Another try is of no use.
+    Gone,
+    Network(String),
+    Disk(io::Error),
+    /// The caller does not want it now.
+    Stopped,
+}
+
+impl From<io::Error> for FileError {
+    fn from(error: io::Error) -> Self {
+        Self::Disk(error)
+    }
+}
+
 /// The request budget that the server reports in each answer.
 #[derive(Debug, Default, PartialEq)]
 struct Budget {
@@ -111,6 +128,8 @@ pub struct Client {
     agent: Agent,
     /// Images come from other hosts, and the token must not go there.
     images: Agent,
+    /// For large files: no limit for the full time, only for each wait.
+    files: Agent,
     auth: Mutex<Auth>,
     auth_known: Condvar,
     budget: Mutex<Budget>,
@@ -133,6 +152,14 @@ impl Client {
             base,
             agent: agent(4),
             images: agent(16),
+            files: Agent::config_builder()
+                .timeout_connect(Some(TIMEOUT))
+                .timeout_recv_response(Some(TIMEOUT))
+                .timeout_per_read(Some(TIMEOUT))
+                .http_status_as_error(false)
+                .user_agent(USER_AGENT)
+                .build()
+                .new_agent(),
             auth: Mutex::default(),
             auth_known: Condvar::new(),
             budget: Mutex::default(),
@@ -269,6 +296,34 @@ impl Client {
         }
         let body = response.body_mut().with_config().limit(MAX_IMAGE_BYTES);
         body.read_to_vec().map_err(io::Error::other)
+    }
+
+    /// Downloads a file of any size, without the token. It stops when
+    /// `goes_on` gives false.
+    pub fn file(
+        &self,
+        url: &str,
+        to: &mut impl io::Write,
+        goes_on: impl Fn() -> bool,
+    ) -> Result<(), FileError> {
+        let network = |error: String| FileError::Network(error);
+        let answer = self.files.get(url).call();
+        let mut response = answer.map_err(|error| network(error.to_string()))?;
+        match response.status().as_u16() {
+            200 => {}
+            403 | 404 | 410 => return Err(FileError::Gone),
+            status => return Err(network(format!("status {status}"))),
+        }
+        let mut body = response.body_mut().as_reader();
+        let mut buffer = vec![0; 64 << 10];
+        while goes_on() {
+            match body.read(&mut buffer) {
+                Ok(0) => return Ok(()),
+                Ok(count) => to.write_all(&buffer[..count])?,
+                Err(error) => return Err(network(error.to_string())),
+            }
+        }
+        Err(FileError::Stopped)
     }
 }
 

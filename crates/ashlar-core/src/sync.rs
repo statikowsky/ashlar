@@ -28,9 +28,10 @@ pub enum SyncState {
     Off,
     /// The first check since the start did not begin.
     On,
-    /// The numbers of blocks in the channels that changed, and the channel
-    /// that it copies now.
+    /// The numbers of blocks or files in the channels that changed, and the
+    /// channel that it copies now.
     Copies {
+        part: Part,
         done: usize,
         total: usize,
         slug: Arc<str>,
@@ -41,15 +42,23 @@ pub enum SyncState {
     Failed(Error),
 }
 
+/// The blocks come first, and then the original images and files.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Part {
+    Blocks,
+    Files,
+}
+
 /// What the server did not give in one pass.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Missing {
     pub channels: usize,
     pub images: usize,
+    pub files: usize,
 }
 
 /// Why a pass ended early.
-enum Stop {
+pub(crate) enum Stop {
     /// The user turned the copy off, or signed out.
     Off,
     Failed(Error),
@@ -87,7 +96,7 @@ impl Switch {
         self.lock().on
     }
 
-    fn check(&self, run: u64) -> Result<(), Stop> {
+    pub fn check(&self, run: u64) -> Result<(), Stop> {
         let state = self.lock();
         if state.on && state.run == run {
             Ok(())
@@ -132,7 +141,7 @@ impl Shared {
         self.sync.changed.notify_all();
     }
 
-    fn report(&self, run: u64, report: SyncState) {
+    pub(crate) fn report(&self, run: u64, report: SyncState) {
         let state = self.sync.lock();
         if state.on && state.run == run {
             (self.sink)(Event::Sync(report));
@@ -144,7 +153,7 @@ impl Shared {
         loop {
             let (run, due) = self.sync.wait(pause);
             let result = match due {
-                true => self.copy_all(run).map(Some),
+                true => self.copy_blocks_and_files(run).map(Some),
                 // A new list rings the bell.
                 false => self.list_again().map(|()| None).map_err(Stop::Failed),
             };
@@ -160,6 +169,14 @@ impl Shared {
         }
     }
 
+    fn copy_blocks_and_files(&self, run: u64) -> Result<Missing, Stop> {
+        let mut missing = self.copy_all(run)?;
+        if self.store.originals_are_on().map_err(broken)? {
+            missing.files = self.copy_originals(run)?;
+        }
+        Ok(missing)
+    }
+
     /// Copies the channels that changed.
     fn copy_all(&self, run: u64) -> Result<Missing, Stop> {
         let session = self.store.session();
@@ -171,7 +188,15 @@ impl Shared {
             let progress = |blocks: usize| {
                 let done = before + blocks.min(size(channel));
                 let slug = channel.slug.clone().unwrap_or_default();
-                self.report(run, SyncState::Copies { done, total, slug });
+                self.report(
+                    run,
+                    SyncState::Copies {
+                        part: Part::Blocks,
+                        done,
+                        total,
+                        slug,
+                    },
+                );
             };
             match self.copy_channel(run, session, channel, progress) {
                 Ok(images) => missing.images += images,
@@ -312,6 +337,6 @@ struct Images {
 }
 
 /// The local data does not work, for example because the disk is full.
-fn broken(error: impl std::fmt::Display) -> Stop {
+pub(crate) fn broken(error: impl std::fmt::Display) -> Stop {
     Stop::Failed(Error::Other(format!("Ashlar cannot save data: {error}")))
 }

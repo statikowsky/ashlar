@@ -24,7 +24,8 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 
 ## Rules for the offline copy
 - `sync.rs` copies only the user's own channels, at `PACE`, with a free `RESERVE`. The terms of Are.na restrict automated downloads: do not add other channels or a higher speed.
-- The database has the copy, so a new `VERSION` in `store.rs` must upgrade the old data. Do not drop it.
+- The database has the copy. To change its tables, add a line to `UPGRADES` in `store.rs`. Never change an old line, and never drop the data.
+- `originals.rs` makes file names from text that other people can write. Every name goes through `clean`, no file replaces a file that Ashlar did not make, and each file gets the download mark of the system.
 - A list from an expired token has only the public channels. Check the token (`list_again`) before each new list.
 
 ## Rules for keys

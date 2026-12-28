@@ -3,12 +3,13 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use ashlar_core::{Missing, SyncState};
+use ashlar_core::{Missing, Originals, Part, SyncState};
 use gpui::{
-    AnyElement, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px, relative,
+    Action, AnyElement, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px,
+    relative,
 };
 
-use crate::browser::{ShowDataFolder, SignIn, SignOut, ToggleSync, button};
+use crate::browser::{ShowDataFolder, SignIn, SignOut, ToggleOriginals, ToggleSync, button};
 use crate::theme::Theme;
 
 /// What the page shows.
@@ -16,6 +17,7 @@ pub struct Settings<'a> {
     /// The name of the user, if there is a sign-in.
     pub account: Option<SharedString>,
     pub sync: &'a SyncState,
+    pub originals: Option<Originals>,
     /// The size of the local data, in bytes.
     pub storage: Option<u64>,
     pub folder: &'a Path,
@@ -31,18 +33,34 @@ pub fn status(sync: &SyncState) -> String {
     match sync {
         SyncState::Off => "The copy is off.".into(),
         SyncState::On => "Ashlar will check your channels.".into(),
-        SyncState::Copies { done, total, .. } => format!("{done} of {}", plural(*total, "block")),
+        SyncState::Copies {
+            part: Part::Blocks,
+            done,
+            total,
+            ..
+        } => format!("{done} of {}", plural(*total, "block")),
+        SyncState::Copies { done, total, .. } => {
+            format!(
+                "The blocks are complete. {done} of {}",
+                plural(*total, "file")
+            )
+        }
         SyncState::Done(Missing {
             channels: 0,
             images: 0,
+            files: 0,
         }) => "The copy is complete.".into(),
-        SyncState::Done(Missing { channels, images }) => {
-            let missing = [(channels, "channel"), (images, "image")];
+        SyncState::Done(Missing {
+            channels,
+            images,
+            files,
+        }) => {
+            let missing = [(channels, "channel"), (images, "image"), (files, "file")];
             let missing = missing.iter().filter(|(count, _)| **count > 0);
             let missing: Vec<_> = missing.map(|(count, name)| plural(**count, name)).collect();
             format!(
                 "The copy is complete, except for {} that Are.na did not give.",
-                missing.join(" and ")
+                missing.join(", ")
             )
         }
         SyncState::Failed(error) => {
@@ -68,10 +86,19 @@ impl Mark {
     pub fn next(&self, sync: &SyncState) -> Self {
         match sync {
             SyncState::Off | SyncState::On => Self::default(),
-            SyncState::Copies { done, total, slug } => {
+            SyncState::Copies {
+                part,
+                done,
+                total,
+                slug,
+            } => {
+                let what = match part {
+                    Part::Blocks => "Copy",
+                    Part::Files => "Files",
+                };
                 let part = (done * 100 / (*total).max(1)).min(100) as u8;
                 Self {
-                    status: format!("Copy {part} %").into(),
+                    status: format!("{what} {part} %").into(),
                     part: Some(part),
                     slug: Some(slug.clone()),
                 }
@@ -128,7 +155,9 @@ impl Settings<'_> {
             .gap_8()
             .child(div().text_size(px(20.0)).child("Settings"))
             .child(section("Account", theme).child(account))
-            .when(signed_in, |page| page.child(offline(self.sync, theme)))
+            .when(signed_in, |page| {
+                page.child(offline(self.sync, self.originals, theme))
+            })
             .child(
                 section("Local data", theme)
                     .child(data)
@@ -172,8 +201,13 @@ fn note(text: impl Into<SharedString>, theme: &Theme) -> gpui::Div {
     div().text_color(theme.text_muted).child(text.into())
 }
 
-fn offline(sync: &SyncState, theme: &Theme) -> gpui::Div {
-    let on = *sync != SyncState::Off;
+fn switch(
+    id: &'static str,
+    on: bool,
+    label: &'static str,
+    action: fn() -> Box<dyn Action>,
+    theme: &Theme,
+) -> impl IntoElement + use<> {
     let mark = div().size(px(8.0)).when(on, |mark| mark.bg(theme.text));
     let square = div()
         .flex_none()
@@ -184,16 +218,53 @@ fn offline(sync: &SyncState, theme: &Theme) -> gpui::Div {
         .border_1()
         .border_color(theme.line_hover)
         .child(mark);
-    let switch = div()
-        .id("sync")
-        .debug_selector(|| "sync".into())
+    div()
+        .id(id)
+        .debug_selector(|| id.into())
         .flex()
         .items_center()
         .gap_3()
         .cursor_pointer()
-        .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleSync), cx))
+        .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
         .child(square)
-        .child("Keep my channels on this computer");
+        .child(label)
+}
+
+/// How much the original images and files are.
+fn amount(originals: Option<Originals>) -> String {
+    match originals {
+        Some(Originals {
+            complete: true,
+            files,
+            bytes,
+            ..
+        }) => format!("About {} for {}.", size(bytes), plural(files, "file")),
+        _ => "The size shows here when all blocks are copied.".into(),
+    }
+}
+
+fn offline(sync: &SyncState, originals: Option<Originals>, theme: &Theme) -> gpui::Div {
+    let on = *sync != SyncState::Off;
+    let files = switch(
+        "originals",
+        originals.is_some_and(|originals| originals.on),
+        "Also copy original images and files",
+        || Box::new(ToggleOriginals),
+        theme,
+    );
+    let files = div()
+        .pt_3()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(files)
+        .child(note(
+            format!(
+                "Normal files, such as JPG and PDF, in one folder for each channel. {}",
+                amount(originals)
+            ),
+            theme,
+        ));
     let bar = |part: f32| {
         div()
             .h(px(3.0))
@@ -201,15 +272,22 @@ fn offline(sync: &SyncState, theme: &Theme) -> gpui::Div {
             .child(div().h_full().w(relative(part)).bg(theme.text))
     };
     section("Offline copy", theme)
-        .child(switch)
+        .child(switch(
+            "sync",
+            on,
+            "Keep my channels on this computer",
+            || Box::new(ToggleSync),
+            theme,
+        ))
         .child(note(
             "Ashlar copies all blocks of your own channels, with their full text and data, and the \
              images of the grid. It works slowly while the app is open. After the first time, it \
-             copies only what changed. It does not copy original images or files such as PDFs.",
+             copies only what changed.",
             theme,
         ))
         .when(on, |section| section.child(status(sync)))
         .when_some(progress(sync), |section, part| section.child(bar(part)))
+        .when(on, |section| section.child(files))
 }
 
 fn progress(sync: &SyncState) -> Option<f32> {
@@ -226,11 +304,18 @@ mod tests {
 
     #[test]
     fn the_status_tells_what_is_missing() {
-        let done = |channels, images| status(&SyncState::Done(Missing { channels, images }));
-        assert_eq!(done(0, 0), "The copy is complete.");
-        assert!(done(0, 1).contains("except for 1 image that"));
-        assert!(done(2, 3).contains("except for 2 channels and 3 images that"));
+        let done = |channels, images, files| {
+            status(&SyncState::Done(Missing {
+                channels,
+                images,
+                files,
+            }))
+        };
+        assert_eq!(done(0, 0, 0), "The copy is complete.");
+        assert!(done(0, 1, 0).contains("except for 1 image that"));
+        assert!(done(2, 3, 1).contains("except for 2 channels, 3 images, 1 file that"));
         let copies = SyncState::Copies {
+            part: Part::Blocks,
             done: 50,
             total: 200,
             slug: "a".into(),
@@ -241,6 +326,7 @@ mod tests {
     #[test]
     fn the_mark_keeps_its_line_when_the_copy_fails() {
         let copies = SyncState::Copies {
+            part: Part::Blocks,
             done: 50,
             total: 200,
             slug: "a".into(),

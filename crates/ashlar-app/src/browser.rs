@@ -11,7 +11,8 @@ use ashlar_core::api::Error;
 use ashlar_core::channel::INFO_PAGE;
 use ashlar_core::grid::{Grid, load_order};
 use ashlar_core::{
-    Account, ChannelState, Engine, Event, Item, Kind, SyncState, ThumbJob, ThumbKey, links,
+    Account, ChannelState, Engine, Event, Item, Kind, Originals, SyncState, ThumbJob, ThumbKey,
+    links,
 };
 use async_channel::Receiver;
 use gpui::{
@@ -45,6 +46,7 @@ actions!(
         SignOut,
         ToggleSidebar,
         ToggleSync,
+        ToggleOriginals,
         OpenSettings,
         OpenPalette,
         ShowDataFolder,
@@ -116,6 +118,8 @@ pub struct Browser {
     mark: Mark,
     /// The size of the local data, in bytes.
     storage: Option<u64>,
+    /// The original images and files, for the settings page.
+    originals: Option<Originals>,
     focus: FocusHandle,
     /// Cells without their image in the last frame, for the measurements.
     pub missing: usize,
@@ -168,6 +172,7 @@ impl Browser {
             sync: SyncState::Off,
             mark: Mark::default(),
             storage: None,
+            originals: None,
             focus: cx.focus_handle(),
             missing: 0,
         }
@@ -234,6 +239,11 @@ impl Browser {
         }
         if self.settings_open && matches!(sync, SyncState::Done(_)) {
             self.engine.measure_storage();
+            self.engine.measure_originals();
+        }
+        // The palette and the settings show if the originals are on.
+        if self.originals.is_none() && sync == SyncState::On {
+            self.engine.measure_originals();
         }
         self.sync = sync;
     }
@@ -349,8 +359,10 @@ impl Browser {
             Event::Channels(channels) => self.set_channels(channels, cx),
             Event::Sync(sync) => self.set_sync(sync, cx),
             Event::Storage(bytes) => self.storage = Some(bytes),
+            Event::Originals(originals) => self.originals = Some(originals),
             Event::SignedOut => {
                 self.storage = Some(0);
+                self.originals = None;
                 self.sidebar = None;
                 self.guest = true;
                 self.slug = None;
@@ -524,7 +536,10 @@ impl Browser {
         let answer = window.prompt(
             PromptLevel::Warning,
             "Sign out and delete the offline copy?",
-            Some("This deletes all local data. Your channels on Are.na do not change."),
+            Some(
+                "This deletes all local data, also the original images and files. \
+                 Your channels on Are.na do not change.",
+            ),
             &["Sign Out", "Cancel"],
             cx,
         );
@@ -563,9 +578,19 @@ impl Browser {
         self.engine.set_sync(!self.engine.sync_is_on());
     }
 
+    fn toggle_originals(&mut self, _: &ToggleOriginals, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.engine.sync_is_on() {
+            self.message = Some("Turn on the offline copy first".into());
+            return cx.notify();
+        }
+        let on = self.originals.is_some_and(|originals| originals.on);
+        self.engine.set_originals(!on);
+    }
+
     pub fn open_settings(&mut self, _: &OpenSettings, _: &mut Window, cx: &mut Context<Self>) {
         self.settings_open = true;
         self.engine.measure_storage();
+        self.engine.measure_originals();
         cx.notify();
     }
 
@@ -603,6 +628,17 @@ impl Browser {
                 },
                 Box::new(ToggleSync),
             ));
+            if sync {
+                let on = self.originals.is_some_and(|originals| originals.on);
+                commands.push((
+                    if on {
+                        "Do Not Copy Original Images and Files"
+                    } else {
+                        "Also Copy Original Images and Files"
+                    },
+                    Box::new(ToggleOriginals),
+                ));
+            }
             commands.push(("Sign Out", Box::new(SignOut)));
         }
         if self.guest {
@@ -835,6 +871,7 @@ impl Browser {
             let page = Settings {
                 account: sidebar.map(|sidebar| sidebar.read(cx).account().name.clone().into()),
                 sync: &self.sync,
+                originals: self.originals,
                 storage: self.storage,
                 folder: self.engine.data(),
             };
@@ -929,6 +966,7 @@ impl Render for Browser {
             .on_action(cx.listener(Self::sign_out))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::toggle_sync))
+            .on_action(cx.listener(Self::toggle_originals))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::open_palette))
             .on_action(cx.listener(|this, _: &ShowDataFolder, _, cx| {
@@ -1310,7 +1348,13 @@ mod tests {
         let copies = |done, slug: &str| {
             let slug = slug.into();
             let total = 100;
-            Event::Sync(SyncState::Copies { done, total, slug })
+            let part = ashlar_core::Part::Blocks;
+            Event::Sync(SyncState::Copies {
+                part,
+                done,
+                total,
+                slug,
+            })
         };
         assert!(cx.debug_bounds("progress").is_none());
         give(&browser, copies(34, "c3"), cx);
@@ -1347,7 +1391,9 @@ mod tests {
         let switch = cx.debug_bounds("sync").unwrap();
         cx.simulate_click(switch.center(), Modifiers::default());
         wait_for_sync(&browser, true, cx);
+        assert!(cx.debug_bounds("originals").is_none());
         give(&browser, Event::Sync(SyncState::On), cx);
+        assert!(cx.debug_bounds("originals").is_some());
 
         // A sign-out asks first, because it deletes the copy.
         cx.dispatch_action(SignOut);

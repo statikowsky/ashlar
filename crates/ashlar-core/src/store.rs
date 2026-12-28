@@ -17,9 +17,47 @@ use crate::PER_PAGE;
 use crate::model::{Account, ChannelInfo, Item};
 use crate::thumbs::ThumbKey;
 
-/// The offline copy is here too, so a new version must keep the data of the
-/// version before it: see [`Store::prepare`].
-const VERSION: i32 = 3;
+/// The oldest version that Ashlar can upgrade. Older data was only a cache.
+const FIRST_VERSION: i32 = 2;
+
+/// The tables of [`FIRST_VERSION`].
+const TABLES: &str = "BEGIN;
+    DROP TABLE IF EXISTS pages;
+    DROP TABLE IF EXISTS channels;
+    DROP TABLE IF EXISTS account;
+    CREATE TABLE channels (
+        slug TEXT PRIMARY KEY, info TEXT NOT NULL,
+        opened INTEGER NOT NULL DEFAULT 0
+    ) WITHOUT ROWID;
+    CREATE TABLE pages (
+        slug TEXT NOT NULL, page INTEGER NOT NULL, etag TEXT,
+        items TEXT NOT NULL, total INTEGER NOT NULL,
+        PRIMARY KEY (slug, page)
+    );
+    CREATE TABLE account (id INTEGER PRIMARY KEY CHECK (id = 0), info TEXT NOT NULL);
+    COMMIT;";
+
+/// Each upgrade is one version more. The offline copy is in this database, so
+/// a change of the tables is a new line here, and never a change of an old one.
+const UPGRADES: [&str; 2] = [
+    // The full JSON of a page. Without the ETag, the server sends it again.
+    "ALTER TABLE pages ADD COLUMN raw BLOB;
+     UPDATE pages SET etag = NULL;
+     CREATE TABLE settings (name TEXT PRIMARY KEY) WITHOUT ROWID;
+     CREATE TABLE copied (
+         slug TEXT PRIMARY KEY, updated TEXT NOT NULL, time INTEGER NOT NULL
+     ) WITHOUT ROWID;",
+    // The original images and files: the folder of a channel, and the file of
+    // each of its blocks.
+    "ALTER TABLE copied ADD COLUMN originals INTEGER NOT NULL DEFAULT 0;
+     CREATE TABLE folders (channel INTEGER PRIMARY KEY, name TEXT NOT NULL);
+     CREATE TABLE originals (
+         channel INTEGER NOT NULL, block INTEGER NOT NULL,
+         url TEXT NOT NULL, name TEXT NOT NULL,
+         PRIMARY KEY (channel, block)
+     ) WITHOUT ROWID;
+     CREATE INDEX originals_url ON originals (url);",
+];
 
 /// An edit of a block possibly does not change the date of its channel. Thus
 /// each channel gets a check of all its pages after this time, in seconds.
@@ -64,44 +102,16 @@ impl Store {
         // Deleted data is overwritten: a sign-out must remove it for real.
         db.pragma_update(None, "secure_delete", "ON")?;
         let version: i32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version == 2 {
-            // Without the ETag, the server sends the full JSON of a page.
-            db.execute_batch(
-                "BEGIN;
-                 ALTER TABLE pages ADD COLUMN raw BLOB;
-                 UPDATE pages SET etag = NULL;
-                 CREATE TABLE settings (name TEXT PRIMARY KEY) WITHOUT ROWID;
-                 CREATE TABLE copied (
-                     slug TEXT PRIMARY KEY, updated TEXT NOT NULL, time INTEGER NOT NULL
-                 ) WITHOUT ROWID;
-                 PRAGMA user_version = 3;
-                 COMMIT;",
-            )?;
-        } else if version != VERSION {
-            db.execute_batch(
-                "BEGIN;
-                 DROP TABLE IF EXISTS pages;
-                 DROP TABLE IF EXISTS channels;
-                 DROP TABLE IF EXISTS account;
-                 DROP TABLE IF EXISTS settings;
-                 DROP TABLE IF EXISTS copied;
-                 CREATE TABLE channels (
-                     slug TEXT PRIMARY KEY, info TEXT NOT NULL,
-                     opened INTEGER NOT NULL DEFAULT 0
-                 ) WITHOUT ROWID;
-                 CREATE TABLE pages (
-                     slug TEXT NOT NULL, page INTEGER NOT NULL, etag TEXT,
-                     items TEXT NOT NULL, total INTEGER NOT NULL, raw BLOB,
-                     PRIMARY KEY (slug, page)
-                 );
-                 CREATE TABLE settings (name TEXT PRIMARY KEY) WITHOUT ROWID;
-                 CREATE TABLE copied (
-                     slug TEXT PRIMARY KEY, updated TEXT NOT NULL, time INTEGER NOT NULL
-                 ) WITHOUT ROWID;
-                 CREATE TABLE account (id INTEGER PRIMARY KEY CHECK (id = 0), info TEXT NOT NULL);
-                 PRAGMA user_version = 3;
-                 COMMIT;",
-            )?;
+        if version < FIRST_VERSION {
+            db.execute_batch(TABLES)?;
+        }
+        let version = version.max(FIRST_VERSION);
+        let done = (version - FIRST_VERSION) as usize;
+        for (index, upgrade) in UPGRADES.iter().enumerate().skip(done) {
+            let next = FIRST_VERSION + index as i32 + 1;
+            db.execute_batch(&format!(
+                "BEGIN; {upgrade} PRAGMA user_version = {next}; COMMIT;"
+            ))?;
         }
         Ok(Self {
             db: Mutex::new(db),
@@ -124,16 +134,26 @@ impl Store {
         (self.session() == session).then_some(db)
     }
 
-    /// Deletes everything, for a sign-out.
-    pub fn wipe(&self) -> Result<()> {
+    /// Deletes everything, for a sign-out. Gives the folder and the name of
+    /// each original file, because nothing else knows them now.
+    pub fn wipe(&self) -> Result<Vec<(String, String)>> {
         let db = self.db();
         self.session.fetch_add(1, Ordering::AcqRel);
+        let files = db
+            .prepare(
+                "SELECT folders.name, originals.name FROM originals
+                 JOIN folders USING (channel)",
+            )?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_>>()?;
         db.execute_batch(
             "DELETE FROM pages; DELETE FROM channels; DELETE FROM account;
-             DELETE FROM settings; DELETE FROM copied;",
+             DELETE FROM settings; DELETE FROM copied;
+             DELETE FROM folders; DELETE FROM originals;",
         )?;
         // The write-ahead log still has the old rows.
-        db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        Ok(files)
     }
 
     pub fn load(&self, slug: &str) -> Result<Option<CachedChannel>> {
@@ -240,12 +260,113 @@ impl Store {
         }))
     }
 
-    /// True when the user wants an offline copy of the channels.
-    pub fn sync_is_on(&self) -> Result<bool> {
+    fn setting(&self, name: &str) -> Result<bool> {
         self.db()
-            .query_row("SELECT 1 FROM settings WHERE name = 'sync'", [], |_| Ok(()))
+            .query_row("SELECT 1 FROM settings WHERE name = ?1", [name], |_| Ok(()))
             .optional()
             .map(|row| row.is_some())
+    }
+
+    /// True when the user wants an offline copy of the channels.
+    pub fn sync_is_on(&self) -> Result<bool> {
+        self.setting("sync")
+    }
+
+    /// True when the offline copy must have the original images and files.
+    pub fn originals_are_on(&self) -> Result<bool> {
+        self.setting("originals")
+    }
+
+    pub fn set_originals(&self, session: u64, on: bool) -> Result<()> {
+        if let Some(db) = self.db_in(session) {
+            db.execute_batch(if on {
+                "REPLACE INTO settings (name) VALUES ('originals')"
+            } else {
+                "DELETE FROM settings WHERE name = 'originals'"
+            })?;
+        }
+        Ok(())
+    }
+
+    /// The user's channels with all their blocks here, but not all files.
+    pub fn channels_without_originals(&self) -> Result<Vec<Item>> {
+        let mut channels = self.my_channels()?;
+        let db = self.db();
+        let mut query = db.prepare_cached("SELECT slug FROM copied WHERE originals = 0")?;
+        let slugs: HashSet<String> = query
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_>>()?;
+        channels.retain(|channel| channel.slug.as_deref().is_some_and(|s| slugs.contains(s)));
+        Ok(channels)
+    }
+
+    /// Notes that all files of a channel are here.
+    pub fn mark_originals(&self, session: u64, slug: &str) -> Result<()> {
+        if let Some(db) = self.db_in(session) {
+            db.prepare_cached("UPDATE copied SET originals = 1 WHERE slug = ?1")?
+                .execute([slug])?;
+        }
+        Ok(())
+    }
+
+    /// The name of the folder for the files of a channel. It stays the same
+    /// when the channel gets another title.
+    pub fn folder(&self, channel: u64) -> Result<Option<String>> {
+        self.db()
+            .prepare_cached("SELECT name FROM folders WHERE channel = ?1")?
+            .query_row([channel as i64], |row| row.get(0))
+            .optional()
+    }
+
+    pub fn save_folder(&self, session: u64, channel: u64, name: &str) -> Result<()> {
+        if let Some(db) = self.db_in(session) {
+            db.prepare_cached("REPLACE INTO folders (channel, name) VALUES (?1, ?2)")?
+                .execute(params![channel as i64, name])?;
+        }
+        Ok(())
+    }
+
+    /// The URL, the folder and the name of the file of a block in a channel.
+    pub fn original(&self, channel: u64, block: u64) -> Result<Option<(String, String, String)>> {
+        self.db()
+            .prepare_cached(
+                "SELECT url, folders.name, originals.name FROM originals
+                 JOIN folders USING (channel) WHERE channel = ?1 AND block = ?2",
+            )?
+            .query_row(params![channel as i64, block as i64], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .optional()
+    }
+
+    /// The folder and the name of a file that came from `url`.
+    pub fn file_from(&self, url: &str) -> Result<Option<(String, String)>> {
+        self.db()
+            .prepare_cached(
+                "SELECT folders.name, originals.name FROM originals
+                 JOIN folders USING (channel) WHERE url = ?1 LIMIT 1",
+            )?
+            .query_row([url], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()
+    }
+
+    /// Gives false when the session ended: the file must not stay.
+    pub fn save_original(
+        &self,
+        session: u64,
+        channel: u64,
+        block: u64,
+        url: &str,
+        name: &str,
+    ) -> Result<bool> {
+        let Some(db) = self.db_in(session) else {
+            return Ok(false);
+        };
+        db.prepare_cached(
+            "REPLACE INTO originals (channel, block, url, name) VALUES (?1, ?2, ?3, ?4)",
+        )?
+        .execute(params![channel as i64, block as i64, url, name])?;
+        Ok(true)
     }
 
     pub fn set_sync(&self, session: u64, on: bool) -> Result<()> {
