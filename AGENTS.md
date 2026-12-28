@@ -20,9 +20,18 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 ## Rules for the token
 - The token goes only to the API host, never to the image hosts, and never into a log, an error text or an argument of a process.
 - API requests wait until the app knows if there is a token (`Client::set_token`).
-- Everything in the cache can be private: a sign-out deletes all of it. A write to the cache needs the `session` from before its request, so that a late answer does not come back after a sign-out.
+- All local data can be private: a sign-out deletes all of it. A write needs the `session` from before its request, so that a late answer does not come back after a sign-out.
+
+## Rules for the offline copy
+- `sync.rs` copies only the user's own channels, at `PACE`, with a free `RESERVE`. The terms of Are.na restrict automated downloads: do not add other channels or a higher speed.
+- The database has the copy, so a new `VERSION` in `store.rs` must upgrade the old data. Do not drop it.
+- A list from an expired token has only the public channels. Check the token (`list_again`) before each new list.
+
+## Rules for keys
+- The scroll keys have the context `Grid`, and the keys of the palette have `Palette`. A key without a modifier must have a context, or the palette cannot receive it as text.
 
 ## Rules for tests
+- Never test the offline copy with the real API: that downloads the channels of other people. Use a local server with made-up data.
 - `crates/ashlar-core/tests/engine.rs` has a small local server in place of Are.na. `browser.rs` has the mouse and keyboard tests; they need `--features shots --target-dir target/shots`.
 - The UI tests must not use the password store: it has the owner's real token.
 - In a debug build, `ASHLAR_API` is the address of another server.

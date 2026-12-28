@@ -7,13 +7,15 @@ mod browser;
 mod cell;
 mod ghost;
 mod measure;
+mod palette;
 mod scrollbar;
 mod secrets;
+mod settings;
 mod sidebar;
 mod theme;
 mod thumbs;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::Arc;
 use std::time::Instant;
@@ -21,15 +23,13 @@ use std::time::Instant;
 use ashlar_core::{Config, Engine, Event, links};
 use gpui::{
     App, AppContext as _, Bounds, Focusable as _, KeyBinding, Menu, MenuItem, TitlebarOptions,
-    WindowBounds, WindowOptions, actions, point, px, size,
+    WindowBounds, WindowOptions, point, px, size,
 };
 
 use crate::browser::{
-    Back, Bottom, Browser, PageDown, PageUp, Paste, Refresh, SignIn, SignOut, ToggleSidebar, Top,
-    ZoomIn, ZoomOut,
+    Back, Bottom, Browser, OpenPalette, OpenSettings, PageDown, PageUp, Paste, Quit, Refresh,
+    ShowDataFolder, SignIn, SignOut, ToggleSidebar, ToggleSync, Top, ZoomIn, ZoomOut,
 };
-
-actions!(ashlar, [Quit]);
 
 /// A shortcut with ⌘ on macOS and Ctrl on the other systems.
 #[cfg(target_os = "macos")]
@@ -45,8 +45,18 @@ macro_rules! main_key {
     };
 }
 
-const USAGE: &str =
-    "usage: ashlar [channel link or slug] [--sign-in] [--ghost] [--measure] [--shot file.png]";
+const USAGE: &str = "usage: ashlar [channel link or slug] [--show grid|sign-in|settings|commands] \
+     [--ghost] [--measure] [--shot file.png]";
+
+/// What the window shows at the start, for pictures of the app.
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    /// The grid without the sidebar.
+    Grid,
+    SignIn,
+    Settings,
+    Commands,
+}
 
 #[derive(Default)]
 struct Options {
@@ -55,8 +65,7 @@ struct Options {
     ghost: bool,
     measure: bool,
     shot: Option<PathBuf>,
-    /// Starts with the sign-in panel.
-    sign_in: bool,
+    show: Option<Page>,
 }
 
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
@@ -65,7 +74,15 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
         match arg.as_str() {
             "--ghost" => options.ghost = true,
             "--measure" => options.measure = true,
-            "--sign-in" => options.sign_in = true,
+            "--show" => {
+                options.show = Some(match args.next().as_deref() {
+                    Some("grid") => Page::Grid,
+                    Some("sign-in") => Page::SignIn,
+                    Some("settings") => Page::Settings,
+                    Some("commands") => Page::Commands,
+                    _ => return Err(USAGE.into()),
+                });
+            }
             "--shot" => options.shot = Some(args.next().ok_or(USAGE)?.into()),
             flag if flag.starts_with('-') => return Err(USAGE.into()),
             text => {
@@ -78,8 +95,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
     Ok(options)
 }
 
-/// The cache folder: `ASHLAR_CACHE`, or the cache folder of the system.
-fn cache_dir(measure: bool) -> PathBuf {
+/// The data folder: `ASHLAR_CACHE`, or a folder of the user. It is not the
+/// cache folder of the system, because macOS can delete files there, and the
+/// offline copy must stay.
+fn data_dir(measure: bool) -> PathBuf {
     let var = |name: &str| {
         std::env::var_os(name)
             .filter(|v| !v.is_empty())
@@ -88,18 +107,34 @@ fn cache_dir(measure: bool) -> PathBuf {
     if measure {
         return std::env::temp_dir().join("ashlar-measure");
     }
+    if let Some(dir) = var("ASHLAR_CACHE") {
+        return dir;
+    }
     let system = if cfg!(target_os = "macos") {
-        var("HOME").map(|home| home.join("Library/Caches/Ashlar"))
+        var("HOME").map(|home| {
+            let library = home.join("Library");
+            let dir = library.join("Application Support/Ashlar");
+            move_old_data(&library.join("Caches/Ashlar"), &dir);
+            dir
+        })
     } else if cfg!(windows) {
-        var("LOCALAPPDATA").map(|data| data.join("Ashlar").join("Cache"))
+        var("LOCALAPPDATA").map(|data| data.join("Ashlar").join("Data"))
     } else {
-        var("XDG_CACHE_HOME")
-            .or_else(|| var("HOME").map(|home| home.join(".cache")))
-            .map(|cache| cache.join("ashlar"))
+        var("XDG_DATA_HOME")
+            .or_else(|| var("HOME").map(|home| home.join(".local/share")))
+            .map(|data| data.join("ashlar"))
     };
-    var("ASHLAR_CACHE")
-        .or(system)
-        .unwrap_or_else(|| std::env::temp_dir().join("ashlar"))
+    system.unwrap_or_else(|| std::env::temp_dir().join("ashlar"))
+}
+
+/// The first versions had the data in the cache folder of macOS.
+fn move_old_data(old: &Path, new: &Path) {
+    if old.exists()
+        && !new.exists()
+        && let Err(error) = std::fs::rename(old, new)
+    {
+        eprintln!("ashlar: {} stays: {error}", old.display());
+    }
 }
 
 fn main() {
@@ -109,7 +144,7 @@ fn main() {
         process::exit(2);
     });
     let (sender, events) = async_channel::unbounded();
-    let mut config = Config::new(cache_dir(options.measure));
+    let mut config = Config::new(data_dir(options.measure));
     if cfg!(debug_assertions)
         && let Ok(api) = std::env::var("ASHLAR_API")
     {
@@ -154,6 +189,10 @@ fn commands(cx: &mut App) {
     cx.bind_keys(shortcuts());
     cx.set_menus([
         Menu::new("Ashlar").items([
+            MenuItem::action("Settings…", OpenSettings),
+            MenuItem::action("Turn the Offline Copy On or Off", ToggleSync),
+            MenuItem::action("Show the Data Folder", ShowDataFolder),
+            MenuItem::separator(),
             MenuItem::action("Sign In…", SignIn),
             MenuItem::action("Sign Out", SignOut),
             MenuItem::separator(),
@@ -165,12 +204,25 @@ fn commands(cx: &mut App) {
             MenuItem::action("Refresh", Refresh),
         ]),
         Menu::new("View").items([
+            MenuItem::action("Commands…", OpenPalette),
             MenuItem::action("Show or Hide the Sidebar", ToggleSidebar),
             MenuItem::action("Larger Blocks", ZoomIn),
             MenuItem::action("Smaller Blocks", ZoomOut),
         ]),
     ]);
 }
+
+/// The system shortcuts for text.
+const WORD_DELETE: &str = if cfg!(target_os = "macos") {
+    "alt-backspace"
+} else {
+    "ctrl-backspace"
+};
+const ALL_DELETE: &str = if cfg!(target_os = "macos") {
+    "cmd-backspace"
+} else {
+    "ctrl-shift-backspace"
+};
 
 fn shortcuts() -> Vec<KeyBinding> {
     vec![
@@ -184,14 +236,23 @@ fn shortcuts() -> Vec<KeyBinding> {
         KeyBinding::new(main_key!("="), ZoomIn, None),
         KeyBinding::new(main_key!("+"), ZoomIn, None),
         KeyBinding::new(main_key!("-"), ZoomOut, None),
-        KeyBinding::new("space", PageDown, None),
-        KeyBinding::new("shift-space", PageUp, None),
-        KeyBinding::new("pagedown", PageDown, None),
-        KeyBinding::new("pageup", PageUp, None),
-        KeyBinding::new("home", Top, None),
-        KeyBinding::new("end", Bottom, None),
-        KeyBinding::new(main_key!("up"), Top, None),
-        KeyBinding::new(main_key!("down"), Bottom, None),
+        KeyBinding::new(main_key!(","), OpenSettings, None),
+        KeyBinding::new(main_key!("shift-p"), OpenPalette, None),
+        KeyBinding::new("space", PageDown, Some("Grid")),
+        KeyBinding::new("shift-space", PageUp, Some("Grid")),
+        KeyBinding::new("pagedown", PageDown, Some("Grid")),
+        KeyBinding::new("pageup", PageUp, Some("Grid")),
+        KeyBinding::new(main_key!("up"), Top, Some("Grid")),
+        KeyBinding::new(main_key!("down"), Bottom, Some("Grid")),
+        KeyBinding::new("home", Top, Some("Grid")),
+        KeyBinding::new("end", Bottom, Some("Grid")),
+        KeyBinding::new("up", palette::Up, Some("Palette")),
+        KeyBinding::new("down", palette::Down, Some("Palette")),
+        KeyBinding::new("enter", palette::Run, Some("Palette")),
+        KeyBinding::new("backspace", palette::DeleteBack, Some("Palette")),
+        KeyBinding::new("shift-backspace", palette::DeleteBack, Some("Palette")),
+        KeyBinding::new(WORD_DELETE, palette::DeleteWord, Some("Palette")),
+        KeyBinding::new(ALL_DELETE, palette::DeleteAll, Some("Palette")),
     ]
 }
 
@@ -234,7 +295,7 @@ fn open_window(
             .detach();
         browser.update(cx, |browser, cx| {
             if options.measure {
-                match measure::channel(&cache_dir(true)) {
+                match measure::channel(&data_dir(true)) {
                     Ok(channel) => {
                         let (account, channels) = measure::account();
                         browser.show_local(channel, account, channels, cx);
@@ -244,8 +305,12 @@ fn open_window(
             } else if let Some(slug) = options.slug.or_else(|| engine.last_opened()) {
                 browser.open(slug, cx);
             }
-            if options.sign_in {
-                browser.open_sign_in(&SignIn, window, cx);
+            match options.show {
+                Some(Page::Grid) => browser.toggle_sidebar(&ToggleSidebar, window, cx),
+                Some(Page::SignIn) => browser.open_sign_in(&SignIn, window, cx),
+                Some(Page::Settings) => browser.open_settings(&OpenSettings, window, cx),
+                Some(Page::Commands) => browser.open_palette(&OpenPalette, window, cx),
+                None => {}
             }
         });
         if options.measure {
@@ -281,6 +346,21 @@ mod tests {
     }
 
     #[test]
+    fn old_data_moves_only_to_an_empty_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+        move_old_data(&old, &new);
+        assert!(!new.exists());
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("cache.db"), "1").unwrap();
+        move_old_data(&old, &new);
+        assert!(!old.exists() && new.join("cache.db").exists());
+        std::fs::create_dir(&old).unwrap();
+        move_old_data(&old, &new);
+        assert!(old.exists() && new.join("cache.db").exists());
+    }
+
+    #[test]
     fn the_arguments() {
         let parse = |args: &[&str]| parse(args.iter().map(|arg| arg.to_string()));
         let options = parse(&["https://www.are.na/a/some-channel"]).unwrap();
@@ -290,6 +370,8 @@ mod tests {
         );
         assert!(parse(&["--measure"]).unwrap().ghost);
         assert!(parse(&["x", "--shot", "a.png"]).unwrap().ghost);
+        assert!(parse(&["--show", "settings"]).unwrap().show == Some(Page::Settings));
+        assert!(parse(&["--show", "x"]).is_err());
         assert!(parse(&["--shot"]).is_err());
         assert!(parse(&["--other"]).is_err());
     }

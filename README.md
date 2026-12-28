@@ -23,7 +23,21 @@ For development, `ARENA_TOKEN` replaces the saved token.
 
 ## Data
 
-Ashlar does not copy your account. It asks for the list of your channels, for the 50 blocks around the ones on the screen, and for their images. It keeps them in a cache (`~/Library/Caches/Ashlar`, or `%LOCALAPPDATA%\Ashlar\Cache` on Windows), shows the cache first, and then asks the server for changes.
+Ashlar asks for the list of your channels, for the 50 blocks around the ones on the screen, and for their images. It shows the local data first, and then asks the server for changes. It keeps the images that you saw, up to 1 GB.
+
+The data is in `~/Library/Application Support/Ashlar`, or in `%LOCALAPPDATA%\Ashlar\Data` on Windows. `ASHLAR_CACHE` sets another folder.
+
+### Offline copy
+
+`Settings > Keep my channels on this computer` copies all blocks of your own channels, with their full JSON, and the images of the grid (800 px). It does not copy original images, attachments, or the channels of other people.
+
+- The bottom of the sidebar shows its progress, and an arrow marks the channel that it copies now. Without the sidebar, the header shows the progress.
+- It sends at most 60 requests in a minute, and leaves 30 requests of the limit to the rest of the app.
+- After the first time, it copies only the channels that changed. It checks the list each hour, and all pages of each channel once in 7 days.
+- Its images do not count for the limit of 1 GB.
+- "Off" deletes nothing at once, but the images are then a normal cache. A sign-out deletes the copy, after a question.
+
+The terms of Are.na restrict automated downloads, so do not make this faster or wider without their permission.
 
 ## Keys
 
@@ -32,6 +46,8 @@ Ashlar does not copy your account. It asks for the list of your channels, for th
 | ⌘V | Open the channel link in the clipboard |
 | ⌘←, ⌘[ or Esc | Back |
 | ⌘B | Show or hide the sidebar |
+| ⌘⇧P | Command palette: commands, your channels, and links |
+| ⌘, | Settings |
 | ⌘+ and ⌘- | Larger and smaller blocks |
 | ⌘R | Refresh |
 | Space, ⇧Space, Home, End | Scroll |

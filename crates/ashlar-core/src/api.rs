@@ -17,7 +17,7 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 const REFUSED_WAIT: u64 = 10;
 const MAX_IMAGE_BYTES: u64 = 32 << 20;
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Error {
     NotFound,
     NoAccess,
@@ -51,6 +51,8 @@ pub enum Contents {
         items: Vec<Item>,
         total: usize,
         etag: Option<String>,
+        /// The JSON of the server, with all that `items` leaves out.
+        raw: Vec<u8>,
     },
     NotModified,
 }
@@ -144,6 +146,11 @@ impl Client {
         self.auth_known.notify_all();
     }
 
+    /// The token, if the user is signed in. This does not wait.
+    pub fn known_token(&self) -> Option<Arc<str>> {
+        lock(&self.auth).clone().flatten()
+    }
+
     fn token(&self) -> Option<Arc<str>> {
         let mut auth = lock(&self.auth);
         loop {
@@ -157,10 +164,11 @@ impl Client {
         }
     }
 
-    /// The time to wait before the next API request, if the budget is empty.
-    pub fn wait_time(&self) -> Option<Duration> {
+    /// The time to wait before the next API request, if the budget has no more
+    /// than `reserve` requests.
+    pub fn wait_time(&self, reserve: u32) -> Option<Duration> {
         let budget = lock(&self.budget);
-        (budget.remaining == Some(0) && now() < budget.reset)
+        (budget.remaining.is_some_and(|left| left <= reserve) && now() < budget.reset)
             .then(|| Duration::from_secs(budget.reset - now()))
     }
 
@@ -199,6 +207,7 @@ impl Client {
             items,
             total,
             etag: answer.etag,
+            raw: answer.body,
         })
     }
 
@@ -238,7 +247,8 @@ impl Client {
         }
     }
 
-    /// Downloads an image. WebP is much smaller than JPEG here.
+    /// Downloads an image. WebP is much smaller than JPEG here. The error has
+    /// the kind `NotFound` when another try is of no use.
     pub fn image(&self, url: &str) -> io::Result<Vec<u8>> {
         let mut response = self
             .images
@@ -246,8 +256,16 @@ impl Client {
             .header("Accept", "image/webp,image/*")
             .call()
             .map_err(io::Error::other)?;
-        if response.status() != 200 {
-            return Err(io::Error::other(format!("status {}", response.status())));
+        let kind = match response.status().as_u16() {
+            200 => None,
+            403 | 404 | 410 => Some(io::ErrorKind::NotFound),
+            _ => Some(io::ErrorKind::Other),
+        };
+        if let Some(kind) = kind {
+            return Err(io::Error::new(
+                kind,
+                format!("status {}", response.status()),
+            ));
         }
         let body = response.body_mut().with_config().limit(MAX_IMAGE_BYTES);
         body.read_to_vec().map_err(io::Error::other)

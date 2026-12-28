@@ -10,17 +10,21 @@ use std::time::{Duration, Instant};
 use ashlar_core::api::Error;
 use ashlar_core::channel::INFO_PAGE;
 use ashlar_core::grid::{Grid, load_order};
-use ashlar_core::{Account, ChannelState, Engine, Event, Item, Kind, ThumbJob, ThumbKey, links};
+use ashlar_core::{
+    Account, ChannelState, Engine, Event, Item, Kind, SyncState, ThumbJob, ThumbKey, links,
+};
 use async_channel::Receiver;
 use gpui::{
-    Context, Entity, FocusHandle, Focusable, IntoElement, MouseButton, ParentElement, Render,
-    SharedString, StyleRefinement, Styled, UniformListScrollHandle, Window, actions, div, point,
-    prelude::*, px, uniform_list,
+    Action, Context, Entity, FocusHandle, Focusable, IntoElement, KeyContext, MouseButton,
+    ParentElement, PromptLevel, Render, SharedString, StyleRefinement, Styled,
+    UniformListScrollHandle, Window, actions, div, point, prelude::*, px, uniform_list,
 };
 
 use crate::cell::{self, CAPTION};
+use crate::palette::{self, Choice, Palette};
 use crate::scrollbar::Scrollbar;
 use crate::secrets;
+use crate::settings::{Mark, Settings};
 use crate::sidebar::{self, OpenChannel, Sidebar};
 use crate::theme::Theme;
 use crate::thumbs::Thumbs;
@@ -39,7 +43,12 @@ actions!(
         Bottom,
         SignIn,
         SignOut,
-        ToggleSidebar
+        ToggleSidebar,
+        ToggleSync,
+        OpenSettings,
+        OpenPalette,
+        ShowDataFolder,
+        Quit
     ]
 );
 
@@ -100,6 +109,13 @@ pub struct Browser {
     /// The channels of the user who is signed in.
     sidebar: Option<Entity<Sidebar>>,
     sidebar_open: bool,
+    settings_open: bool,
+    palette: Option<Entity<Palette>>,
+    sync: SyncState,
+    /// What the sidebar and the header show of `sync`.
+    mark: Mark,
+    /// The size of the local data, in bytes.
+    storage: Option<u64>,
     focus: FocusHandle,
     /// Cells without their image in the last frame, for the measurements.
     pub missing: usize,
@@ -147,6 +163,11 @@ impl Browser {
             sign_in: SignInPanel::Closed,
             sidebar: None,
             sidebar_open: true,
+            settings_open: false,
+            palette: None,
+            sync: SyncState::Off,
+            mark: Mark::default(),
+            storage: None,
             focus: cx.focus_handle(),
             missing: 0,
         }
@@ -167,6 +188,7 @@ impl Browser {
         self.open = self.engine.open(slug.clone());
         self.slug = Some(slug);
         self.sign_in = SignInPanel::Closed;
+        self.settings_open = false;
         self.select_in_sidebar(cx);
         self.channel = ChannelState::default();
         self.message = None;
@@ -200,7 +222,20 @@ impl Browser {
             })
             .detach();
             self.sidebar = Some(sidebar);
+            self.set_sync(self.sync.clone(), cx);
         }
+    }
+
+    fn set_sync(&mut self, sync: SyncState, cx: &mut Context<Self>) {
+        if let Some(sidebar) = &self.sidebar {
+            let mark = self.mark.next(&sync);
+            self.mark = mark.clone();
+            sidebar.update(cx, |sidebar, cx| sidebar.set_sync(mark, cx));
+        }
+        if self.settings_open && matches!(sync, SyncState::Done(_)) {
+            self.engine.measure_storage();
+        }
+        self.sync = sync;
     }
 
     fn set_channels(&mut self, channels: Vec<Item>, cx: &mut Context<Self>) {
@@ -312,7 +347,10 @@ impl Browser {
                 self.message = Some(error.to_string().into());
             }
             Event::Channels(channels) => self.set_channels(channels, cx),
+            Event::Sync(sync) => self.set_sync(sync, cx),
+            Event::Storage(bytes) => self.storage = Some(bytes),
             Event::SignedOut => {
+                self.storage = Some(0);
                 self.sidebar = None;
                 self.guest = true;
                 self.slug = None;
@@ -331,6 +369,7 @@ impl Browser {
     /// True when the screen shows all it can show.
     pub fn is_filled(&self) -> bool {
         self.sign_in != SignInPanel::Closed
+            || self.settings_open && self.storage.is_some() && self.sync != SyncState::On
             || self.channel.is_loaded() && self.missing == 0 && !self.visible.is_empty()
     }
 
@@ -450,6 +489,9 @@ impl Browser {
             .read_from_clipboard()
             .and_then(|clipboard| clipboard.text());
         let text = text.as_deref().unwrap_or_default().trim();
+        if let Some(palette) = &self.palette {
+            return palette.update(cx, |palette, cx| palette.insert(text, cx));
+        }
         match (&self.sign_in, links::channel_slug(text)) {
             (SignInPanel::Checking, _) => {}
             (SignInPanel::Open(_), _) if links::is_token(text) => {
@@ -474,7 +516,27 @@ impl Browser {
         }
     }
 
-    fn sign_out(&mut self, _: &SignOut, _: &mut Window, cx: &mut Context<Self>) {
+    /// The offline copy can be large, so its deletion needs a second yes.
+    fn sign_out(&mut self, _: &SignOut, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.engine.sync_is_on() {
+            return self.delete_account(cx);
+        }
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Sign out and delete the offline copy?",
+            Some("This deletes all local data. Your channels on Are.na do not change."),
+            &["Sign Out", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            if answer.await == Ok(0) {
+                let _ = this.update(cx, |this, cx| this.delete_account(cx));
+            }
+        })
+        .detach();
+    }
+
+    fn delete_account(&mut self, cx: &mut Context<Self>) {
         let deleted = secrets::delete(cx);
         cx.spawn(async move |this, cx| {
             if let Err(error) = deleted.await {
@@ -488,14 +550,110 @@ impl Browser {
         self.engine.sign_out();
     }
 
-    fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_open = !self.sidebar_open;
         cx.notify();
     }
 
-    fn back(&mut self, _: &Back, _: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_sync(&mut self, _: &ToggleSync, _: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar.is_none() {
+            self.message = Some("Sign in first, to copy your channels".into());
+            return cx.notify();
+        }
+        self.engine.set_sync(!self.engine.sync_is_on());
+    }
+
+    pub fn open_settings(&mut self, _: &OpenSettings, _: &mut Window, cx: &mut Context<Self>) {
+        self.settings_open = true;
+        self.engine.measure_storage();
+        cx.notify();
+    }
+
+    /// The commands that make sense now, for the palette.
+    fn commands(&self) -> Vec<(&'static str, Box<dyn Action>)> {
+        let signed_in = self.sidebar.is_some();
+        let mut commands: Vec<(&'static str, Box<dyn Action>)> = vec![
+            ("Open the Copied Link", Box::new(Paste)),
+            ("Refresh", Box::new(Refresh)),
+            ("Larger Blocks", Box::new(ZoomIn)),
+            ("Smaller Blocks", Box::new(ZoomOut)),
+            ("Go to the Top", Box::new(Top)),
+            ("Go to the End", Box::new(Bottom)),
+            ("Settings", Box::new(OpenSettings)),
+            ("Show the Data Folder", Box::new(ShowDataFolder)),
+        ];
+        if !self.history.is_empty() {
+            commands.insert(0, ("Back", Box::new(Back)));
+        }
+        if signed_in {
+            let (sidebar, sync) = (self.sidebar_open, self.sync != SyncState::Off);
+            commands.push((
+                if sidebar {
+                    "Hide the Sidebar"
+                } else {
+                    "Show the Sidebar"
+                },
+                Box::new(ToggleSidebar),
+            ));
+            commands.push((
+                if sync {
+                    "Turn Off the Offline Copy"
+                } else {
+                    "Turn On the Offline Copy"
+                },
+                Box::new(ToggleSync),
+            ));
+            commands.push(("Sign Out", Box::new(SignOut)));
+        }
+        if self.guest {
+            commands.push(("Sign In", Box::new(SignIn)));
+        }
+        commands.push(("Quit Ashlar", Box::new(Quit)));
+        commands
+    }
+
+    pub fn open_palette(&mut self, _: &OpenPalette, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            return self.close_palette(window, cx);
+        }
+        let channels = self.sidebar.as_ref();
+        let channels = channels.map_or_else(Vec::new, |s| s.read(cx).channels().to_vec());
+        let commands = self.commands();
+        let palette = cx.new(|cx| Palette::new(commands, &channels, cx));
+        cx.subscribe_in(
+            &palette,
+            window,
+            |this, _, closed: &palette::Closed, window, cx| {
+                this.close_palette(window, cx);
+                match closed.0.clone() {
+                    Some(Choice::Command(action)) => window.dispatch_action(action, cx),
+                    Some(Choice::Channel(slug)) => this.open(slug, cx),
+                    None => {}
+                }
+            },
+        )
+        .detach();
+        window.focus(&palette.focus_handle(cx), cx);
+        self.palette = Some(palette);
+        cx.notify();
+    }
+
+    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn back(&mut self, _: &Back, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            return self.close_palette(window, cx);
+        }
         if self.sign_in != SignInPanel::Closed {
             self.sign_in = SignInPanel::Closed;
+            return cx.notify();
+        }
+        if self.settings_open {
+            self.settings_open = false;
             return cx.notify();
         }
         if let Some((slug, scroll)) = self.history.pop() {
@@ -564,8 +722,31 @@ impl Browser {
             )
             .children(title.map(|title| div().min_w_0().truncate().child(title)))
             .child(div().flex_1())
+            .children(self.hidden_progress(theme))
             .children(right.map(|text| div().flex_none().text_color(theme.text_muted).child(text)))
             .children(self.sign_in_button(theme, cx))
+    }
+
+    /// The progress of the offline copy, when the sidebar cannot show it.
+    fn hidden_progress(&self, theme: &Theme) -> Option<impl IntoElement + use<>> {
+        let part = self.mark.part.filter(|_| self.sidebar_width() == 0.0)?;
+        let moves = self.mark.slug.is_some();
+        let color = if moves { theme.text } else { theme.text_muted };
+        let text = if moves {
+            format!("↓ {part} %").into()
+        } else {
+            self.mark.status.clone()
+        };
+        let progress = div()
+            .id("progress")
+            .debug_selector(|| "header-progress".into())
+            .flex_none()
+            .px_2()
+            .cursor_pointer()
+            .text_color(color)
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx))
+            .child(text);
+        Some(progress)
     }
 
     fn sign_in_button(
@@ -649,6 +830,16 @@ impl Browser {
         if self.sign_in != SignInPanel::Closed {
             return self.sign_in_panel(theme, cx);
         }
+        if self.settings_open {
+            let sidebar = self.sidebar.as_ref();
+            let page = Settings {
+                account: sidebar.map(|sidebar| sidebar.read(cx).account().name.clone().into()),
+                sync: &self.sync,
+                storage: self.storage,
+                folder: self.engine.data(),
+            };
+            return page.show(theme);
+        }
         if self.channel.is_empty() {
             let key = if cfg!(target_os = "macos") {
                 "⌘V"
@@ -718,12 +909,18 @@ impl Render for Browser {
                     .flex_none(),
             )
         });
+        // The scroll keys must not take the space key from the palette.
+        let covered =
+            self.palette.is_some() || self.settings_open || self.sign_in != SignInPanel::Closed;
+        let mut keys = KeyContext::default();
+        keys.add(if covered { "Page" } else { "Grid" });
         div()
             .size_full()
+            .relative()
             .flex()
             .bg(theme.background)
             .text_color(theme.text)
-            .key_context("Browser")
+            .key_context(keys)
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::back))
@@ -731,6 +928,12 @@ impl Render for Browser {
             .on_action(cx.listener(Self::open_sign_in))
             .on_action(cx.listener(Self::sign_out))
             .on_action(cx.listener(Self::toggle_sidebar))
+            .on_action(cx.listener(Self::toggle_sync))
+            .on_action(cx.listener(Self::open_settings))
+            .on_action(cx.listener(Self::open_palette))
+            .on_action(cx.listener(|this, _: &ShowDataFolder, _, cx| {
+                cx.reveal_path(this.engine.data());
+            }))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(1, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(-1, cx)))
             .on_action(
@@ -754,10 +957,11 @@ impl Render for Browser {
                     .child(self.header(&theme, cx))
                     .child(self.body(&theme, cx)),
             )
+            .children(self.palette.clone())
     }
 }
 
-fn button(id: &'static str, label: &'static str, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+pub fn button(id: &'static str, label: &'static str, theme: &Theme) -> gpui::Stateful<gpui::Div> {
     let line = theme.line_hover;
     div()
         .id(id)
@@ -779,6 +983,12 @@ mod tests {
     use ashlar_core::{ChannelInfo, Config, Visibility};
     use gpui::{ClipboardItem, Modifiers, TestAppContext, VisualTestContext, size};
 
+    const PALETTE: &str = if cfg!(target_os = "macos") {
+        "cmd-shift-p"
+    } else {
+        "ctrl-shift-p"
+    };
+
     fn channel(index: u64) -> Item {
         Item {
             id: index,
@@ -790,6 +1000,7 @@ mod tests {
             owner: None,
             count: 1,
             visibility: Visibility::Private,
+            updated: None,
         }
     }
 
@@ -797,8 +1008,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // No server: the tests give the events themselves.
         let config = Config {
-            cache: dir.path().into(),
             api: "http://127.0.0.1:1".into(),
+            ..Config::new(dir.path().into())
         };
         let engine = Arc::new(Engine::start(config, |_| {}).unwrap());
         cx.update(crate::commands);
@@ -1008,5 +1219,148 @@ mod tests {
             assert!(browser.sidebar.is_none() && browser.channel.is_empty() && browser.guest);
             assert!(browser.history.is_empty());
         });
+    }
+
+    fn query(browser: &Entity<Browser>, cx: &mut VisualTestContext) -> Option<String> {
+        browser.read_with(cx, |browser, cx| {
+            let palette = browser.palette.as_ref()?;
+            Some(palette.read(cx).query().to_owned())
+        })
+    }
+
+    #[gpui::test]
+    fn the_palette_runs_commands_and_opens_channels(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        sign_in(&browser, cx);
+        cx.simulate_keystrokes(PALETTE);
+        // The space key must write a space, and not scroll the grid.
+        cx.simulate_input("smaller bl");
+        assert_eq!(query(&browser, cx).as_deref(), Some("smaller bl"));
+        let columns = |cx: &mut VisualTestContext| browser.read_with(cx, |b, _| b.grid.columns);
+        let before = columns(cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(query(&browser, cx), None);
+        assert!(columns(cx) > before);
+
+        cx.simulate_keystrokes(PALETTE);
+        cx.simulate_input("channel 1x");
+        cx.simulate_keystrokes("backspace down enter");
+        // "Channel 1" is the first result, and "Channel 10" is the second.
+        assert_eq!(slug(&browser, cx).as_deref(), Some("c10"));
+
+        cx.simulate_keystrokes(PALETTE);
+        paste("https://www.are.na/ana/some-channel", cx);
+        assert_eq!(slug(&browser, cx).as_deref(), Some("c10"));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(slug(&browser, cx).as_deref(), Some("some-channel"));
+        // The keyboard goes to the grid again.
+        cx.simulate_keystrokes("escape");
+        assert_eq!(slug(&browser, cx).as_deref(), Some("c10"));
+    }
+
+    #[gpui::test]
+    fn the_palette_closes_without_a_choice(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        sign_in(&browser, cx);
+        paste("some-channel", cx);
+        for close in ["escape", PALETTE] {
+            cx.simulate_keystrokes(PALETTE);
+            assert!(query(&browser, cx).is_some());
+            cx.simulate_keystrokes(close);
+            assert_eq!(query(&browser, cx), None);
+        }
+        cx.simulate_keystrokes(PALETTE);
+        // A click outside of the panel, on the first channel of the sidebar.
+        click(100.0, 60.0, cx);
+        assert_eq!(query(&browser, cx), None);
+        assert_eq!(slug(&browser, cx).as_deref(), Some("some-channel"));
+    }
+
+    #[gpui::test]
+    fn an_input_method_can_change_its_text(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        let (browser, cx) = window(cx);
+        cx.dispatch_action(OpenPalette);
+        cx.simulate_input("a");
+        let palette = browser.read_with(cx, |browser, _| browser.palette.clone().unwrap());
+        palette.update_in(cx, |palette, window, cx| {
+            palette.replace_and_mark_text_in_range(None, "ˇ", None, window, cx);
+            assert_eq!(palette.marked_text_range(window, cx), Some(1..2));
+            palette.replace_text_in_range(None, "č", window, cx);
+            assert_eq!(palette.marked_text_range(window, cx), None);
+        });
+        assert_eq!(query(&browser, cx).as_deref(), Some("ač"));
+    }
+
+    fn wait_for_sync(browser: &Entity<Browser>, on: bool, cx: &mut VisualTestContext) {
+        for _ in 0..200 {
+            if browser.read_with(cx, |browser, _| browser.engine.sync_is_on()) == on {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the offline copy is not {on}");
+    }
+
+    #[gpui::test]
+    fn the_progress_shows_in_the_sidebar_or_in_the_header(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        sign_in(&browser, cx);
+        paste("some-channel", cx);
+        let copies = |done, slug: &str| {
+            let slug = slug.into();
+            let total = 100;
+            Event::Sync(SyncState::Copies { done, total, slug })
+        };
+        assert!(cx.debug_bounds("progress").is_none());
+        give(&browser, copies(34, "c3"), cx);
+        assert!(cx.debug_bounds("copies-3").is_some() && cx.debug_bounds("copies-2").is_none());
+        assert_eq!(
+            cx.debug_bounds("progress").unwrap().size.width.as_f32(),
+            sidebar::WIDTH - 32.0
+        );
+        assert!(cx.debug_bounds("header-progress").is_none());
+        // The number stays at the edge, beside the arrow.
+        let count = cx.debug_bounds("count-3").unwrap();
+        assert_eq!(count.right().as_f32(), sidebar::WIDTH - 16.0);
+
+        cx.dispatch_action(ToggleSidebar);
+        assert!(cx.debug_bounds("progress").is_none());
+        let progress = cx.debug_bounds("header-progress").unwrap();
+        cx.simulate_click(progress.center(), Modifiers::default());
+        assert!(browser.read_with(cx, |browser, _| browser.settings_open));
+
+        let done = SyncState::Done(ashlar_core::Missing::default());
+        give(&browser, Event::Sync(done), cx);
+        assert!(cx.debug_bounds("header-progress").is_none());
+    }
+
+    #[gpui::test]
+    fn the_settings_turn_the_offline_copy_on(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        cx.dispatch_action(OpenSettings);
+        assert!(cx.debug_bounds("sync").is_none());
+        // Without an account there is nothing to copy.
+        cx.dispatch_action(ToggleSync);
+        assert!(!browser.read_with(cx, |browser, _| browser.engine.sync_is_on()));
+        sign_in(&browser, cx);
+        let switch = cx.debug_bounds("sync").unwrap();
+        cx.simulate_click(switch.center(), Modifiers::default());
+        wait_for_sync(&browser, true, cx);
+        give(&browser, Event::Sync(SyncState::On), cx);
+
+        // A sign-out asks first, because it deletes the copy.
+        cx.dispatch_action(SignOut);
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        wait_for_sync(&browser, true, cx);
+        cx.dispatch_action(SignOut);
+        cx.simulate_prompt_answer("Sign Out");
+        cx.run_until_parked();
+        wait_for_sync(&browser, false, cx);
+
+        cx.simulate_keystrokes("escape");
+        assert!(!browser.read_with(cx, |browser, _| browser.settings_open));
     }
 }

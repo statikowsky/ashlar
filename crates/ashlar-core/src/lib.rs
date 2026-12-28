@@ -10,11 +10,13 @@ pub mod links;
 pub mod model;
 pub mod queue;
 pub mod store;
+pub mod sync;
 pub mod thumbs;
 
 pub use channel::ChannelState;
 pub use engine::{Config, Engine, Event};
 pub use model::{Account, ChannelInfo, Item, Kind, Thumb, Visibility};
+pub use sync::{Missing, SyncState};
 pub use thumbs::{Pixels, ThumbJob, ThumbKey};
 
 /// The number of items in one API page. 50 items are about 27 KB with gzip.

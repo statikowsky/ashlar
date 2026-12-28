@@ -1,10 +1,12 @@
 //! The image pipeline: disk cache, download, decode, scale. Its result is
 //! ready for the GPU, so the UI thread does no work on pixels.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use fast_image_resize::images::Image;
@@ -102,14 +104,22 @@ impl DiskCache {
         self.dir.join(&name[..2]).join(name)
     }
 
+    pub fn has(&self, key: ThumbKey) -> bool {
+        self.path(key).exists()
+    }
+
     pub fn read(&self, key: ThumbKey) -> Option<Vec<u8>> {
         fs::read(self.path(key)).ok()
     }
 
-    /// Writes to a second file first: a crash leaves no half image.
+    /// Writes to a second file first: a crash leaves no half image. The sync
+    /// and the grid can write the same image at the same time, so each write
+    /// has its own second file.
     pub fn write(&self, key: ThumbKey, file: &[u8]) -> io::Result<()> {
         let path = self.path(key);
-        let part = path.with_extension("part");
+        static WRITES: AtomicU64 = AtomicU64::new(0);
+        let number = WRITES.fetch_add(1, Ordering::Relaxed);
+        let part = path.with_extension(format!("{number}.part"));
         fs::write(&part, file)?;
         fs::rename(part, path)
     }
@@ -120,28 +130,45 @@ impl DiskCache {
 
     /// Deletes all images, for a sign-out.
     pub fn wipe(&self) -> io::Result<()> {
-        self.prune(0)
+        self.prune(0, &HashSet::new())
     }
 
-    /// Deletes the oldest files until the cache has at most `max` bytes.
-    pub fn prune(&self, max: u64) -> io::Result<()> {
-        let mut files: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
+    fn files(&self) -> io::Result<Vec<(SystemTime, u64, PathBuf)>> {
+        let mut files = Vec::new();
         for shard in fs::read_dir(&self.dir)? {
             files.extend(shard_files(&shard?.path())?);
         }
+        Ok(files)
+    }
+
+    /// The size of all files, in bytes.
+    pub fn size(&self) -> io::Result<u64> {
+        Ok(self.files()?.iter().map(|(_, size, _)| size).sum())
+    }
+
+    /// Deletes the oldest files until at most `max` bytes are left. The files
+    /// in `keep` do not count, and stay.
+    pub fn prune(&self, max: u64, keep: &HashSet<ThumbKey>) -> io::Result<()> {
+        let key = |path: &Path| u64::from_str_radix(path.file_name()?.to_str()?, 16).ok();
+        let mut files = self.files()?;
+        files.retain(|(_, _, path)| !key(path).is_some_and(|key| keep.contains(&ThumbKey(key))));
         let mut size: u64 = files.iter().map(|(_, size, _)| size).sum();
         if size <= max {
             return Ok(());
         }
         files.sort_unstable();
+        let mut result = Ok(());
         for (_, bytes, path) in files {
             if size <= max {
                 break;
             }
-            fs::remove_file(path)?;
-            size -= bytes;
+            // One file that stays must not stop the others.
+            match fs::remove_file(path) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => result = Err(error),
+                _ => size = size.saturating_sub(bytes),
+            }
         }
-        Ok(())
+        result
     }
 }
 
@@ -149,13 +176,14 @@ fn shard_files(dir: &Path) -> io::Result<Vec<(SystemTime, u64, PathBuf)>> {
     if !dir.is_dir() {
         return Ok(Vec::new());
     }
-    fs::read_dir(dir)?
-        .map(|file| {
-            let file = file?;
-            let data = file.metadata()?;
-            Ok((data.modified()?, data.len(), file.path()))
+    // A file can disappear at any time: a write renames its second file.
+    Ok(fs::read_dir(dir)?
+        .flatten()
+        .filter_map(|file| {
+            let data = file.metadata().ok()?;
+            Some((data.modified().ok()?, data.len(), file.path()))
         })
-        .collect()
+        .collect())
 }
 
 #[cfg(test)]
@@ -209,9 +237,14 @@ mod tests {
                 .set_modified(time)
                 .unwrap();
         }
-        cache.prune(300).unwrap();
+        let none = HashSet::new();
+        assert_eq!(cache.size().unwrap(), 300);
+        cache.prune(300, &none).unwrap();
         assert!(cache.read(keys[0]).is_some());
-        cache.prune(250).unwrap();
+        // The offline copy keeps the oldest one.
+        cache.prune(200, &HashSet::from([keys[0]])).unwrap();
+        assert!(keys.iter().all(|&key| cache.has(key)));
+        cache.prune(250, &none).unwrap();
         assert!(cache.read(keys[0]).is_none());
         assert!(cache.read(keys[1]).is_some() && cache.read(keys[2]).is_some());
         cache.wipe().unwrap();

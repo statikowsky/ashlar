@@ -66,6 +66,9 @@ pub struct Item {
     /// The number of items in a channel.
     pub count: u32,
     pub visibility: Visibility,
+    /// When a channel changed last, as the server writes it.
+    #[serde(default)]
+    pub updated: Option<Arc<str>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -125,6 +128,7 @@ struct WireItem {
     owner: Option<WireOwner>,
     counts: Option<WireCounts>,
     visibility: Option<String>,
+    updated_at: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -194,6 +198,7 @@ fn parse_item(value: serde_json::Value) -> Item {
             owner: None,
             count: 0,
             visibility: Visibility::default(),
+            updated: None,
         };
     };
     let kind = match wire.kind.as_str() {
@@ -239,6 +244,10 @@ fn parse_item(value: serde_json::Value) -> Item {
             Some("closed") => Visibility::Closed,
             _ => Visibility::Public,
         },
+        updated: (kind == Kind::Channel)
+            .then_some(wire.updated_at)
+            .flatten()
+            .map(Into::into),
     }
 }
 
@@ -275,7 +284,7 @@ mod tests {
         let json = br#"{"data":[
             {"id":1,"type":"Image","title":" A\n b ","image":{"blurhash":"LEHV6nWB2yk8pyo0adR*.7kCMdnj","small":{"src":"s","src_2x":"s2","width":400,"height":200}}},
             {"id":2,"type":7},
-            {"id":3,"type":"Channel","slug":"c","title":"C","owner":{"name":"O"},"counts":{"contents":9},"visibility":"private"},
+            {"id":3,"type":"Channel","slug":"c","title":"C","owner":{"name":"O"},"counts":{"contents":9},"visibility":"private","updated_at":"2026"},
             {"id":4,"type":"Text","title":"","content":{"plain":" hello "}},
             {"id":5,"type":"Link","image":null,"content":null}
         ],"meta":{"total_count":128}}"#;
@@ -288,6 +297,7 @@ mod tests {
         assert_eq!((items[1].id, items[1].kind), (2, Kind::Other));
         assert_eq!((items[2].count, items[2].owner.as_deref()), (9, Some("O")));
         assert_eq!(items[2].visibility, Visibility::Private);
+        assert_eq!(items[2].updated.as_deref(), Some("2026"));
         assert_eq!(items[3].title, None);
         assert_eq!(items[3].text.as_deref(), Some("hello"));
         assert!(items[4].thumb.is_none());

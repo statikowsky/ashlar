@@ -7,10 +7,12 @@ use std::sync::Arc;
 use ashlar_core::{Account, Item};
 use gpui::{
     Context, EventEmitter, IntoElement, ParentElement, Render, SharedString, Styled,
-    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    UniformListScrollHandle, Window, div, prelude::*, px, relative, uniform_list,
 };
 
+use crate::browser::OpenSettings;
 use crate::scrollbar::Scrollbar;
+use crate::settings::Mark;
 use crate::theme::Theme;
 
 pub const WIDTH: f32 = 248.0;
@@ -24,10 +26,15 @@ const TOP: f32 = if cfg!(target_os = "macos") {
 
 pub struct OpenChannel(pub Arc<str>);
 
+/// The height of the line with the account name.
+const FOOTER: f32 = 42.0;
+
 pub struct Sidebar {
     account: Account,
     channels: Option<Vec<Item>>,
     selected: Option<Arc<str>>,
+    /// The state of the offline copy.
+    sync: Mark,
     scroll: UniformListScrollHandle,
     scrollbar: Scrollbar,
 }
@@ -40,6 +47,7 @@ impl Sidebar {
             account,
             channels: None,
             selected,
+            sync: Mark::default(),
             scroll: UniformListScrollHandle::new(),
             scrollbar: Scrollbar::default(),
         }
@@ -53,6 +61,21 @@ impl Sidebar {
         }
     }
 
+    pub fn channels(&self) -> &[Item] {
+        self.channels.as_deref().unwrap_or_default()
+    }
+
+    pub fn account(&self) -> &Account {
+        &self.account
+    }
+
+    pub fn set_sync(&mut self, sync: Mark, cx: &mut Context<Self>) {
+        if self.sync != sync {
+            self.sync = sync;
+            cx.notify();
+        }
+    }
+
     pub fn select(&mut self, slug: Option<Arc<str>>, cx: &mut Context<Self>) {
         if self.selected != slug {
             self.selected = slug;
@@ -60,10 +83,30 @@ impl Sidebar {
         }
     }
 
+    /// The progress of the offline copy.
+    fn line(&self, part: u8, theme: &Theme) -> impl IntoElement + use<> {
+        let moves = self.sync.slug.is_some();
+        let color = if moves { theme.text } else { theme.text_muted };
+        div()
+            .flex_none()
+            .h(px(2.0))
+            .mt_2()
+            .mx_4()
+            .bg(theme.line)
+            .debug_selector(|| "progress".into())
+            .child(
+                div()
+                    .h_full()
+                    .w(relative(f32::from(part) / 100.0))
+                    .bg(color),
+            )
+    }
+
     fn row(&self, index: usize, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let item = self.channels.as_ref()?.get(index)?;
         let slug = item.slug.clone()?;
         let selected = self.selected.as_ref() == Some(&slug);
+        let copies = self.sync.slug.as_ref() == Some(&slug);
         let title = SharedString::from(item.title.clone().unwrap_or_default());
         let row = div()
             .id(index)
@@ -73,7 +116,7 @@ impl Sidebar {
             .items_center()
             .gap_2()
             .cursor_pointer()
-            .text_color(if selected {
+            .text_color(if selected || copies {
                 theme.text
             } else {
                 theme.text_muted
@@ -88,6 +131,14 @@ impl Sidebar {
                     .bg(theme.channel(item.visibility)),
             )
             .child(div().flex_1().min_w_0().truncate().child(title))
+            .when(copies, |row| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .debug_selector(|| format!("copies-{index}"))
+                        .child("↓"),
+                )
+            })
             .child(
                 div()
                     .flex_none()
@@ -140,14 +191,33 @@ impl Render for Sidebar {
                     .child(list.size_full())
                     .child(scrollbar),
             )
+            .children(self.sync.part.map(|part| self.line(part, &theme)))
             .child(
                 div()
+                    .id("account")
                     .flex_none()
+                    .h(px(FOOTER))
                     .px_4()
-                    .py_3()
-                    .truncate()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .cursor_pointer()
                     .text_color(theme.text_muted)
-                    .child(SharedString::from(self.account.name.clone())),
+                    .hover(|style| style.text_color(theme.text))
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(SharedString::from(self.account.name.clone())),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(11.0))
+                            .child(self.sync.status.clone()),
+                    ),
             )
     }
 }

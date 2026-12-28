@@ -52,6 +52,7 @@ pub fn channel(dir: &Path) -> std::io::Result<ChannelState> {
             owner: None,
             count: 0,
             visibility: Visibility::Public,
+            updated: None,
         })
         .collect();
     let mut channel = ChannelState::default();
@@ -83,6 +84,7 @@ pub fn account() -> (Account, Vec<Item>) {
         owner: None,
         count: index as u32,
         visibility: kinds[index % 3],
+        updated: None,
     };
     let account = Account {
         id: 0,

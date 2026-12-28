@@ -9,7 +9,7 @@ use std::thread;
 use std::time::Duration;
 
 use ashlar_core::api::Error;
-use ashlar_core::{Config, Engine, Event, ThumbJob, ThumbKey};
+use ashlar_core::{Config, Engine, Event, Missing, SyncState, ThumbJob, ThumbKey};
 
 const TOKEN: &str = "good-token";
 const WAIT: Duration = Duration::from_secs(5);
@@ -17,6 +17,7 @@ const WAIT: Duration = Duration::from_secs(5);
 #[derive(Clone, Debug)]
 struct Request {
     path: String,
+    host: String,
     token: Option<String>,
     etag: Option<String>,
 }
@@ -51,11 +52,16 @@ impl Server {
     }
 
     fn engine(&self, cache: &Path) -> (Engine, Receiver<Event>) {
+        self.slow_engine(cache, Duration::ZERO)
+    }
+
+    fn slow_engine(&self, cache: &Path, pace: Duration) -> (Engine, Receiver<Event>) {
         let (sender, events) = channel();
         let sender = Mutex::new(sender);
         let config = Config {
-            cache: cache.into(),
+            data: cache.into(),
             api: format!("{}/v3", self.address),
+            pace,
         };
         let engine = Engine::start(config, move |event| {
             let _ = sender.lock().unwrap().send(event);
@@ -72,6 +78,7 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<Request>>) {
     let path = first.split(' ').nth(1).unwrap_or_default().to_owned();
     let mut request = Request {
         path,
+        host: String::new(),
         token: None,
         etag: None,
     };
@@ -80,6 +87,7 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<Request>>) {
             continue;
         };
         match name.to_ascii_lowercase().as_str() {
+            "host" => request.host = value.into(),
             "authorization" => request.token = Some(value.replace("Bearer ", "")),
             "if-none-match" => request.etag = Some(value.into()),
             _ => {}
@@ -95,10 +103,14 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<Request>>) {
     let _ = stream.write_all(&body);
 }
 
-/// A user with 120 private channels.
+/// A user with 120 private channels. Channel 1 has a text, channel 9 gives an
+/// error, and each other one has an image. Image 7 does not exist.
 fn route(request: &Request) -> (u16, Vec<u8>) {
     let signed_in = request.token.as_deref() == Some(TOKEN);
     let path = request.path.as_str();
+    if path == "/image/7" {
+        return (404, Vec::new());
+    }
     if path.starts_with("/image") {
         let mut file = std::io::Cursor::new(Vec::new());
         image::RgbImage::new(4, 4)
@@ -124,7 +136,7 @@ fn route(request: &Request) -> (u16, Vec<u8>) {
     if path.starts_with("/v3/users/7/contents?type=Channel") {
         let page: usize = path.rsplit('=').next().unwrap().parse().unwrap();
         let items: Vec<String> = ((page - 1) * 50..(page * 50).min(120))
-            .map(|id| format!(r#"{{"id":{id},"type":"Channel","slug":"c{id}","title":"C {id}","visibility":"private","counts":{{"contents":1}}}}"#))
+            .map(|id| format!(r#"{{"id":{id},"type":"Channel","slug":"c{id}","title":"C {id}","visibility":"private","updated_at":"1","counts":{{"contents":1}}}}"#))
             .collect();
         return (
             200,
@@ -137,6 +149,13 @@ fn route(request: &Request) -> (u16, Vec<u8>) {
     }
     if path.starts_with("/v3/channels/c1/contents") {
         return (200, br#"{"data":[{"id":1,"type":"Text","content":{"plain":"private words"}}],"meta":{"total_count":1}}"#.into());
+    }
+    let contents = path.strip_prefix("/v3/channels/c");
+    if let Some((id, _)) = contents.and_then(|rest| rest.split_once("/contents"))
+        && id != "9"
+    {
+        let host = &request.host;
+        return (200, format!(r#"{{"data":[{{"id":{id},"type":"Image","description":"all words","image":{{"small":{{"src":"http://{host}/image/{id}","width":4,"height":4}}}}}}],"meta":{{"total_count":1}}}}"#).into());
     }
     if path == "/v3/channels/c1" {
         return (
@@ -286,4 +305,128 @@ fn the_token_does_not_go_to_the_image_server() {
         matches!(event, Event::Thumb { .. }).then_some(())
     });
     assert_eq!(server.requests("/image")[0].token, None);
+}
+
+fn wait_for_sync(events: &Receiver<Event>, mut pick: impl FnMut(&SyncState) -> bool) {
+    wait(events, |event| match event {
+        Event::Sync(state) => pick(&state).then_some(()),
+        _ => None,
+    });
+}
+
+/// The images in the data folder.
+fn images(dir: &Path) -> usize {
+    let shards = std::fs::read_dir(dir.join("images")).unwrap().flatten();
+    shards
+        .map(|shard| std::fs::read_dir(shard.path()).unwrap().count())
+        .sum()
+}
+
+#[test]
+fn the_offline_copy_works_without_a_server() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let done = |state: &SyncState| {
+        let missing = Missing {
+            channels: 1,
+            images: 1,
+        };
+        *state == SyncState::Done(missing)
+    };
+    {
+        let (engine, events) = server.engine(dir.path());
+        engine.sign_in(TOKEN.into());
+        wait_for_channels(&events, 120);
+        assert!(server.requests("/channels/").is_empty());
+        engine.set_sync(true);
+        let mut last = 0;
+        wait_for_sync(&events, |state| {
+            if let SyncState::Copies { done, total, slug } = state {
+                let (done, total) = (*done, *total);
+                assert!(done >= last && done <= total && total == 120);
+                // Each channel has one block, and the list is in order.
+                assert!(
+                    [format!("c{done}"), format!("c{}", done - done.min(1))]
+                        .contains(&slug.to_string())
+                );
+                last = done;
+            }
+            done(state)
+        });
+        assert_eq!(last, 120);
+        assert_eq!(server.requests("/contents?per").len(), 120);
+        assert_eq!(images(dir.path()), 117);
+        // Nothing changed: only the channel with the error is asked for again.
+        engine.refresh_channels();
+        wait_for_sync(&events, |state| matches!(state, SyncState::Done(_)));
+        assert_eq!(server.requests("/contents?per").len(), 121);
+    }
+    let offline = Server {
+        address: "http://127.0.0.1:1".into(),
+        requests: Arc::default(),
+    };
+    let (engine, events) = offline.engine(dir.path());
+    engine.set_token(Some(TOKEN.into()));
+    wait_for_channels(&events, 120);
+    engine.open("c119".into());
+    let thumb = wait(&events, |event| match event {
+        Event::Page { items, .. } => items[0].thumb.clone(),
+        _ => None,
+    });
+    engine.want_thumbs(vec![ThumbJob {
+        key: ThumbKey::new(&thumb.url),
+        url: thumb.url,
+        px: 128,
+    }]);
+    wait(&events, |event| {
+        matches!(event, Event::Thumb { .. }).then_some(())
+    });
+    let store = ashlar_core::store::Store::open(&dir.path().join("cache.db")).unwrap();
+    let raw = String::from_utf8(store.raw_page("c119", 1).unwrap().unwrap()).unwrap();
+    assert!(raw.contains("all words"));
+}
+
+#[test]
+fn the_offline_copy_stops_when_it_is_off() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = server.slow_engine(dir.path(), Duration::from_millis(5));
+    engine.sign_in(TOKEN.into());
+    wait_for_channels(&events, 120);
+    engine.set_sync(true);
+    wait_for_sync(&events, |state| {
+        matches!(state, SyncState::Copies { done: 5.., .. })
+    });
+    engine.set_sync(false);
+    wait_for_sync(&events, |state| *state == SyncState::Off);
+    thread::sleep(Duration::from_millis(50));
+    let count = server.requests("/contents?per").len();
+    assert!(count < 100, "{count}");
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(server.requests("/contents?per").len(), count);
+    assert!(
+        !events
+            .try_iter()
+            .any(|event| matches!(event, Event::Sync(_)))
+    );
+}
+
+#[test]
+fn a_sign_out_deletes_the_offline_copy_in_the_middle_of_its_work() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = server.engine(dir.path());
+    engine.sign_in(TOKEN.into());
+    wait_for_channels(&events, 120);
+    engine.set_sync(true);
+    wait_for_sync(&events, |state| {
+        matches!(state, SyncState::Copies { done: 5.., .. })
+    });
+    assert!(images(dir.path()) > 0);
+    engine.sign_out();
+    wait(&events, |event| {
+        matches!(event, Event::SignedOut).then_some(())
+    });
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(images(dir.path()), 0);
+    let count = server.requests("").len();
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(server.requests("").len(), count);
 }

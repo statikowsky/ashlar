@@ -1,17 +1,29 @@
-//! The local cache of channels, in SQLite. One row is one API page: opening
-//! a channel reads a few rows, and an ETag belongs to one page.
+//! The local channels, in SQLite. One row is one API page: opening a channel
+//! reads a few rows, and an ETag belongs to one page. A page has the slim
+//! items for the grid, and the full JSON of the server.
 
+use std::collections::{HashMap, HashSet};
+use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
+use flate2::Compression;
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
 use rusqlite::{Connection, OptionalExtension, Result, params};
 
 use crate::PER_PAGE;
 use crate::model::{Account, ChannelInfo, Item};
+use crate::thumbs::ThumbKey;
 
-/// The cache has no user data, so another version starts with an empty one.
-const VERSION: i32 = 2;
+/// The offline copy is here too, so a new version must keep the data of the
+/// version before it: see [`Store::prepare`].
+const VERSION: i32 = 3;
+
+/// An edit of a block possibly does not change the date of its channel. Thus
+/// each channel gets a check of all its pages after this time, in seconds.
+const FULL_CHECK: u64 = 7 * 24 * 60 * 60;
 
 /// The list of the user's channels has pages like a channel. A slug cannot
 /// contain "@".
@@ -52,25 +64,44 @@ impl Store {
         // Deleted data is overwritten: a sign-out must remove it for real.
         db.pragma_update(None, "secure_delete", "ON")?;
         let version: i32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version != VERSION {
+        if version == 2 {
+            // Without the ETag, the server sends the full JSON of a page.
+            db.execute_batch(
+                "BEGIN;
+                 ALTER TABLE pages ADD COLUMN raw BLOB;
+                 UPDATE pages SET etag = NULL;
+                 CREATE TABLE settings (name TEXT PRIMARY KEY) WITHOUT ROWID;
+                 CREATE TABLE copied (
+                     slug TEXT PRIMARY KEY, updated TEXT NOT NULL, time INTEGER NOT NULL
+                 ) WITHOUT ROWID;
+                 PRAGMA user_version = 3;
+                 COMMIT;",
+            )?;
+        } else if version != VERSION {
             db.execute_batch(
                 "BEGIN;
                  DROP TABLE IF EXISTS pages;
                  DROP TABLE IF EXISTS channels;
                  DROP TABLE IF EXISTS account;
+                 DROP TABLE IF EXISTS settings;
+                 DROP TABLE IF EXISTS copied;
                  CREATE TABLE channels (
                      slug TEXT PRIMARY KEY, info TEXT NOT NULL,
                      opened INTEGER NOT NULL DEFAULT 0
                  ) WITHOUT ROWID;
                  CREATE TABLE pages (
                      slug TEXT NOT NULL, page INTEGER NOT NULL, etag TEXT,
-                     items TEXT NOT NULL, total INTEGER NOT NULL,
+                     items TEXT NOT NULL, total INTEGER NOT NULL, raw BLOB,
                      PRIMARY KEY (slug, page)
                  );
+                 CREATE TABLE settings (name TEXT PRIMARY KEY) WITHOUT ROWID;
+                 CREATE TABLE copied (
+                     slug TEXT PRIMARY KEY, updated TEXT NOT NULL, time INTEGER NOT NULL
+                 ) WITHOUT ROWID;
                  CREATE TABLE account (id INTEGER PRIMARY KEY CHECK (id = 0), info TEXT NOT NULL);
+                 PRAGMA user_version = 3;
                  COMMIT;",
             )?;
-            db.pragma_update(None, "user_version", VERSION)?;
         }
         Ok(Self {
             db: Mutex::new(db),
@@ -97,7 +128,10 @@ impl Store {
     pub fn wipe(&self) -> Result<()> {
         let db = self.db();
         self.session.fetch_add(1, Ordering::AcqRel);
-        db.execute_batch("DELETE FROM pages; DELETE FROM channels; DELETE FROM account;")?;
+        db.execute_batch(
+            "DELETE FROM pages; DELETE FROM channels; DELETE FROM account;
+             DELETE FROM settings; DELETE FROM copied;",
+        )?;
         // The write-ahead log still has the old rows.
         db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
     }
@@ -133,16 +167,33 @@ impl Store {
         Ok(())
     }
 
-    /// Saves a page, and removes the pages after the end of the channel.
-    pub fn save_page(&self, session: u64, slug: &str, page: u32, data: &CachedPage) -> Result<()> {
+    /// Saves a page and its full JSON, and removes the pages after the end of
+    /// the channel.
+    pub fn save_page(
+        &self,
+        session: u64,
+        slug: &str,
+        page: u32,
+        data: &CachedPage,
+        raw: &[u8],
+    ) -> Result<()> {
         let items = json(&data.items)?;
+        let raw = pack(raw)?;
         let Some(db) = self.db_in(session) else {
             return Ok(());
         };
         db.prepare_cached(
-            "REPLACE INTO pages (slug, page, etag, items, total) VALUES (?1, ?2, ?3, ?4, ?5)",
+            "REPLACE INTO pages (slug, page, etag, items, total, raw)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         )?
-        .execute(params![slug, page, data.etag, items, data.total as i64])?;
+        .execute(params![
+            slug,
+            page,
+            data.etag,
+            items,
+            data.total as i64,
+            raw
+        ])?;
         let last = data.total.div_ceil(PER_PAGE).max(1) as u32;
         db.prepare_cached("DELETE FROM pages WHERE slug = ?1 AND page > ?2")?
             .execute(params![slug, last])?;
@@ -173,6 +224,90 @@ impl Store {
                     total: total as usize,
                 })
             })
+    }
+
+    /// The full JSON of a page.
+    pub fn raw_page(&self, slug: &str, page: u32) -> Result<Option<Vec<u8>>> {
+        let raw: Option<Option<Vec<u8>>> = self
+            .db()
+            .prepare_cached("SELECT raw FROM pages WHERE slug = ?1 AND page = ?2")?
+            .query_row(params![slug, page], |row| row.get(0))
+            .optional()?;
+        Ok(raw.flatten().and_then(|raw| {
+            let mut json = Vec::new();
+            GzDecoder::new(&*raw).read_to_end(&mut json).ok()?;
+            Some(json)
+        }))
+    }
+
+    /// True when the user wants an offline copy of the channels.
+    pub fn sync_is_on(&self) -> Result<bool> {
+        self.db()
+            .query_row("SELECT 1 FROM settings WHERE name = 'sync'", [], |_| Ok(()))
+            .optional()
+            .map(|row| row.is_some())
+    }
+
+    pub fn set_sync(&self, session: u64, on: bool) -> Result<()> {
+        let Some(db) = self.db_in(session) else {
+            return Ok(());
+        };
+        // Without the sync, old images disappear. Thus "off" also forgets
+        // which channels are complete.
+        db.execute_batch(if on {
+            "REPLACE INTO settings (name) VALUES ('sync')"
+        } else {
+            "DELETE FROM settings WHERE name = 'sync'; DELETE FROM copied;"
+        })
+    }
+
+    /// The user's channels that changed after their last copy, or that had no
+    /// check for a long time.
+    pub fn channels_to_copy(&self, now: u64) -> Result<Vec<Item>> {
+        let mut channels = self.my_channels()?;
+        let db = self.db();
+        let mut query = db.prepare_cached("SELECT slug, updated, time FROM copied")?;
+        let copied: HashMap<String, (String, i64)> = query
+            .query_map([], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?
+            .collect::<Result<_>>()?;
+        channels.retain(|channel| {
+            let copy = channel.slug.as_deref().and_then(|slug| copied.get(slug));
+            copy.is_none_or(|(updated, time)| {
+                channel.updated.as_deref() != Some(updated) || *time as u64 + FULL_CHECK <= now
+            })
+        });
+        Ok(channels)
+    }
+
+    /// Notes that the copy of a channel is complete, as of `updated`.
+    pub fn mark_copied(&self, session: u64, slug: &str, updated: &str, now: u64) -> Result<()> {
+        if let Some(db) = self.db_in(session) {
+            db.prepare_cached("REPLACE INTO copied (slug, updated, time) VALUES (?1, ?2, ?3)")?
+                .execute(params![slug, updated, now as i64])?;
+        }
+        Ok(())
+    }
+
+    /// The images of the user's channels, if there is an offline copy.
+    pub fn images_to_keep(&self) -> Result<HashSet<ThumbKey>> {
+        let mut keys = HashSet::new();
+        if self.sync_is_on()? {
+            for channel in self.my_channels()? {
+                let slug = channel.slug.unwrap_or_default();
+                let items = pages(&self.db(), &slug)?;
+                let thumbs = items.iter().flat_map(|(_, items)| items);
+                let thumbs = thumbs.filter_map(|item| item.thumb.as_ref());
+                keys.extend(thumbs.map(|thumb| ThumbKey::new(&thumb.url)));
+            }
+        }
+        Ok(keys)
+    }
+
+    /// The size of the database, in bytes.
+    pub fn size(&self) -> Result<u64> {
+        let db = self.db();
+        let number = |name| db.pragma_query_value(None, name, |row| row.get::<_, i64>(0));
+        Ok((number("page_count")? * number("page_size")?) as u64)
     }
 
     /// Notes that the user opened the channel at the time `now`.
@@ -224,6 +359,14 @@ fn pages(db: &Connection, slug: &str) -> Result<Vec<(u32, Vec<Item>)>> {
         .collect())
 }
 
+fn pack(raw: &[u8]) -> Result<Vec<u8>> {
+    let mut packed = GzEncoder::new(Vec::new(), Compression::default());
+    packed
+        .write_all(raw)
+        .and_then(|()| packed.finish())
+        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))
+}
+
 fn json(value: &(impl serde::Serialize + ?Sized)) -> Result<String> {
     serde_json::to_string(value)
         .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))
@@ -255,6 +398,7 @@ mod tests {
             owner: None,
             count: 0,
             visibility: Visibility::Private,
+            updated: None,
         }
     }
 
@@ -275,9 +419,11 @@ mod tests {
             assert!(store.load("a").unwrap().is_none());
             store.save_info(0, &info("a")).unwrap();
             store.save_info(0, &info("b")).unwrap();
-            store.save_page(0, "a", 2, &page(&[9], None, 60)).unwrap();
             store
-                .save_page(0, "a", 1, &page(&[1, 2], Some("tag"), 60))
+                .save_page(0, "a", 2, &page(&[9], None, 60), b"{}")
+                .unwrap();
+            store
+                .save_page(0, "a", 1, &page(&[1, 2], Some("tag"), 60), b"{}")
                 .unwrap();
             store.mark_opened("b", 5).unwrap();
             store.mark_opened("a", 7).unwrap();
@@ -304,8 +450,12 @@ mod tests {
     fn a_smaller_channel_loses_its_last_pages() {
         let store = Store::in_memory().unwrap();
         store.save_info(0, &info("a")).unwrap();
-        store.save_page(0, "a", 2, &page(&[9], None, 60)).unwrap();
-        store.save_page(0, "a", 1, &page(&[1], None, 1)).unwrap();
+        store
+            .save_page(0, "a", 2, &page(&[9], None, 60), b"{}")
+            .unwrap();
+        store
+            .save_page(0, "a", 1, &page(&[1], None, 1), b"{}")
+            .unwrap();
         assert_eq!(store.load("a").unwrap().unwrap().pages.len(), 1);
     }
 
@@ -322,7 +472,7 @@ mod tests {
         store.save_account(session, &account).unwrap();
         store.save_info(session, &info("a")).unwrap();
         store
-            .save_page(session, MY_CHANNELS, 1, &page(&[1], None, 1))
+            .save_page(session, MY_CHANNELS, 1, &page(&[1], None, 1), b"{}")
             .unwrap();
         assert_eq!(store.account().unwrap(), Some(account.clone()));
         store.wipe().unwrap();
@@ -330,7 +480,7 @@ mod tests {
         store.save_account(session, &account).unwrap();
         store.save_info(session, &info("a")).unwrap();
         store
-            .save_page(session, MY_CHANNELS, 1, &page(&[1], None, 1))
+            .save_page(session, MY_CHANNELS, 1, &page(&[1], None, 1), b"{}")
             .unwrap();
         assert_eq!(store.account().unwrap(), None);
         assert!(store.load("a").unwrap().is_none());
@@ -339,5 +489,104 @@ mod tests {
             let bytes = std::fs::read(file.unwrap().path()).unwrap();
             assert!(!bytes.windows(10).any(|part| part == b"SecretName"));
         }
+    }
+
+    /// A channel of the user, which changed at the time `updated`.
+    fn mine(slug: &str, updated: &str) -> Item {
+        Item {
+            kind: Kind::Channel,
+            slug: Some(slug.into()),
+            updated: Some(updated.into()),
+            ..item(1)
+        }
+    }
+
+    fn list(channels: &[Item]) -> CachedPage {
+        CachedPage {
+            etag: None,
+            items: channels.to_vec(),
+            total: channels.len(),
+        }
+    }
+
+    fn due(store: &Store, now: u64) -> Vec<String> {
+        let channels = store.channels_to_copy(now).unwrap();
+        let slugs = channels.iter().map(|c| c.slug.as_deref().unwrap().into());
+        slugs.collect()
+    }
+
+    #[test]
+    fn only_changed_channels_are_copied_again() {
+        let store = Store::in_memory().unwrap();
+        let channels = list(&[mine("a", "1"), mine("b", "1")]);
+        store.save_page(0, MY_CHANNELS, 1, &channels, b"").unwrap();
+        assert_eq!(due(&store, 100), ["a", "b"]);
+        store.mark_copied(0, "a", "1", 100).unwrap();
+        store.mark_copied(0, "b", "1", 100).unwrap();
+        assert!(due(&store, 100).is_empty());
+        let channels = list(&[mine("a", "1"), mine("b", "2")]);
+        store.save_page(0, MY_CHANNELS, 1, &channels, b"").unwrap();
+        assert_eq!(due(&store, 100), ["b"]);
+        assert_eq!(due(&store, 100 + FULL_CHECK), ["a", "b"]);
+        // Off and on again: the images are possibly not there now.
+        store.set_sync(0, false).unwrap();
+        assert_eq!(due(&store, 100), ["a", "b"]);
+    }
+
+    #[test]
+    fn the_copy_keeps_its_images_and_the_full_data() {
+        let store = Store::in_memory().unwrap();
+        let mut block = item(5);
+        block.thumb = Some(crate::model::Thumb {
+            url: "u".into(),
+            tint: None,
+            aspect: 1.0,
+        });
+        store
+            .save_page(0, MY_CHANNELS, 1, &list(&[mine("a", "1")]), b"")
+            .unwrap();
+        for slug in ["a", "other"] {
+            store
+                .save_page(0, slug, 1, &list(&[block.clone()]), b"full")
+                .unwrap();
+            block.thumb.as_mut().unwrap().url = "not mine".into();
+        }
+        assert!(store.images_to_keep().unwrap().is_empty());
+        store.set_sync(0, true).unwrap();
+        assert!(store.sync_is_on().unwrap());
+        assert_eq!(
+            store.images_to_keep().unwrap(),
+            HashSet::from([ThumbKey::new("u")])
+        );
+        assert_eq!(
+            store.raw_page("a", 1).unwrap().as_deref(),
+            Some(&b"full"[..])
+        );
+        store.wipe().unwrap();
+        assert!(!store.sync_is_on().unwrap());
+    }
+
+    #[test]
+    fn version_2_keeps_its_data() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE channels (slug TEXT PRIMARY KEY, info TEXT NOT NULL,
+                 opened INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
+             CREATE TABLE pages (slug TEXT NOT NULL, page INTEGER NOT NULL, etag TEXT,
+                 items TEXT NOT NULL, total INTEGER NOT NULL, PRIMARY KEY (slug, page));
+             CREATE TABLE account (id INTEGER PRIMARY KEY CHECK (id = 0), info TEXT NOT NULL);
+             INSERT INTO account VALUES (0, '{\"id\":7,\"name\":\"Ana\"}');
+             INSERT INTO pages VALUES ('@channels', 1, 'tag', '[{\"id\":1,\"kind\":\"Channel\",
+                 \"title\":null,\"text\":null,\"thumb\":null,\"slug\":\"a\",\"owner\":null,
+                 \"count\":3,\"visibility\":\"Private\"}]', 1);
+             PRAGMA user_version = 2;",
+        )
+        .unwrap();
+        let store = Store::prepare(db).unwrap();
+        assert_eq!(store.account().unwrap().unwrap().id, 7);
+        assert_eq!(store.my_channels().unwrap()[0].slug.as_deref(), Some("a"));
+        assert_eq!(store.etag(MY_CHANNELS, 1).unwrap(), None);
+        assert!(!store.sync_is_on().unwrap());
+        store.save_page(0, "a", 1, &list(&[]), b"x").unwrap();
     }
 }

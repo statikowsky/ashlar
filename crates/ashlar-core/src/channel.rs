@@ -125,6 +125,7 @@ mod tests {
             owner: None,
             count: 0,
             visibility: Default::default(),
+            updated: None,
         })
         .collect()
     }

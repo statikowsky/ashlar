@@ -1,7 +1,8 @@
 //! The threads of the app. The UI says what it wants to see
 //! ([`Engine::want_pages`], [`Engine::want_thumbs`]) and gets [`Event`]s.
 
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
@@ -15,6 +16,7 @@ use crate::channel::INFO_PAGE;
 use crate::model::{Account, ChannelInfo, Item};
 use crate::queue::{Job, Queue};
 use crate::store::{CachedPage, MY_CHANNELS, Store};
+use crate::sync::{self, Switch, SyncState};
 use crate::thumbs::{DiskCache, MAX_DISK_BYTES, Pixels, ThumbJob, ThumbKey, decode};
 
 const PAGE_WORKERS: usize = 3;
@@ -25,17 +27,20 @@ const DISK: usize = 0;
 const DOWNLOAD: usize = 1;
 
 pub struct Config {
-    /// The folder for the database and the images. All of it is a cache.
-    pub cache: PathBuf,
+    /// The folder for the database and the images.
+    pub data: PathBuf,
     /// The address of the API; the tests have their own.
     pub api: String,
+    /// The time between two requests of the offline copy.
+    pub pace: Duration,
 }
 
 impl Config {
-    pub fn new(cache: PathBuf) -> Self {
+    pub fn new(data: PathBuf) -> Self {
         Self {
-            cache,
+            data,
             api: api::BASE.into(),
+            pace: sync::PACE,
         }
     }
 }
@@ -79,6 +84,10 @@ pub enum Event {
     /// The user's channels, the last changed one first.
     Channels(Vec<Item>),
     ChannelsFailed(Error),
+    /// The offline copy.
+    Sync(SyncState),
+    /// The size of all local data, after [`Engine::measure_storage`].
+    Storage(u64),
     /// The API budget is empty for this time.
     Waiting(Duration),
     Thumb {
@@ -107,17 +116,20 @@ impl Job for PageJob {
 
 type Sink = Box<dyn Fn(Event) + Send + Sync>;
 
-struct Shared {
-    client: Client,
-    store: Store,
-    disk: DiskCache,
+pub(crate) struct Shared {
+    pub(crate) client: Client,
+    pub(crate) store: Store,
+    pub(crate) disk: DiskCache,
+    pub(crate) sync: Switch,
+    pub(crate) pace: Duration,
     pages: Queue<PageJob, 1>,
     thumbs: Queue<ThumbJob, 2>,
-    sink: Sink,
+    pub(crate) sink: Sink,
 }
 
 pub struct Engine {
     shared: Arc<Shared>,
+    data: PathBuf,
     opens: AtomicU64,
 }
 
@@ -130,16 +142,19 @@ impl Engine {
     ) -> Result<Self, String> {
         let failed = |error: &dyn std::fmt::Display| {
             format!(
-                "The cache folder {} does not work: {error}",
-                config.cache.display()
+                "The data folder {} does not work: {error}",
+                config.data.display()
             )
         };
-        let disk = DiskCache::new(config.cache.join("images")).map_err(|e| failed(&e))?;
-        let store = Store::open(&config.cache.join("cache.db")).map_err(|e| failed(&e))?;
+        let disk = DiskCache::new(config.data.join("images")).map_err(|e| failed(&e))?;
+        let store = Store::open(&config.data.join("cache.db")).map_err(|e| failed(&e))?;
+        let sync = Switch::new(store.sync_is_on().map_err(|e| failed(&e))?);
         let shared = Arc::new(Shared {
             client: Client::new(config.api),
             store,
             disk,
+            sync,
+            pace: config.pace,
             pages: Queue::default(),
             thumbs: Queue::default(),
             sink: Box::new(sink),
@@ -156,8 +171,10 @@ impl Engine {
             DOWNLOAD_WORKERS,
             Shared::work_on_downloads,
         );
+        spawn(&shared, "sync", 1, Shared::work_on_sync);
         Ok(Self {
             shared,
+            data: config.data,
             opens: AtomicU64::new(0),
         })
     }
@@ -178,6 +195,9 @@ impl Engine {
                 if let Ok(channels) = shared.store.my_channels() {
                     (shared.sink)(Event::Channels(channels));
                 }
+                if shared.sync.is_on() {
+                    (shared.sink)(Event::Sync(SyncState::On));
+                }
             }
             shared.client.set_token(Some(&token));
             shared.connect(&token, false);
@@ -194,12 +214,7 @@ impl Engine {
     pub fn sign_out(&self) {
         self.in_background(|shared| {
             shared.client.set_token(None);
-            if let Err(error) = shared.store.wipe() {
-                eprintln!("ashlar: the cache is not deleted: {error}");
-            }
-            if let Err(error) = shared.disk.wipe() {
-                eprintln!("ashlar: the images are not deleted: {error}");
-            }
+            shared.wipe();
             (shared.sink)(Event::SignedOut);
         });
     }
@@ -207,9 +222,38 @@ impl Engine {
     /// Asks the server for the user's channels again.
     pub fn refresh_channels(&self) {
         self.in_background(|shared| {
-            if let Ok(Some(account)) = shared.store.account() {
-                shared.sync_channels(&account);
+            if let Err(error) = shared.list_again() {
+                (shared.sink)(Event::ChannelsFailed(error));
             }
+        });
+    }
+
+    /// Turns the offline copy of the user's channels on or off. Off deletes
+    /// nothing at once, but the images are then a normal cache.
+    pub fn set_sync(&self, on: bool) {
+        self.in_background(
+            move |shared| match shared.store.set_sync(shared.store.session(), on) {
+                Ok(()) => shared.switch_sync(on),
+                Err(error) => eprintln!("ashlar: the setting is not saved: {error}"),
+            },
+        );
+    }
+
+    pub fn sync_is_on(&self) -> bool {
+        self.shared.sync.is_on()
+    }
+
+    /// The folder with all local data.
+    pub fn data(&self) -> &Path {
+        &self.data
+    }
+
+    /// Finds the size of the local data; [`Event::Storage`] has it.
+    pub fn measure_storage(&self) {
+        self.in_background(|shared| {
+            let images = shared.disk.size().unwrap_or(0);
+            let database = shared.store.size().unwrap_or(0);
+            (shared.sink)(Event::Storage(images + database));
         });
     }
 
@@ -272,7 +316,10 @@ impl Engine {
     /// Makes the disk cache smaller, in the background.
     pub fn tidy(&self) {
         self.in_background(|shared| {
-            let _ = shared.disk.prune(MAX_DISK_BYTES);
+            // Without a correct list, no image is safe to delete.
+            if let Ok(keep) = shared.store.images_to_keep() {
+                let _ = shared.disk.prune(MAX_DISK_BYTES, &keep);
+            }
         });
     }
 }
@@ -289,7 +336,7 @@ fn spawn(shared: &Arc<Shared>, name: &str, count: usize, work: fn(&Shared)) {
 
 impl Shared {
     fn wait_for_budget(&self) {
-        if let Some(wait) = self.client.wait_time() {
+        if let Some(wait) = self.client.wait_time(0) {
             (self.sink)(Event::Waiting(wait));
             thread::sleep(wait);
         }
@@ -306,8 +353,11 @@ impl Shared {
             // The cache can have private channels of another user.
             let other = |old: Account| old.id != account.id;
             if self.store.account().ok().flatten().is_some_and(other) {
-                let _ = self.store.wipe();
-                let _ = self.disk.wipe();
+                if self.sync.is_on() {
+                    let text = "The offline copy of another account is here. Sign out first.";
+                    return (self.sink)(Event::SignInFailed(Error::Other(text.into())));
+                }
+                self.wipe();
             }
             self.client.set_token(Some(token));
         }
@@ -316,12 +366,42 @@ impl Shared {
             account: account.clone(),
             new_token: new.then(|| token.to_owned()),
         });
-        self.sync_channels(&account);
+        if let Err(error) = self.sync_channels(&account) {
+            (self.sink)(Event::ChannelsFailed(error));
+        }
+    }
+
+    /// Deletes all local data.
+    fn wipe(&self) {
+        self.switch_sync(false);
+        if let Err(error) = self.store.wipe() {
+            eprintln!("ashlar: the database is not deleted: {error}");
+        }
+        if let Err(error) = self.disk.wipe() {
+            eprintln!("ashlar: the images are not deleted: {error}");
+        }
+    }
+
+    pub(crate) fn save_image(&self, session: u64, key: ThumbKey, file: &[u8]) -> io::Result<()> {
+        self.disk.write(key, file)?;
+        if self.store.session() != session {
+            self.disk.remove(key);
+        }
+        Ok(())
+    }
+
+    /// Gets the list of channels again. With a token that is not valid now,
+    /// the server gives only the public channels. Thus this checks it first.
+    pub(crate) fn list_again(&self) -> Result<(), Error> {
+        match self.client.known_token() {
+            Some(token) => self.sync_channels(&self.client.account(&token)?),
+            None => Ok(()),
+        }
     }
 
     /// Gets the list of the user's channels, page by page. A first list shows
     /// while it grows; a known one is replaced only when it is complete.
-    fn sync_channels(&self, account: &Account) {
+    fn sync_channels(&self, account: &Account) -> Result<(), Error> {
         let session = self.store.session();
         let grows = self.store.my_channels().is_ok_and(|list| list.is_empty());
         let mut channels = Vec::new();
@@ -331,23 +411,35 @@ impl Shared {
             let cached = self.store.page(MY_CHANNELS, page).ok().flatten();
             let etag = cached.as_ref().and_then(|cached| cached.etag.as_deref());
             let data = match (self.client.channels_of(account.id, page, etag), cached) {
-                (Ok(Contents::New { items, total, etag }), _) => {
+                (
+                    Ok(Contents::New {
+                        items,
+                        total,
+                        etag,
+                        raw,
+                    }),
+                    _,
+                ) => {
                     let data = CachedPage { etag, items, total };
-                    let _ = self.store.save_page(session, MY_CHANNELS, page, &data);
+                    let _ = self
+                        .store
+                        .save_page(session, MY_CHANNELS, page, &data, &raw);
                     data
                 }
                 (Ok(Contents::NotModified), Some(cached)) => cached,
-                (Ok(Contents::NotModified), None) => return,
+                (Ok(Contents::NotModified), None) => return Ok(()),
                 (Err(Error::RateLimited), _) => continue,
-                (Err(error), _) => return (self.sink)(Event::ChannelsFailed(error)),
+                (Err(error), _) => return Err(error),
             };
             if self.store.session() != session {
-                return;
+                return Ok(());
             }
             let last = data.items.is_empty() || page as usize * PER_PAGE >= data.total;
             channels.extend(data.items);
             if last {
-                return (self.sink)(Event::Channels(channels));
+                (self.sink)(Event::Channels(channels));
+                self.sync.ring();
+                return Ok(());
             }
             if grows {
                 (self.sink)(Event::Channels(channels.clone()));
@@ -392,9 +484,14 @@ impl Shared {
         let etag = self.store.etag(slug, page).ok().flatten();
         match self.client.contents(slug, page, etag.as_deref()) {
             Ok(Contents::NotModified) => Event::PageFresh { open, page },
-            Ok(Contents::New { items, total, etag }) => {
+            Ok(Contents::New {
+                items,
+                total,
+                etag,
+                raw,
+            }) => {
                 let data = CachedPage { etag, items, total };
-                let _ = self.store.save_page(session, slug, page, &data);
+                let _ = self.store.save_page(session, slug, page, &data, &raw);
                 Event::Page {
                     open,
                     page,
@@ -431,10 +528,7 @@ impl Shared {
             let session = self.store.session();
             let pixels = self.client.image(&job.url).and_then(|file| {
                 let pixels = decode(&file, job.px, &mut resizer)?;
-                let _ = self.disk.write(job.key, &file);
-                if self.store.session() != session {
-                    self.disk.remove(job.key);
-                }
+                let _ = self.save_image(session, job.key, &file);
                 Ok(pixels)
             });
             self.thumb_done(&job, pixels.ok());
@@ -454,7 +548,7 @@ impl Shared {
     }
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |time| time.as_secs())
