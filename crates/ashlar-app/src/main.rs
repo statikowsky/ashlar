@@ -273,6 +273,9 @@ fn open_window(
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(360.0), px(320.0))),
         focus: !options.ghost,
+        // The header is the title bar on macOS. Without this, macOS moves the
+        // window when the user drags the slider.
+        app_owns_titlebar_drag: cfg!(target_os = "macos"),
         titlebar: Some(TitlebarOptions {
             title: Some("Ashlar".into()),
             // The header has the window buttons, on macOS only.

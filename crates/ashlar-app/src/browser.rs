@@ -17,9 +17,9 @@ use ashlar_core::{
 use async_channel::Receiver;
 use gpui::{
     Action, Context, DispatchPhase, Entity, FocusHandle, Focusable, HitboxBehavior, IntoElement,
-    KeyContext, MouseButton, ParentElement, PinchEvent, Pixels, Point, PromptLevel, Render,
-    ScrollEvent, SharedString, StyleRefinement, Styled, TouchPhase, UniformListScrollHandle,
-    Window, actions, canvas, div, point, prelude::*, px, uniform_list,
+    KeyContext, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, PinchEvent, Pixels,
+    Point, PromptLevel, Render, ScrollEvent, SharedString, StyleRefinement, Styled, TouchPhase,
+    UniformListScrollHandle, Window, actions, canvas, div, point, prelude::*, px, uniform_list,
 };
 
 use crate::cell::{self, Sides};
@@ -111,6 +111,8 @@ pub struct Browser {
     space: Space,
     zoom: Zoom,
     slider: Slider,
+    /// The mouse went down on an empty part of the title bar.
+    title_press: bool,
     /// The last scroll event that changed the size.
     wheel: Option<Instant>,
     /// The size of the images that the grid needs, in pixels.
@@ -185,6 +187,7 @@ impl Browser {
             },
             zoom,
             slider: Slider::default(),
+            title_press: false,
             wheel: None,
             px: 0,
             visible: 0..0,
@@ -833,6 +836,25 @@ impl Browser {
         cx.notify();
     }
 
+    /// On macOS the top of the window is ours, so Ashlar moves the window.
+    fn press_title(&mut self, event: &MouseDownEvent, window: &mut Window, _: &mut Context<Self>) {
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        if event.click_count == 2 {
+            window.titlebar_double_click();
+        } else {
+            self.title_press = true;
+        }
+    }
+
+    fn drag_title(&mut self, event: &MouseMoveEvent, window: &mut Window, _: &mut Context<Self>) {
+        let press = std::mem::take(&mut self.title_press);
+        if press && event.pressed_button == Some(MouseButton::Left) {
+            window.start_window_move();
+        }
+    }
+
     fn header(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let info = self.channel.info.as_ref();
         let title = info.map(|info| SharedString::from(info.title.clone()));
@@ -864,16 +886,17 @@ impl Browser {
             .items_center()
             .gap_2()
             .text_size(px(13.0))
-            .children(back)
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::press_title))
+            .children(back.map(control))
             .children(
                 owner.map(|owner| div().flex_none().text_color(theme.text_muted).child(owner)),
             )
             .children(title.map(|title| div().min_w_0().truncate().child(title)))
             .child(div().flex_1())
-            .children(self.hidden_progress(theme))
+            .children(self.hidden_progress(theme).map(control))
             .children(right.map(|text| div().flex_none().text_color(theme.text_muted).child(text)))
-            .children(self.zoom_control(theme, cx))
-            .children(self.sign_in_button(theme, cx))
+            .children(self.zoom_control(theme, cx).map(control))
+            .children(self.sign_in_button(theme, cx).map(control))
     }
 
     /// The slider for the size, between a small and a large square.
@@ -1183,6 +1206,16 @@ impl Render for Browser {
                     .flex_none(),
             )
         });
+        // The empty top of the sidebar.
+        let title = sidebar.is_some().then(|| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w(px(sidebar::WIDTH))
+                .h(px(HEADER))
+                .on_mouse_down(MouseButton::Left, cx.listener(Self::press_title))
+        });
         // The scroll keys must not take the space key from the palette.
         let covered =
             self.palette.is_some() || self.settings_open || self.sign_in != SignInPanel::Closed;
@@ -1222,7 +1255,9 @@ impl Render for Browser {
                 MouseButton::Navigate(gpui::NavigationDirection::Back),
                 cx.listener(|this, _, window, cx| this.back(&Back, window, cx)),
             )
+            .on_mouse_move(cx.listener(Self::drag_title))
             .children(sidebar)
+            .children(title)
             .child(
                 div()
                     .flex_1()
@@ -1235,6 +1270,14 @@ impl Render for Browser {
             )
             .children(self.palette.clone())
     }
+}
+
+/// A part of the title bar that does not move the window.
+fn control(child: impl IntoElement) -> gpui::Div {
+    div()
+        .flex_none()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(child)
 }
 
 pub fn button(id: &'static str, label: &'static str, theme: &Theme) -> gpui::Stateful<gpui::Div> {
@@ -1512,6 +1555,49 @@ mod tests {
         std::thread::sleep(MOMENTUM_PAUSE * 2);
         scroll(-90.0, Modifiers::default(), cx);
         assert_eq!(top(cx), 90.0);
+    }
+
+    #[gpui::test]
+    fn only_the_empty_title_bar_moves_the_window(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        sign_in(&browser, cx);
+        paste("some-channel", cx);
+        fill(&browser, 500, cx);
+        let mut press = |at: Point<Pixels>| {
+            cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+            let press = browser.read_with(cx, |browser, _| browser.title_press);
+            cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_move(at, None, Modifiers::default());
+            assert!(!browser.read_with(cx, |browser, _| browser.title_press));
+            press
+        };
+        let macos = cfg!(target_os = "macos");
+        assert_eq!(press(point(px(700.0), px(24.0))), macos);
+        assert_eq!(press(point(px(150.0), px(24.0))), macos);
+        // A block, and the first channel of the sidebar.
+        assert!(!press(point(px(700.0), px(HEADER + 20.0))));
+        assert!(!press(point(px(150.0), px(HEADER + 10.0))));
+        fill(&browser, 500, cx);
+        let (smaller, larger) = (
+            cx.debug_bounds("smaller").unwrap(),
+            cx.debug_bounds("larger").unwrap(),
+        );
+        let middle = (smaller.center().x + larger.center().x) / 2.0;
+        for x in [smaller.center().x, middle, larger.center().x] {
+            cx.simulate_mouse_down(point(x, px(24.0)), MouseButton::Left, Modifiers::default());
+            assert!(!browser.read_with(cx, |browser, _| browser.title_press));
+            // Without the fix, this starts to move the window.
+            cx.simulate_mouse_move(
+                point(x + px(9.0), px(24.0)),
+                MouseButton::Left,
+                Modifiers::default(),
+            );
+            cx.simulate_mouse_up(
+                point(x + px(9.0), px(24.0)),
+                MouseButton::Left,
+                Modifiers::default(),
+            );
+        }
     }
 
     #[gpui::test]

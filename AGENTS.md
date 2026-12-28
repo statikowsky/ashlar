@@ -26,6 +26,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - `sync.rs` copies only the user's own channels, at `PACE`, with a free `RESERVE`. The terms of Are.na restrict automated downloads: do not add other channels or a higher speed.
 - The database has the copy. To change its tables, add a line to `UPGRADES` in `store.rs`. Never change an old line, and never drop the data.
 - `originals.rs` makes file names from text that other people can write. Every name goes through `clean`, no file replaces a file that Ashlar did not make, and each file gets the download mark of the system.
+- On macOS the header is the title bar. Put each part that uses the mouse in `control`, or a drag on it moves the window.
 - `zoom.rs` is only math: it gets the time and the space, and gives places. A grid at rest is a `uniform_list`; a grid in movement has its own places. Look at a picture in the middle of a movement after a change, because a test does not see an empty grid.
 - A list from an expired token has only the public channels. Check the token (`list_again`) before each new list.
 
