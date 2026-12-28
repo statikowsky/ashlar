@@ -5,6 +5,7 @@
 
 use std::ops::Range;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use ashlar_core::api::Error;
 use ashlar_core::channel::INFO_PAGE;
@@ -18,6 +19,7 @@ use gpui::{
 };
 
 use crate::cell::{self, CAPTION};
+use crate::scrollbar::Scrollbar;
 use crate::secrets;
 use crate::sidebar::{self, OpenChannel, Sidebar};
 use crate::theme::Theme;
@@ -53,6 +55,9 @@ const WINDOW_BUTTONS: f32 = if cfg!(target_os = "macos") {
 /// The smallest cell of each zoom step, in points.
 const ZOOM: [f32; 5] = [110.0, 160.0, 210.0, 300.0, 440.0];
 const DEFAULT_ZOOM: usize = 2;
+/// A drag of the scrollbar passes many pages. Ashlar asks the server only
+/// when the mouse stops for this time, because the server limits requests.
+const DRAG_PAUSE: Duration = Duration::from_millis(120);
 
 /// More events than this wait for the next frame.
 const EVENTS_PER_FRAME: usize = 256;
@@ -77,13 +82,16 @@ pub struct Browser {
     history: Vec<(Arc<str>, f32)>,
     thumbs: Thumbs,
     scroll: UniformListScrollHandle,
+    scrollbar: Scrollbar,
+    /// The visible items in a drag of the scrollbar, and since when.
+    drag: (Range<usize>, Instant),
     /// A scroll position to set when the content is there.
     restore: Option<f32>,
     grid: Grid,
     zoom: usize,
     visible: Range<usize>,
     /// The last request to the engine; the same one is not sent twice.
-    asked: Option<(Range<usize>, u32)>,
+    asked: Option<(Range<usize>, u32, bool)>,
     down: bool,
     message: Option<SharedString>,
     /// There is no token, so the header offers the sign-in.
@@ -126,6 +134,8 @@ impl Browser {
             history: Vec::new(),
             thumbs: Thumbs::default(),
             scroll: UniformListScrollHandle::new(),
+            scrollbar: Scrollbar::default(),
+            drag: (0..0, Instant::now()),
             restore: None,
             grid: Grid::fit(1.0, 1.0, GAP),
             zoom: DEFAULT_ZOOM,
@@ -378,16 +388,37 @@ impl Browser {
         self.visible = visible;
     }
 
+    /// False while a drag of the scrollbar moves.
+    fn rests(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.scrollbar.is_dragging() {
+            return true;
+        }
+        if self.drag.0 == self.visible {
+            return self.drag.1.elapsed() >= DRAG_PAUSE;
+        }
+        self.drag = (self.visible.clone(), Instant::now());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DRAG_PAUSE).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+        false
+    }
+
     /// Tells the engine what the screen needs.
-    fn ask(&mut self, scale: f32) {
+    fn ask(&mut self, scale: f32, cx: &mut Context<Self>) {
         let px = self.grid.thumb_px(scale);
-        let ask = Some((self.visible.clone(), px));
+        let rests = self.rests(cx);
+        let ask = Some((self.visible.clone(), px, rests));
         if self.asked == ask {
             return;
         }
         self.asked = ask;
         if let Some(slug) = &self.slug {
-            let pages = self.channel.wanted_pages(self.visible.clone());
+            let pages = match rests {
+                true => self.channel.wanted_pages(self.visible.clone()),
+                false => Vec::new(),
+            };
             self.engine.want_pages(self.open, slug, &pages);
         }
         let jobs = load_order(self.visible.clone(), self.channel.len(), self.down)
@@ -639,7 +670,8 @@ impl Browser {
         }
         let rows = self.grid.rows(self.channel.len());
         let theme = *theme;
-        uniform_list(
+        let scrollbar = self.scrollbar.show(&self.scroll, cx.entity_id(), &theme);
+        let list = uniform_list(
             "grid",
             rows,
             cx.processor(move |this, rows: Range<usize>, window, cx| {
@@ -651,9 +683,14 @@ impl Browser {
                 rows
             }),
         )
-        .track_scroll(&self.scroll)
-        .flex_1()
-        .into_any_element()
+        .track_scroll(&self.scroll);
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(list.size_full())
+            .child(scrollbar)
+            .into_any_element()
     }
 }
 
@@ -669,7 +706,7 @@ impl Render for Browser {
         self.take_events(window, cx);
         self.thumbs.begin_frame();
         self.layout(window);
-        self.ask(window.scale_factor());
+        self.ask(window.scale_factor(), cx);
         let sidebar = (self.sidebar_width() > 0.0)
             .then(|| self.sidebar.clone())
             .flatten();
@@ -910,6 +947,35 @@ mod tests {
         assert_eq!(columns(cx), 5);
         cx.dispatch_action(ZoomIn);
         assert_eq!(columns(cx), 3);
+    }
+
+    #[gpui::test]
+    fn the_scrollbar_jumps_and_drags(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        sign_in(&browser, cx);
+        paste("some-channel", cx);
+        fill(&browser, 50, cx);
+        let part = |cx: &mut VisualTestContext| {
+            browser.read_with(cx, |browser, _| {
+                browser.scroll_top() / browser.max_scroll_top()
+            })
+        };
+        let at = |y: f32| point(px(1280.0 - 7.0), px(y));
+        // The track is from the header to the end of the window.
+        let middle = HEADER + (840.0 - HEADER) / 2.0;
+        cx.simulate_mouse_down(at(middle), MouseButton::Left, Modifiers::default());
+        assert!((part(cx) - 0.5).abs() < 0.01, "{}", part(cx));
+        assert!(!browser.update(cx, |browser, cx| browser.rests(cx)));
+        // The mouse can leave the strip in a drag.
+        let outside = point(px(600.0), px(839.0));
+        cx.simulate_mouse_move(outside, MouseButton::Left, Modifiers::default());
+        assert_eq!(part(cx), 1.0);
+        cx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::default());
+        assert!(browser.update(cx, |browser, cx| browser.rests(cx)));
+        cx.simulate_mouse_move(at(HEADER), None, Modifiers::default());
+        assert_eq!(part(cx), 1.0);
+        // No channel opened below the mouse.
+        assert_eq!(slug(&browser, cx).as_deref(), Some("some-channel"));
     }
 
     #[gpui::test]

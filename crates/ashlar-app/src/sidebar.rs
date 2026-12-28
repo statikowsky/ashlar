@@ -6,10 +6,11 @@ use std::sync::Arc;
 
 use ashlar_core::{Account, Item};
 use gpui::{
-    Context, EventEmitter, IntoElement, ParentElement, Render, SharedString, Styled, Window, div,
-    prelude::*, px, uniform_list,
+    Context, EventEmitter, IntoElement, ParentElement, Render, SharedString, Styled,
+    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 
+use crate::scrollbar::Scrollbar;
 use crate::theme::Theme;
 
 pub const WIDTH: f32 = 248.0;
@@ -27,6 +28,8 @@ pub struct Sidebar {
     account: Account,
     channels: Option<Vec<Item>>,
     selected: Option<Arc<str>>,
+    scroll: UniformListScrollHandle,
+    scrollbar: Scrollbar,
 }
 
 impl EventEmitter<OpenChannel> for Sidebar {}
@@ -37,6 +40,8 @@ impl Sidebar {
             account,
             channels: None,
             selected,
+            scroll: UniformListScrollHandle::new(),
+            scrollbar: Scrollbar::default(),
         }
     }
 
@@ -109,7 +114,9 @@ impl Render for Sidebar {
                 rows.filter_map(|row| this.row(row, &theme, cx))
                     .collect::<Vec<_>>()
             }),
-        );
+        )
+        .track_scroll(&self.scroll);
+        let scrollbar = self.scrollbar.show(&self.scroll, cx.entity_id(), &theme);
         div()
             .size_full()
             .flex()
@@ -125,7 +132,14 @@ impl Render for Sidebar {
                         .child("You have no channels"),
                 )
             })
-            .child(list.flex_1())
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(list.size_full())
+                    .child(scrollbar),
+            )
             .child(
                 div()
                     .flex_none()

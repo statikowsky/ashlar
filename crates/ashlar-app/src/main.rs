@@ -7,6 +7,7 @@ mod browser;
 mod cell;
 mod ghost;
 mod measure;
+mod scrollbar;
 mod secrets;
 mod sidebar;
 mod theme;
