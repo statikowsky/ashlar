@@ -1,0 +1,218 @@
+//! The image pipeline: disk cache, download, decode, scale. Its result is
+//! ready for the GPU, so the UI thread does no work on pixels.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use fast_image_resize::images::Image;
+use fast_image_resize::{PixelType, ResizeOptions, Resizer};
+
+use crate::queue::Job;
+
+/// The size of the disk cache after [`DiskCache::prune`].
+pub const MAX_DISK_BYTES: u64 = 1 << 30;
+
+/// Identifies an image file. The URL has the hash of the original image, so
+/// a changed image has another key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ThumbKey(u64);
+
+impl ThumbKey {
+    /// FNV-1a: the key is a file name, so it must be the same in each version.
+    pub fn new(url: &str) -> Self {
+        Self(url.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        }))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ThumbJob {
+    pub key: ThumbKey,
+    pub url: Arc<str>,
+    /// The image must fit in a square with this side, in pixels.
+    pub px: u32,
+}
+
+impl Job for ThumbJob {
+    type Key = (ThumbKey, u32);
+    fn key(&self) -> Self::Key {
+        (self.key, self.px)
+    }
+}
+
+/// A decoded image: BGRA, 8 bits, straight alpha.
+#[derive(Debug, PartialEq)]
+pub struct Pixels {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+}
+
+/// Decodes an image file and scales it down to fit in a `px` square.
+pub fn decode(file: &[u8], px: u32, resizer: &mut Resizer) -> io::Result<Pixels> {
+    let image = image::load_from_memory(file)
+        .map_err(io::Error::other)?
+        .into_rgba8();
+    let (width, height) = image.dimensions();
+    let scale = f64::from(px) / f64::from(width.max(height).max(1));
+    let (width, height, mut bgra) = if scale < 1.0 {
+        let side = |length: u32| ((f64::from(length) * scale).round() as u32).max(1);
+        let (to_width, to_height) = (side(width), side(height));
+        let from = Image::from_vec_u8(width, height, image.into_raw(), PixelType::U8x4)
+            .map_err(io::Error::other)?;
+        let mut to = Image::new(to_width, to_height, PixelType::U8x4);
+        resizer
+            .resize(&from, &mut to, &ResizeOptions::new())
+            .map_err(io::Error::other)?;
+        (to_width, to_height, to.into_vec())
+    } else {
+        (width, height, image.into_raw())
+    };
+    for pixel in bgra.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    Ok(Pixels {
+        width,
+        height,
+        bgra,
+    })
+}
+
+/// The downloaded image files, as they came from the server.
+pub struct DiskCache {
+    dir: PathBuf,
+}
+
+impl DiskCache {
+    pub fn new(dir: impl Into<PathBuf>) -> io::Result<Self> {
+        let dir = dir.into();
+        // 256 folders, so that no folder becomes very large.
+        for shard in 0..=255u8 {
+            fs::create_dir_all(dir.join(format!("{shard:02x}")))?;
+        }
+        Ok(Self { dir })
+    }
+
+    fn path(&self, key: ThumbKey) -> PathBuf {
+        let name = format!("{:016x}", key.0);
+        self.dir.join(&name[..2]).join(name)
+    }
+
+    pub fn read(&self, key: ThumbKey) -> Option<Vec<u8>> {
+        fs::read(self.path(key)).ok()
+    }
+
+    /// Writes to a second file first: a crash leaves no half image.
+    pub fn write(&self, key: ThumbKey, file: &[u8]) -> io::Result<()> {
+        let path = self.path(key);
+        let part = path.with_extension("part");
+        fs::write(&part, file)?;
+        fs::rename(part, path)
+    }
+
+    pub fn remove(&self, key: ThumbKey) {
+        let _ = fs::remove_file(self.path(key));
+    }
+
+    /// Deletes the oldest files until the cache has at most `max` bytes.
+    pub fn prune(&self, max: u64) -> io::Result<()> {
+        let mut files: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
+        for shard in fs::read_dir(&self.dir)? {
+            files.extend(shard_files(&shard?.path())?);
+        }
+        let mut size: u64 = files.iter().map(|(_, size, _)| size).sum();
+        if size <= max {
+            return Ok(());
+        }
+        files.sort_unstable();
+        for (_, bytes, path) in files {
+            if size <= max {
+                break;
+            }
+            fs::remove_file(path)?;
+            size -= bytes;
+        }
+        Ok(())
+    }
+}
+
+fn shard_files(dir: &Path) -> io::Result<Vec<(SystemTime, u64, PathBuf)>> {
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    fs::read_dir(dir)?
+        .map(|file| {
+            let file = file?;
+            let data = file.metadata()?;
+            Ok((data.modified()?, data.len(), file.path()))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+    use std::time::Duration;
+
+    fn png(width: u32, height: u32, color: [u8; 4]) -> Vec<u8> {
+        let mut file = Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(width, height, image::Rgba(color))
+            .write_to(&mut file, image::ImageFormat::Png)
+            .unwrap();
+        file.into_inner()
+    }
+
+    #[test]
+    fn a_large_image_is_scaled_and_has_bgra_pixels() {
+        let pixels = decode(&png(800, 400, [10, 20, 30, 255]), 256, &mut Resizer::new()).unwrap();
+        assert_eq!((pixels.width, pixels.height), (256, 128));
+        assert_eq!(pixels.bgra.len(), 256 * 128 * 4);
+        assert_eq!(pixels.bgra[..4], [30, 20, 10, 255]);
+    }
+
+    #[test]
+    fn a_small_image_keeps_its_size() {
+        let pixels = decode(&png(3, 5, [1, 2, 3, 4]), 256, &mut Resizer::new()).unwrap();
+        assert_eq!((pixels.width, pixels.height), (3, 5));
+        assert_eq!(pixels.bgra[..4], [3, 2, 1, 4]);
+        assert!(decode(b"no image", 256, &mut Resizer::new()).is_err());
+    }
+
+    #[test]
+    fn a_very_long_image_has_at_least_one_pixel() {
+        let pixels = decode(&png(3000, 1, [0; 4]), 128, &mut Resizer::new()).unwrap();
+        assert_eq!((pixels.width, pixels.height), (128, 1));
+    }
+
+    #[test]
+    fn prune_deletes_the_oldest_files_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = DiskCache::new(dir.path()).unwrap();
+        let keys: Vec<_> = ["a", "b", "c"].map(ThumbKey::new).to_vec();
+        for (age, key) in keys.iter().enumerate() {
+            cache.write(*key, &[0; 100]).unwrap();
+            let time = SystemTime::now() - Duration::from_secs(1000 * (3 - age as u64));
+            fs::File::options()
+                .write(true)
+                .open(cache.path(*key))
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+        }
+        cache.prune(300).unwrap();
+        assert!(cache.read(keys[0]).is_some());
+        cache.prune(250).unwrap();
+        assert!(cache.read(keys[0]).is_none());
+        assert!(cache.read(keys[1]).is_some() && cache.read(keys[2]).is_some());
+    }
+
+    #[test]
+    fn the_key_is_stable() {
+        assert_eq!(ThumbKey::new("a"), ThumbKey(0xaf63_dc4c_8601_ec8c));
+    }
+}

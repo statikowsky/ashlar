@@ -1,0 +1,18 @@
+[package]
+name = "ashlar-core"
+description = "The Are.na client without a UI: API, cache, image pipeline, grid math"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+ureq = { version = "3", features = ["gzip"] }
+rusqlite = { version = "0.41", default-features = false, features = ["bundled", "cache"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+fast_image_resize = "5"
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,279 @@
+//! The slim types that the app keeps, and the conversion from the API JSON.
+//! The API sends about 10 KB for each block; an [`Item`] keeps what a grid
+//! cell needs.
+
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+/// The longest text that a grid cell can show, in characters.
+const MAX_TEXT: usize = 600;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Kind {
+    Image,
+    Text,
+    Link,
+    Attachment,
+    Embed,
+    Channel,
+    /// A block in process, or a type that this version does not know.
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Thumb {
+    /// The 800 px version. The server never enlarges, so it can be smaller.
+    pub url: Arc<str>,
+    /// The mean color (0xRRGGBB), to show before the image arrives.
+    pub tint: Option<u32>,
+    /// Width divided by height. The placeholder has the shape of the image,
+    /// so nothing moves when the image arrives.
+    pub aspect: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Item {
+    pub id: u64,
+    pub kind: Kind,
+    pub title: Option<Arc<str>>,
+    /// The text of a text block, cut to the length that a cell can show.
+    pub text: Option<Arc<str>>,
+    pub thumb: Option<Thumb>,
+    /// The slug of a channel.
+    pub slug: Option<Arc<str>>,
+    /// The owner of a channel.
+    pub owner: Option<Arc<str>>,
+    /// The number of items in a channel.
+    pub count: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChannelInfo {
+    pub id: u64,
+    pub slug: Arc<str>,
+    pub title: Arc<str>,
+    pub owner: Arc<str>,
+    pub total: usize,
+}
+
+#[derive(Deserialize)]
+struct WireImageVersion {
+    src: Option<String>,
+    src_2x: Option<String>,
+    width: Option<f32>,
+    height: Option<f32>,
+}
+
+#[derive(Deserialize)]
+struct WireImage {
+    blurhash: Option<String>,
+    small: Option<WireImageVersion>,
+}
+
+#[derive(Deserialize)]
+struct WireContent {
+    plain: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WireOwner {
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WireCounts {
+    #[serde(default)]
+    contents: u32,
+}
+
+#[derive(Deserialize)]
+struct WireAttachment {
+    filename: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WireItem {
+    id: u64,
+    #[serde(rename = "type")]
+    kind: String,
+    title: Option<String>,
+    content: Option<WireContent>,
+    image: Option<WireImage>,
+    attachment: Option<WireAttachment>,
+    slug: Option<String>,
+    owner: Option<WireOwner>,
+    counts: Option<WireCounts>,
+}
+
+#[derive(Deserialize)]
+struct WireMeta {
+    total_count: usize,
+}
+
+#[derive(Deserialize)]
+struct WirePage {
+    data: Vec<serde_json::Value>,
+    meta: WireMeta,
+}
+
+#[derive(Deserialize)]
+struct WireChannel {
+    id: u64,
+    slug: String,
+    title: Option<String>,
+    owner: Option<WireOwner>,
+    counts: Option<WireCounts>,
+}
+
+/// Parses one page of channel contents: the items and the total count. An
+/// item that does not parse becomes [`Kind::Other`], so that the items after
+/// it keep their positions.
+pub fn parse_page(json: &[u8]) -> Result<(Vec<Item>, usize), serde_json::Error> {
+    let page: WirePage = serde_json::from_slice(json)?;
+    let items = page.data.into_iter().map(parse_item).collect();
+    Ok((items, page.meta.total_count))
+}
+
+pub fn parse_channel(json: &[u8]) -> Result<ChannelInfo, serde_json::Error> {
+    let wire: WireChannel = serde_json::from_slice(json)?;
+    Ok(ChannelInfo {
+        id: wire.id,
+        title: wire.title.unwrap_or_else(|| wire.slug.clone()).into(),
+        slug: wire.slug.into(),
+        owner: wire.owner.and_then(|o| o.name).unwrap_or_default().into(),
+        total: wire.counts.map_or(0, |c| c.contents as usize),
+    })
+}
+
+fn parse_item(value: serde_json::Value) -> Item {
+    let id = value.get("id").and_then(|id| id.as_u64()).unwrap_or(0);
+    let Ok(wire) = serde_json::from_value::<WireItem>(value) else {
+        return Item {
+            id,
+            kind: Kind::Other,
+            title: None,
+            text: None,
+            thumb: None,
+            slug: None,
+            owner: None,
+            count: 0,
+        };
+    };
+    let kind = match wire.kind.as_str() {
+        "Image" => Kind::Image,
+        "Text" => Kind::Text,
+        "Link" => Kind::Link,
+        "Attachment" => Kind::Attachment,
+        "Embed" => Kind::Embed,
+        "Channel" => Kind::Channel,
+        _ => Kind::Other,
+    };
+    let thumb = wire.image.and_then(|image| {
+        let small = image.small?;
+        let aspect = match (small.width, small.height) {
+            (Some(width), Some(height)) if width > 0.0 && height > 0.0 => width / height,
+            _ => 1.0,
+        };
+        Some(Thumb {
+            aspect,
+            url: small.src_2x.or(small.src)?.into(),
+            tint: image.blurhash.as_deref().and_then(mean_color),
+        })
+    });
+    let title = wire
+        .title
+        .or_else(|| wire.attachment.and_then(|a| a.filename))
+        .filter(|title| !title.trim().is_empty());
+    Item {
+        id: wire.id,
+        kind,
+        title: title.map(|title| one_line(&title).into()),
+        text: wire
+            .content
+            .and_then(|content| content.plain)
+            .filter(|text| !text.trim().is_empty())
+            .map(|text| cut(text.trim(), MAX_TEXT).into()),
+        thumb,
+        slug: wire.slug.map(Into::into),
+        owner: wire.owner.and_then(|o| o.name).map(Into::into),
+        count: wire.counts.map_or(0, |c| c.contents),
+    }
+}
+
+/// The caption is one line, and a line break in it would add a second one.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The first `max` characters of `text`.
+fn cut(text: &str, max: usize) -> &str {
+    text.char_indices()
+        .nth(max)
+        .map_or(text, |(end, _)| &text[..end])
+}
+
+/// The mean color of a blurhash: characters 2 to 5, in base 83, are the sRGB
+/// color.
+fn mean_color(hash: &str) -> Option<u32> {
+    const DIGITS: &[u8] =
+        b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz#$%*+,-.:;=?@[]^_{|}~";
+    let color = hash.as_bytes().get(2..6)?.iter().try_fold(0, |sum, byte| {
+        let digit = DIGITS.iter().position(|d| d == byte)?;
+        Some(sum * 83 + digit as u32)
+    })?;
+    (color <= 0xFF_FFFF).then_some(color)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_keeps_the_position_of_a_bad_item() {
+        let json = br#"{"data":[
+            {"id":1,"type":"Image","title":" A\n b ","image":{"blurhash":"LEHV6nWB2yk8pyo0adR*.7kCMdnj","small":{"src":"s","src_2x":"s2","width":400,"height":200}}},
+            {"id":2,"type":7},
+            {"id":3,"type":"Channel","slug":"c","title":"C","owner":{"name":"O"},"counts":{"contents":9}},
+            {"id":4,"type":"Text","title":"","content":{"plain":" hello "}},
+            {"id":5,"type":"Link","image":null,"content":null}
+        ],"meta":{"total_count":128}}"#;
+        let (items, total) = parse_page(json).unwrap();
+        assert_eq!((items.len(), total), (5, 128));
+        assert_eq!(items[0].title.as_deref(), Some("A b"));
+        let thumb = items[0].thumb.as_ref().unwrap();
+        assert_eq!((&*thumb.url, thumb.tint.is_some()), ("s2", true));
+        assert_eq!(thumb.aspect, 2.0);
+        assert_eq!((items[1].id, items[1].kind), (2, Kind::Other));
+        assert_eq!((items[2].count, items[2].owner.as_deref()), (9, Some("O")));
+        assert_eq!(items[3].title, None);
+        assert_eq!(items[3].text.as_deref(), Some("hello"));
+        assert!(items[4].thumb.is_none());
+    }
+
+    #[test]
+    fn the_mean_color_is_the_dc_part_of_the_blurhash() {
+        // 0x808080 = 8421504 = 14·83³ + 60·83² + 32·83 + 70 → "E", "y", "W", "="…
+        let digits = [
+            8_421_504 / 571_787,
+            8_421_504 / 6889 % 83,
+            8_421_504 / 83 % 83,
+            8_421_504 % 83,
+        ];
+        const D: &[u8] =
+            b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz#$%*+,-.:;=?@[]^_{|}~";
+        let hash: String = "L0"
+            .chars()
+            .chain(digits.iter().map(|&d| D[d as usize] as char))
+            .collect();
+        assert_eq!(mean_color(&hash), Some(0x80_8080));
+        assert_eq!(mean_color("L"), None);
+        assert_eq!(mean_color("L0~~~~"), None);
+    }
+
+    #[test]
+    fn a_cut_does_not_split_a_character() {
+        assert_eq!(cut("čćš", 2), "čć");
+        assert_eq!(cut("ab", 5), "ab");
+    }
+}

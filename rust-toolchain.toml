@@ -1,0 +1,5 @@
+# GPUI 0.3.0 needs Rust 1.100. rustup installs this version for this folder only.
+[toolchain]
+channel = "1.100.0"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
