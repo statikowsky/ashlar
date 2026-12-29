@@ -19,8 +19,8 @@ use gpui::{
     Action, ClickEvent, Context, DispatchPhase, Entity, FocusHandle, Focusable, HitboxBehavior,
     IntoElement, KeyContext, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
     PinchEvent, Pixels, Point, PromptLevel, Render, ScrollEvent, SharedString, StyleRefinement,
-    Styled, TouchPhase, UniformListScrollHandle, Window, actions, canvas, div, point, prelude::*,
-    px, uniform_list,
+    Styled, Task, TouchPhase, UniformListScrollHandle, Window, actions, canvas, div, point,
+    prelude::*, px, uniform_list,
 };
 
 use crate::cell::{self, Sides};
@@ -55,6 +55,7 @@ actions!(
         ToggleSidebar,
         ToggleSync,
         ToggleOriginals,
+        TogglePlay,
         OpenSettings,
         OpenPalette,
         ShowDataFolder,
@@ -106,6 +107,12 @@ pub struct Browser {
     /// The channels before this one, with their scroll positions.
     history: Vec<(Arc<str>, f32)>,
     thumbs: Thumbs,
+    /// The images in the grid move, if the user wants it.
+    plays: bool,
+    /// The images that move now, with their sizes in pixels.
+    moving: Vec<(ThumbKey, u32)>,
+    /// Draws the grid again for the next frame of an image.
+    play_timer: Option<Task<()>>,
     scroll: UniformListScrollHandle,
     scrollbar: Scrollbar,
     /// The visible items in a drag of the scrollbar, and since when.
@@ -178,6 +185,7 @@ impl Browser {
         })
         .detach();
         let zoom = Zoom::new(engine.block_size());
+        let plays = engine.plays_grid();
         let viewer = cx.new(|_| Viewer::new(engine.clone()));
         cx.subscribe(&viewer, |this, _, go: &Go, cx| match go {
             Go::Close => this.close_block(cx),
@@ -194,6 +202,9 @@ impl Browser {
             channel: ChannelState::default(),
             history: Vec::new(),
             thumbs: Thumbs::default(),
+            plays,
+            moving: Vec::new(),
+            play_timer: None,
             scroll: UniformListScrollHandle::new(),
             scrollbar: Scrollbar::default(),
             drag: (0..0, Instant::now()),
@@ -432,12 +443,19 @@ impl Browser {
                 self.channel = ChannelState::default();
                 self.history.clear();
                 self.thumbs.clear(window);
+                // The sign-out deleted the settings too.
+                self.plays = false;
                 self.leave_block(cx);
                 self.viewer.update(cx, |viewer, _| viewer.clear());
                 self.message = None;
                 window.set_window_title("Ashlar");
             }
-            Event::Thumb { key, px, pixels } => self.thumbs.put(key, px, pixels, window),
+            Event::Thumb {
+                key,
+                px,
+                pixels,
+                shape,
+            } => self.thumbs.put(key, px, pixels, shape, window),
             Event::ThumbFailed { key } => self.thumbs.fail(key),
             Event::Block(block) if self.outside == Some(block.id) => {
                 self.outside = None;
@@ -662,6 +680,68 @@ impl Browser {
         self.engine.want_thumbs(jobs);
     }
 
+    /// Shows the next frames of the images that move on the screen.
+    fn play(&mut self, cx: &mut Context<Self>) {
+        self.play_timer = None;
+        let mut moving = Vec::new();
+        if self.plays && moves(cx) {
+            let items = self
+                .visible
+                .clone()
+                .filter_map(|index| self.channel.item(index));
+            let keys = items.filter_map(|item| Some(ThumbKey::new(&item.thumb.as_ref()?.url)));
+            let keys = keys.filter(|key| self.thumbs.moving_size(*key).is_some());
+            moving.extend(keys.map(|key| (key, self.px)));
+        }
+        if self.moving != moving {
+            self.engine.want_moving(&moving);
+            self.thumbs.stop_others(&moving);
+            self.moving = moving;
+        }
+        // Under another page, the images wait.
+        let hidden = self.settings_open
+            || self.sign_in != SignInPanel::Closed
+            || self.viewer.read(cx).is_visible();
+        if hidden || self.moving.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let next = |key| self.engine.next_frame(key);
+        self.play_timer = self.thumbs.play(&self.moving, now, next).map(|time| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(time - now).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+        });
+    }
+
+    pub fn toggle_play(&mut self, _: &TogglePlay, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_plays(!self.plays, cx);
+        self.engine.set_plays_grid(self.plays);
+    }
+
+    pub fn set_plays(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.plays = on;
+        cx.notify();
+    }
+
+    /// The number of frames of moving images until now, for the measurements.
+    pub fn played(&self) -> usize {
+        self.thumbs.played
+    }
+
+    /// The item with the right shape of its image.
+    fn item(&self, index: usize) -> Option<Arc<Item>> {
+        let mut item = self.channel.item(index)?.clone();
+        let key = item.thumb.as_ref().map(|thumb| ThumbKey::new(&thumb.url));
+        if let Some((width, height)) = key.and_then(|key| self.thumbs.moving_size(key))
+            && let Some(thumb) = &mut Arc::make_mut(&mut item).thumb
+        {
+            thumb.aspect = width as f32 / height.max(1) as f32;
+        }
+        Some(item)
+    }
+
     /// A click opens a block here. With ⌘ or Ctrl, it opens the page or the
     /// file of the block.
     fn click(&mut self, index: usize, outside: bool, cx: &mut Context<Self>) {
@@ -844,7 +924,7 @@ impl Browser {
             }
         }
         let (at, side) = (self.at, self.grid.cell);
-        let item = self.channel.item(at).cloned();
+        let item = self.item(at);
         let (next, previous) = (self.neighbor(at, 1), self.neighbor(at, -1));
         let near = [Some(at), next, previous].into_iter().flatten();
         let near = near.filter_map(|index| {
@@ -882,6 +962,7 @@ impl Browser {
             has_previous: previous.is_some(),
             near,
             small: key.and_then(|key| self.thumbs.draw(key)),
+            size: key.and_then(|key| self.thumbs.moving_size(key)),
             cell,
             image,
         };
@@ -999,6 +1080,14 @@ impl Browser {
             ("Default Block Size", Box::new(ZoomReset)),
             ("Go to the Top", Box::new(Top)),
             ("Go to the End", Box::new(Bottom)),
+            (
+                if self.plays {
+                    "Stop the Images in the Grid"
+                } else {
+                    "Play the Images in the Grid"
+                },
+                Box::new(TogglePlay),
+            ),
             ("Settings", Box::new(OpenSettings)),
             ("Show the Data Folder", Box::new(ShowDataFolder)),
         ];
@@ -1369,7 +1458,7 @@ impl Browser {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let cell = div().id(index).w(px(sides.cell)).flex_none();
-        let Some(item) = self.channel.item(index).cloned() else {
+        let Some(item) = self.item(index) else {
             self.missing += 1;
             return cell.child(div().size(px(sides.cell)).bg(theme.empty));
         };
@@ -1416,6 +1505,8 @@ impl Browser {
             let sidebar = self.sidebar.as_ref();
             let page = Settings {
                 account: sidebar.map(|sidebar| sidebar.read(cx).account().name.clone().into()),
+                plays: self.plays,
+                still: !moves(cx),
                 sync: &self.sync,
                 originals: self.originals,
                 storage: self.storage,
@@ -1493,6 +1584,7 @@ impl Render for Browser {
         self.thumbs.begin_frame(window);
         self.layout(window, cx);
         self.ask(window.scale_factor(), cx);
+        self.play(cx);
         self.prepare_block(window, cx);
         let viewer = self.viewer.read(cx);
         let (block, covers) = (viewer.is_open(), viewer.covers());
@@ -1571,6 +1663,7 @@ impl Render for Browser {
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::toggle_sync))
             .on_action(cx.listener(Self::toggle_originals))
+            .on_action(cx.listener(Self::toggle_play))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::open_palette))
             .on_action(cx.listener(|this, _: &ShowDataFolder, _, cx| {
@@ -2180,6 +2273,82 @@ mod tests {
 
         cx.simulate_keystrokes("escape");
         assert!(!browser.read_with(cx, |browser, _| browser.settings_open));
+    }
+
+    #[gpui::test]
+    fn the_images_in_the_grid_move_if_the_user_wants_it(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        paste("some-channel", cx);
+        fill_kinds(&browser, &[Kind::Image, Kind::Text], 2, 1, cx);
+        let key = ThumbKey::new("small-100");
+        let folder = browser.read_with(cx, |browser, _| browser.engine.data().to_owned());
+        let disk = ashlar_core::thumbs::DiskCache::new(folder.join("images")).unwrap();
+        disk.write(key, &crate::measure::moving(1, (60, 20), 3))
+            .unwrap();
+        let pixels = ashlar_core::Pixels {
+            width: 60,
+            height: 20,
+            bgra: vec![0; 4800],
+        };
+        let shape = ashlar_core::thumbs::Shape {
+            width: 60,
+            height: 20,
+            moves: true,
+        };
+        let px = browser.read_with(cx, |browser, _| browser.px);
+        let thumb = Event::Thumb {
+            key,
+            px,
+            pixels,
+            shape,
+        };
+        give(&browser, thumb, cx);
+        // The image tells its shape; Are.na said 1.5.
+        let aspect = browser.read_with(cx, |browser, _| {
+            browser.item(0).unwrap().thumb.as_ref().unwrap().aspect
+        });
+        assert_eq!(aspect, 3.0);
+
+        let played = |cx: &mut VisualTestContext| browser.read_with(cx, |b, _| b.played());
+        let wait_for = |count: usize, cx: &mut VisualTestContext| {
+            let start = Instant::now();
+            while played(cx) < count {
+                assert!(start.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(5));
+                cx.executor().advance_clock(Duration::from_millis(100));
+                cx.run_until_parked();
+            }
+        };
+        let still = browser.update(cx, |browser, _| browser.thumbs.draw(key).unwrap().id);
+        assert_eq!(played(cx), 0);
+        cx.dispatch_action(OpenSettings);
+        let switch = cx.debug_bounds("play").unwrap();
+        cx.simulate_click(switch.center(), Modifiers::default());
+        // The settings are over the grid.
+        assert!(browser.read_with(cx, |browser, _| browser.play_timer.is_none()));
+        cx.simulate_keystrokes("escape");
+        // The three frames come again and again, without another event.
+        wait_for(7, cx);
+        let image = |cx: &mut VisualTestContext| {
+            browser.update(cx, |browser, _| browser.thumbs.draw(key).unwrap().id)
+        };
+        assert_ne!(image(cx), still);
+
+        // An open block covers the grid, and with less movement all stops.
+        browser.update(cx, |browser, cx| browser.open_block(0, cx));
+        cx.run_until_parked();
+        assert!(browser.read_with(cx, |browser, _| browser.play_timer.is_none()));
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        browser.update(cx, |browser, cx| browser.close_block(cx));
+        cx.run_until_parked();
+        assert_eq!(image(cx), still);
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        let count = played(cx);
+        browser.update(cx, |_, cx| cx.notify());
+        wait_for(count + 2, cx);
+        cx.dispatch_action(TogglePlay);
+        assert_eq!(image(cx), still);
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     /// A channel with these kinds of blocks; the first one has the number 100.

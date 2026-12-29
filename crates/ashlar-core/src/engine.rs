@@ -15,11 +15,14 @@ use crate::api::{self, Client, Contents, Error};
 use crate::block::Block;
 use crate::channel::INFO_PAGE;
 use crate::model::{Account, ChannelInfo, Item};
+use crate::moving::Reels;
 use crate::originals::{Folder, Originals};
 use crate::queue::{Job, Queue};
 use crate::store::{CachedPage, MY_CHANNELS, Store};
 use crate::sync::{self, Switch, SyncState};
-use crate::thumbs::{DiskCache, MAX_DISK_BYTES, Pixels, Still, ThumbJob, ThumbKey, decode};
+use crate::thumbs::{
+    Decoded, DiskCache, MAX_DISK_BYTES, Pixels, Shape, ThumbJob, ThumbKey, decode, shape,
+};
 use crate::view::{BlockJob, FileState, Opened, PictureJob};
 
 const PAGE_WORKERS: usize = 3;
@@ -101,6 +104,7 @@ pub enum Event {
         key: ThumbKey,
         px: u32,
         pixels: Pixels,
+        shape: Shape,
     },
     ThumbFailed {
         key: ThumbKey,
@@ -116,7 +120,7 @@ pub enum Event {
     Picture {
         key: ThumbKey,
         px: u32,
-        frames: Vec<Still>,
+        image: Decoded,
     },
     PictureFailed {
         key: ThumbKey,
@@ -162,6 +166,7 @@ pub(crate) struct Shared {
     thumbs: Queue<ThumbJob, 2>,
     pub(crate) blocks: Queue<BlockJob, 1>,
     pub(crate) pictures: Queue<PictureJob, 1>,
+    pub(crate) reels: Reels,
     /// The number of the last request for a file. A download with another
     /// number stops.
     pub(crate) file: AtomicU64,
@@ -190,6 +195,11 @@ impl Engine {
         let disk = DiskCache::new(config.data.join("images")).map_err(|e| failed(&e))?;
         let store = Store::open(&config.data.join("cache.db")).map_err(|e| failed(&e))?;
         let sync = Switch::new(store.sync_is_on().map_err(|e| failed(&e))?);
+        // Decoding uses all of a core. Two cores stay free for the UI and
+        // the system.
+        let cores = thread::available_parallelism().map_or(4, usize::from);
+        let decoders = cores.saturating_sub(2).clamp(2, 6);
+        let players = decoders.div_ceil(2);
         let shared = Arc::new(Shared {
             client: Client::new(config.api),
             store,
@@ -202,13 +212,10 @@ impl Engine {
             thumbs: Queue::default(),
             blocks: Queue::default(),
             pictures: Queue::default(),
+            reels: Reels::new(players),
             file: AtomicU64::new(0),
             sink: Box::new(sink),
         });
-        // Decoding uses all of a core. Two cores stay free for the UI and
-        // the system.
-        let cores = thread::available_parallelism().map_or(4, usize::from);
-        let decoders = cores.saturating_sub(2).clamp(2, 6);
         spawn(&shared, "pages", PAGE_WORKERS, Shared::work_on_pages);
         spawn(&shared, "decode", decoders, Shared::work_on_files);
         spawn(
@@ -225,6 +232,11 @@ impl Engine {
             PICTURE_WORKERS,
             Shared::work_on_pictures,
         );
+        for player in 0..players {
+            spawn(&shared, "moving", 1, move |shared| {
+                shared.work_on_moving(player);
+            });
+        }
         Ok(Self {
             shared,
             data: config.data,
@@ -413,9 +425,14 @@ impl Engine {
     }
 }
 
-fn spawn(shared: &Arc<Shared>, name: &str, count: usize, work: fn(&Shared)) {
+fn spawn(
+    shared: &Arc<Shared>,
+    name: &str,
+    count: usize,
+    work: impl Fn(&Shared) + Clone + Send + 'static,
+) {
     for index in 0..count {
-        let shared = shared.clone();
+        let (shared, work) = (shared.clone(), work.clone());
         let thread = thread::Builder::new().name(format!("{name}-{index}"));
         if let Err(error) = thread.spawn(move || work(&shared)) {
             eprintln!("ashlar: no thread {name}-{index}: {error}");
@@ -600,8 +617,8 @@ impl Shared {
         loop {
             let job = self.thumbs.next(DISK);
             let file = self.disk.read(job.key);
-            match file.map(|file| decode(&file, job.px, &mut resizer)) {
-                Some(Ok(pixels)) => self.thumb_done(&job, Some(pixels)),
+            match file.map(|file| thumb(&file, job.px, &mut resizer)) {
+                Some(Ok(thumb)) => self.thumb_done(&job, Some(thumb)),
                 Some(Err(_)) => {
                     // A damaged file: download it again.
                     self.disk.remove(job.key);
@@ -617,26 +634,33 @@ impl Shared {
         loop {
             let job = self.thumbs.next(DOWNLOAD);
             let session = self.store.session();
-            let pixels = self.client.image(&job.url).and_then(|file| {
-                let pixels = decode(&file, job.px, &mut resizer)?;
+            let thumb = self.client.image(&job.url).and_then(|file| {
+                let thumb = thumb(&file, job.px, &mut resizer)?;
                 let _ = self.save_image(session, job.key, &file);
-                Ok(pixels)
+                Ok(thumb)
             });
-            self.thumb_done(&job, pixels.ok());
+            self.thumb_done(&job, thumb.ok());
         }
     }
 
-    fn thumb_done(&self, job: &ThumbJob, pixels: Option<Pixels>) {
+    fn thumb_done(&self, job: &ThumbJob, thumb: Option<(Pixels, Shape)>) {
         self.thumbs.finish(job.key());
-        (self.sink)(match pixels {
-            Some(pixels) => Event::Thumb {
+        (self.sink)(match thumb {
+            Some((pixels, shape)) => Event::Thumb {
                 key: job.key,
                 px: job.px,
                 pixels,
+                shape,
             },
             None => Event::ThumbFailed { key: job.key },
         });
     }
+}
+
+fn thumb(file: &[u8], px: u32, resizer: &mut Resizer) -> io::Result<(Pixels, Shape)> {
+    let pixels = decode(file, px, resizer)?;
+    let shape = shape(file).ok_or(io::ErrorKind::InvalidData)?;
+    Ok((pixels, shape))
 }
 
 pub(crate) fn now() -> u64 {

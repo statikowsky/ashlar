@@ -1,6 +1,7 @@
 //! `--measure`: the start time, and the frame times of a fast scroll, of a
-//! zoom and of the block view, on a made-up channel. `--shot`: a picture of the window. Both run in a ghost
-//! window, so they do not disturb the user.
+//! zoom, of the block view and of moving images, on made-up channels.
+//! `--shot`: a picture of the window. Both run in a ghost window, so they do
+//! not disturb the user.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -33,6 +34,12 @@ const BLOCKS: usize = 14;
 const BLOCK_TIME: f32 = 0.3;
 /// The original images of the first blocks.
 const ORIGINALS: usize = 8;
+/// A channel where each image moves: first at rest, then in a slow scroll.
+const MOVING: usize = 120;
+/// Different images, each one with 24 frames.
+const REELS: usize = 12;
+const REST_TIME: f32 = 3.0;
+const MOVING_TIME: f32 = 6.0;
 const FILL_LIMIT: Duration = Duration::from_secs(20);
 
 /// A channel of images, with its image files in the cache `dir`.
@@ -83,6 +90,59 @@ pub fn channel(dir: &Path) -> std::io::Result<ChannelState> {
         channel.put_page(page as u32 + 1, items.to_vec(), ITEMS, true);
     }
     Ok(channel)
+}
+
+/// A channel where each image moves.
+fn moving_channel(dir: &Path) -> std::io::Result<ChannelState> {
+    let disk = DiskCache::new(dir.join("images"))?;
+    let url = |index: usize| format!("ashlar-moving-{index}");
+    if !disk.has(ThumbKey::new(&url(MOVING - 1))) {
+        let reels: Vec<_> = (0..REELS)
+            .map(|seed| moving(seed, (480, 360), 24))
+            .collect();
+        for index in 0..MOVING {
+            disk.write(ThumbKey::new(&url(index)), &reels[index % REELS])?;
+        }
+    }
+    let item = |index: usize| Item {
+        id: index as u64,
+        kind: Kind::Image,
+        title: None,
+        text: None,
+        thumb: Some(Thumb {
+            url: url(index).into(),
+            tint: None,
+            aspect: 4.0 / 3.0,
+        }),
+        slug: None,
+        owner: None,
+        count: 0,
+        visibility: Visibility::Public,
+        updated: None,
+    };
+    let mut channel = ChannelState::default();
+    let items: Vec<Item> = (0..MOVING).map(item).collect();
+    for (page, items) in items.chunks(PER_PAGE).enumerate() {
+        channel.put_page(page as u32 + 1, items.to_vec(), MOVING, true);
+    }
+    Ok(channel)
+}
+
+/// A GIF with 50 ms for each frame.
+pub fn moving(seed: usize, (width, height): (u32, u32), frames: usize) -> Vec<u8> {
+    let mut file = Vec::new();
+    let mut encoder = image::codecs::gif::GifEncoder::new_with_speed(&mut file, 30);
+    for frame in 0..frames {
+        let picture = image::RgbaImage::from_fn(width, height, |x, y| {
+            let wave = ((x + 9 * frame as u32) as f32 / 23.0 + seed as f32).sin();
+            let value = (wave * (y as f32 / 31.0).cos() * 100.0 + 128.0) as u8;
+            image::Rgba([value, (seed * 20) as u8, 255 - value, 255])
+        });
+        let time = image::Delay::from_numer_denom_ms(50, 1);
+        let _ = encoder.encode_frame(image::Frame::from_parts(picture, 0, 0, time));
+    }
+    drop(encoder);
+    file
 }
 
 /// The full data of the first page, with images of 3000 × 2000 pixels.
@@ -179,6 +239,10 @@ struct Run {
     opened: usize,
     waits: Option<Instant>,
     sharp: Vec<f32>,
+    /// The start of the moving images, and the number of their frames.
+    moving: Option<Instant>,
+    moving_frames: Vec<f32>,
+    played: Option<usize>,
 }
 
 /// Measures, prints one line, and quits.
@@ -201,6 +265,9 @@ pub fn run(browser: Entity<Browser>, start: Instant, window: &mut Window, _: &mu
             opened: 0,
             waits: None,
             sharp: Vec::new(),
+            moving: None,
+            moving_frames: Vec::new(),
+            played: None,
         };
         step(Rc::new(RefCell::new(run)), window);
     });
@@ -235,11 +302,17 @@ impl Run {
         };
         if now - filled > SCROLL_TIME {
             let zoom = (now - filled - SCROLL_TIME).as_secs_f32();
-            if let Some(start) = self.blocks {
-                let at = (now - start).as_secs_f32();
-                return self.block_frame(at, time.as_secs_f32(), now, cx);
+            let time = time.as_secs_f32();
+            if let Some(start) = self.moving {
+                return self.moving_frame((now - start).as_secs_f32(), time, cx);
             }
-            if self.zoom_frame(zoom, time.as_secs_f32(), missing, cx) {
+            if let Some(start) = self.blocks {
+                if self.block_frame((now - start).as_secs_f32(), time, now, cx) {
+                    self.show_moving(cx);
+                }
+                return false;
+            }
+            if self.zoom_frame(zoom, time, missing, cx) {
                 self.blocks = Some(now);
             }
             return false;
@@ -302,6 +375,36 @@ impl Run {
         step > BLOCKS
     }
 
+    fn show_moving(&mut self, cx: &mut App) {
+        match moving_channel(&crate::data_dir(true)) {
+            Ok(channel) => self.browser.update(cx, |browser, cx| {
+                let (account, channels) = account();
+                browser.show_local(channel, account, channels, cx);
+                browser.set_plays(true, cx);
+                browser.set_scroll_top(0.0);
+            }),
+            Err(error) => eprintln!("ashlar: no moving images to measure: {error}"),
+        }
+        self.last = Instant::now();
+        self.moving = Some(self.last);
+    }
+
+    fn moving_frame(&mut self, at: f32, time: f32, cx: &mut App) -> bool {
+        // The first images load.
+        if at < 1.0 {
+            return false;
+        }
+        self.moving_frames.push(time * 1000.0);
+        self.browser.update(cx, |browser, _| {
+            if at < 1.0 + REST_TIME {
+                return;
+            }
+            self.played.get_or_insert(browser.played());
+            browser.set_scroll_top(browser.scroll_top() + SPEED / 6.0 * time);
+        });
+        at > MOVING_TIME
+    }
+
     fn print(&self) {
         let filled = self
             .filled
@@ -313,6 +416,9 @@ impl Run {
         print("scroll", &self.frames, &self.late);
         print("zoom", &self.zoom_frames, &self.zoom_late);
         print("block view", &self.block_frames, &[]);
+        print("moving images", &self.moving_frames, &[]);
+        let played = self.played.unwrap_or_default() as f32 / (1.0 + REST_TIME);
+        println!("moving images: {played:.0} new frames in one second");
         let sharp: Vec<_> = self.sharp.iter().map(|time| time.round()).collect();
         println!("original image after {sharp:?} ms");
     }

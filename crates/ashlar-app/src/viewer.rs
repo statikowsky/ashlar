@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ashlar_core::api::Error;
-use ashlar_core::thumbs::Still;
+use ashlar_core::thumbs::Decoded;
 use ashlar_core::{
     Block, BlockJob, Engine, Event, FileState, Item, Kind, PictureJob, ThumbKey, links,
 };
@@ -73,6 +73,8 @@ pub struct Scene {
     pub near: Vec<(Arc<Item>, BlockJob)>,
     /// The image from the grid.
     pub small: Option<Arc<RenderImage>>,
+    /// The size of the original image, if the grid knows it.
+    pub size: Option<(u32, u32)>,
     /// The place of the block in the grid, and of its image.
     pub cell: Rect,
     pub image: Rect,
@@ -400,7 +402,7 @@ impl Viewer {
             Event::BlockFailed { id, error } => {
                 self.errors.insert(id, error.to_string().into());
             }
-            Event::Picture { key, px, frames } => self.put(key, px, frames),
+            Event::Picture { key, px, image } => self.put(key, px, image),
             Event::PictureFailed { key } => {
                 self.failed.insert(key);
             }
@@ -415,7 +417,7 @@ impl Viewer {
         }
     }
 
-    fn put(&mut self, key: ThumbKey, px: u32, frames: Vec<Still>) {
+    fn put(&mut self, key: ThumbKey, px: u32, image: Decoded) {
         // The user can be at another block now.
         if !self
             .asked
@@ -425,6 +427,17 @@ impl Viewer {
         {
             return;
         }
+        // Are.na does not know the size of each image.
+        for block in self.blocks.values_mut() {
+            let picture = block.picture.as_ref();
+            let unknown = picture.is_some_and(|picture| {
+                picture.size.is_none() && ThumbKey::new(&picture.url) == key
+            });
+            if unknown && let Some(picture) = &mut Arc::make_mut(block).picture {
+                picture.size = Some(image.size);
+            }
+        }
+        let frames = image.frames;
         let side = frames
             .first()
             .map_or(0, |still| still.pixels.width.max(still.pixels.height));
@@ -479,8 +492,11 @@ impl Viewer {
 
     /// The size of the image in points. Before the size is known, the image
     /// has the shape of the small one and fills the window.
-    fn natural(item: &Item, block: Option<&Block>) -> Option<(f32, f32)> {
-        let size = block.and_then(|block| block.picture.as_ref()?.size);
+    fn natural(&self, item: &Item, block: Option<&Block>) -> Option<(f32, f32)> {
+        let current = self.scene.item.as_ref().map(|item| item.id);
+        let size = block
+            .and_then(|block| block.picture.as_ref()?.size)
+            .or(self.scene.size.filter(|_| current == Some(item.id)));
         if let Some((width, height)) = size {
             return Some((width as f32, height as f32));
         }
@@ -490,7 +506,7 @@ impl Viewer {
 
     /// The place of the image of a block at rest.
     fn place_of(&self, item: &Item, block: Option<&Block>) -> Option<Rect> {
-        let natural = Self::natural(item, block)?;
+        let natural = self.natural(item, block)?;
         let area = self.stage().inset(PADDING);
         if item.kind == Kind::Image {
             return Some(area.fit(natural));

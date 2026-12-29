@@ -9,13 +9,19 @@ use gpui::{
     relative,
 };
 
-use crate::browser::{ShowDataFolder, SignIn, SignOut, ToggleOriginals, ToggleSync, button};
+use crate::browser::{
+    ShowDataFolder, SignIn, SignOut, ToggleOriginals, TogglePlay, ToggleSync, button,
+};
 use crate::theme::Theme;
 
 /// What the page shows.
 pub struct Settings<'a> {
     /// The name of the user, if there is a sign-in.
     pub account: Option<SharedString>,
+    /// The images in the grid move.
+    pub plays: bool,
+    /// The system asks for less movement.
+    pub still: bool,
     pub sync: &'a SyncState,
     pub originals: Option<Originals>,
     /// The size of the local data, in bytes.
@@ -156,6 +162,25 @@ impl Settings<'_> {
             .gap_8()
             .child(div().text_size(px(20.0)).child("Settings"))
             .child(section("Account", theme).child(account))
+            .child(
+                section("Grid", theme)
+                    .child(switch(
+                        "play",
+                        self.plays,
+                        "Always play moving images",
+                        || Box::new(TogglePlay),
+                        theme,
+                    ))
+                    .child(note(
+                        if self.still {
+                            "GIFs do not move now, because your system asks for less movement."
+                        } else {
+                            "GIFs move in the grid, not only when you open them. This needs more \
+                             power."
+                        },
+                        theme,
+                    )),
+            )
             .when(signed_in, |page| {
                 page.child(offline(self.sync, self.originals, theme))
             })

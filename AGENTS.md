@@ -37,6 +37,11 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - Other people write titles, texts, links and files. Open only addresses that pass `links::is_web`, and start only files that pass `Original::is_document`.
 - The view covers the root, so the root gets no mouse events then.
 
+## Rules for moving images
+- `moving.rs` decodes the GIFs of the grid on worker threads, a few frames ahead. Do not keep all frames of a GIF in memory: a long one needs hundreds of megabytes.
+- `Thumbs::play` puts the next frames in the grid, and a timer draws the grid again only when a frame is due. Do not draw at each frame of the screen for this.
+- Images out of the screen, under a block or under the settings do not play, and nothing plays when the system asks for less movement.
+
 ## Rules for keys
 - The scroll keys have the context `Grid`, the keys of an open block have `Block`, and the keys of the palette have `Palette`. A key without a modifier must have a context, or the palette cannot receive it as text.
 

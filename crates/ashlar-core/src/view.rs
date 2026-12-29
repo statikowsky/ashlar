@@ -15,7 +15,7 @@ use crate::block::{self, Block};
 use crate::engine::{Engine, Event, Shared};
 use crate::originals::{Original, mark_as_download, size_of};
 use crate::queue::Job;
-use crate::thumbs::{Still, ThumbKey, decode_original};
+use crate::thumbs::{Decoded, ThumbKey, decode_original};
 
 /// A larger image shows in the version that the server made.
 const MAX_BYTES: usize = 96 << 20;
@@ -146,10 +146,10 @@ impl Shared {
         loop {
             let job = self.pictures.next(0);
             let event = match self.picture(&job, &mut resizer) {
-                Ok(frames) => Event::Picture {
+                Ok(image) => Event::Picture {
                     key: job.key,
                     px: job.px,
-                    frames,
+                    image,
                 },
                 // The user can come back to it in this moment.
                 Err(FileError::Stopped) => {
@@ -163,7 +163,7 @@ impl Shared {
         }
     }
 
-    fn picture(&self, job: &PictureJob, resizer: &mut Resizer) -> Result<Vec<Still>, FileError> {
+    fn picture(&self, job: &PictureJob, resizer: &mut Resizer) -> Result<Decoded, FileError> {
         match (self.picture_from(&job.url, job, resizer), &job.backup) {
             (Err(FileError::Gone | FileError::Disk(_)), Some(backup)) => {
                 self.picture_from(backup, job, resizer)
@@ -177,14 +177,14 @@ impl Shared {
         url: &str,
         job: &PictureJob,
         resizer: &mut Resizer,
-    ) -> Result<Vec<Still>, FileError> {
+    ) -> Result<Decoded, FileError> {
         let session = self.store.session();
         let key = ThumbKey::new(url);
         let original = self.local_original(url);
         let local = original.and_then(|path| fs::read(path).ok());
         if let Some(file) = local.or_else(|| self.disk.read(key)) {
             match decode_original(&file, job.px, resizer) {
-                Ok(frames) => return Ok(frames),
+                Ok(image) => return Ok(image),
                 // A damaged file: download it again.
                 Err(_) => self.disk.remove(key),
             }
@@ -192,9 +192,9 @@ impl Shared {
         let mut file = Limited(Vec::new());
         self.client
             .file(url, &mut file, || self.pictures.wants(job.key()))?;
-        let frames = decode_original(&file.0, job.px, resizer)?;
+        let image = decode_original(&file.0, job.px, resizer)?;
         let _ = self.save_image(session, key, &file.0);
-        Ok(frames)
+        Ok(image)
     }
 
     /// The file from the offline copy.

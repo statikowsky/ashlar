@@ -32,6 +32,8 @@ A click on a block opens it in Ashlar, with its information at the right.
 
 `Also in` shows the other channels of the block. It needs one API request, so it comes only when you stay at a block.
 
+GIFs move in the grid too, if you turn on `Always play moving images` in the settings. It is off at the start, because it needs more power.
+
 ## Data
 
 Ashlar asks for the list of your channels, for the 50 blocks around the ones on the screen, and for their images. It shows the local data first, and then asks the server for changes. It keeps the images that you saw, up to 1 GB, and the original images too.

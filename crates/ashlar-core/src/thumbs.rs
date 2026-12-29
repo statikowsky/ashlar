@@ -13,7 +13,9 @@ use fast_image_resize::images::Image;
 use fast_image_resize::{PixelType, ResizeOptions, Resizer};
 use image::codecs::gif::GifDecoder;
 use image::metadata::Orientation;
-use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage};
+use image::{
+    AnimationDecoder, DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader, RgbaImage,
+};
 
 use crate::queue::Job;
 
@@ -69,6 +71,34 @@ pub fn decode(file: &[u8], px: u32, resizer: &mut Resizer) -> io::Result<Pixels>
     fit(image.into_rgba8(), px, resizer)
 }
 
+/// What the first bytes of an image file tell.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shape {
+    pub width: u32,
+    pub height: u32,
+    /// The image can have more than one frame.
+    pub moves: bool,
+}
+
+pub fn shape(file: &[u8]) -> Option<Shape> {
+    let reader = ImageReader::new(Cursor::new(file));
+    let reader = reader.with_guessed_format().ok()?;
+    let moves = reader.format() == Some(ImageFormat::Gif);
+    let (width, height) = reader.into_dimensions().ok()?;
+    Some(Shape {
+        width,
+        height,
+        moves,
+    })
+}
+
+/// An original image: its size in pixels, and its pictures.
+#[derive(Debug, PartialEq)]
+pub struct Decoded {
+    pub size: (u32, u32),
+    pub frames: Vec<Still>,
+}
+
 /// One picture of an image that moves, or the only one of another image.
 #[derive(Debug, PartialEq)]
 pub struct Still {
@@ -84,12 +114,13 @@ const USUAL_TIME: Duration = Duration::from_millis(100);
 
 /// As [`decode`], for the file of a user: a photo can lie on its side, and a
 /// GIF can move.
-pub fn decode_original(file: &[u8], px: u32, resizer: &mut Resizer) -> io::Result<Vec<Still>> {
-    if image::guess_format(file).is_ok_and(|format| format == ImageFormat::Gif) {
+pub fn decode_original(file: &[u8], px: u32, resizer: &mut Resizer) -> io::Result<Decoded> {
+    if let Some(shape) = shape(file).filter(|shape| shape.moves) {
+        let size = (shape.width, shape.height);
         // A long GIF is smaller on the screen, and a very long one is still.
         for px in [px, px / 2, px / 4] {
             match moving(file, px.max(1), resizer)? {
-                Some(frames) if frames.len() > 1 => return Ok(frames),
+                Some(frames) if frames.len() > 1 => return Ok(Decoded { size, frames }),
                 Some(_) => break,
                 None => {}
             }
@@ -100,10 +131,13 @@ pub fn decode_original(file: &[u8], px: u32, resizer: &mut Resizer) -> io::Resul
     let turn = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let mut image = DynamicImage::from_decoder(decoder).map_err(io::Error::other)?;
     image.apply_orientation(turn);
-    Ok(vec![Still {
-        pixels: fit(image.into_rgba8(), px, resizer)?,
-        time: Duration::ZERO,
-    }])
+    Ok(Decoded {
+        size: (image.width(), image.height()),
+        frames: vec![Still {
+            pixels: fit(image.into_rgba8(), px, resizer)?,
+            time: Duration::ZERO,
+        }],
+    })
 }
 
 /// The pictures of a GIF, or nothing when they need too much memory.
@@ -113,20 +147,26 @@ fn moving(file: &[u8], px: u32, resizer: &mut Resizer) -> io::Result<Option<Vec<
     for frame in decoder.into_frames() {
         // A damaged end: the pictures before it are good.
         let Ok(frame) = frame else { break };
-        let time = Duration::from(frame.delay());
-        let pixels = fit(frame.into_buffer(), px, resizer)?;
-        bytes += pixels.bgra.len();
+        let still = still(frame, px, resizer)?;
+        bytes += still.pixels.bgra.len();
         if bytes > MAX_MOVING {
             return Ok(None);
         }
-        let time = if time > Duration::from_millis(10) {
+        frames.push(still);
+    }
+    Ok(Some(frames))
+}
+
+pub(crate) fn still(frame: Frame, px: u32, resizer: &mut Resizer) -> io::Result<Still> {
+    let time = Duration::from(frame.delay());
+    Ok(Still {
+        pixels: fit(frame.into_buffer(), px, resizer)?,
+        time: if time > Duration::from_millis(10) {
             time
         } else {
             USUAL_TIME
-        };
-        frames.push(Still { pixels, time });
-    }
-    Ok(Some(frames))
+        },
+    })
 }
 
 fn fit(image: RgbaImage, px: u32, resizer: &mut Resizer) -> io::Result<Pixels> {
@@ -258,8 +298,26 @@ fn shard_files(dir: &Path) -> io::Result<Vec<(SystemTime, u64, PathBuf)>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use image::Delay;
+    use image::codecs::gif::GifEncoder;
+
+    /// A GIF of 40 × 20 pixels with a frame for each delay, in milliseconds.
+    pub(crate) fn gif(delays: &[u32]) -> Vec<u8> {
+        let mut file = Vec::new();
+        let mut encoder = GifEncoder::new(&mut file);
+        for (index, &delay) in delays.iter().enumerate() {
+            let color = image::Rgba([index as u8 * 80, 0, 0, 255]);
+            let picture = RgbaImage::from_pixel(40, 20, color);
+            let delay = Delay::from_numer_denom_ms(delay, 1);
+            encoder
+                .encode_frame(Frame::from_parts(picture, 0, 0, delay))
+                .unwrap();
+        }
+        drop(encoder);
+        file
+    }
 
     fn png(width: u32, height: u32, color: [u8; 4]) -> Vec<u8> {
         let mut file = Cursor::new(Vec::new());
@@ -287,28 +345,23 @@ mod tests {
 
     #[test]
     fn a_gif_has_all_its_pictures() {
-        use image::{Delay, Frame, codecs::gif::GifEncoder};
-        let gif = |delays: &[u32]| {
-            let mut file = Vec::new();
-            let mut encoder = GifEncoder::new(&mut file);
-            for (index, &delay) in delays.iter().enumerate() {
-                let picture =
-                    RgbaImage::from_pixel(40, 20, image::Rgba([index as u8 * 80, 0, 0, 255]));
-                let delay = Delay::from_numer_denom_ms(delay, 1);
-                encoder
-                    .encode_frame(Frame::from_parts(picture, 0, 0, delay))
-                    .unwrap();
-            }
-            drop(encoder);
-            file
-        };
         let decode = |file: &[u8], px| decode_original(file, px, &mut Resizer::new()).unwrap();
-        let frames = decode(&gif(&[50, 0, 200]), 20);
+        let Decoded { size, frames } = decode(&gif(&[50, 0, 200]), 20);
+        assert_eq!(size, (40, 20));
         let times: Vec<_> = frames.iter().map(|frame| frame.time.as_millis()).collect();
         assert_eq!(times, [50, 100, 200]);
         assert!(frames.iter().all(|frame| frame.pixels.width == 20));
         assert_ne!(frames[0].pixels, frames[2].pixels);
-        assert_eq!(decode(&gif(&[50]), 20).len(), 1);
+        assert_eq!(decode(&gif(&[50]), 20).frames.len(), 1);
+        assert!(shape(&gif(&[50])).unwrap().moves);
+        assert_eq!(
+            shape(&png(3, 5, [0; 4])),
+            Some(Shape {
+                width: 3,
+                height: 5,
+                moves: false
+            })
+        );
     }
 
     #[test]
@@ -322,10 +375,10 @@ mod tests {
         let mark = b"\xFF\xE1\x00\x22Exif\0\0MM\0\x2A\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
         let photo = [&file[..2], mark, &file[2..]].concat();
         let size = |file: &[u8]| {
-            let still = decode_original(file, 100, &mut Resizer::new())
-                .unwrap()
-                .remove(0);
-            (still.pixels.width, still.pixels.height)
+            let image = decode_original(file, 100, &mut Resizer::new()).unwrap();
+            let pixels = &image.frames[0].pixels;
+            assert_eq!(image.size, (pixels.width, pixels.height));
+            image.size
         };
         assert_eq!(size(&file), (30, 10));
         assert_eq!(size(&photo), (10, 30));

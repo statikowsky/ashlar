@@ -34,8 +34,8 @@ use gpui::{
 
 use crate::browser::{
     Back, Bottom, Browser, NextBlock, OpenPalette, OpenSettings, PageDown, PageUp, Paste,
-    PreviousBlock, Quit, Refresh, ShowDataFolder, SignIn, SignOut, ToggleInfo, ToggleSidebar,
-    ToggleSync, Top, ZoomIn, ZoomOut, ZoomReset,
+    PreviousBlock, Quit, Refresh, ShowDataFolder, SignIn, SignOut, ToggleInfo, TogglePlay,
+    ToggleSidebar, ToggleSync, Top, ZoomIn, ZoomOut, ZoomReset,
 };
 
 /// A shortcut with ⌘ on macOS and Ctrl on the other systems.
@@ -222,6 +222,7 @@ fn commands(cx: &mut App) {
             MenuItem::action("Larger Blocks", ZoomIn),
             MenuItem::action("Smaller Blocks", ZoomOut),
             MenuItem::action("Default Block Size", ZoomReset),
+            MenuItem::action("Play or Stop the Images in the Grid", TogglePlay),
             MenuItem::separator(),
             MenuItem::action("Next Block", NextBlock),
             MenuItem::action("Previous Block", PreviousBlock),

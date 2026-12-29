@@ -312,6 +312,19 @@ impl Store {
         Ok(())
     }
 
+    /// True when the images in the grid move.
+    pub fn plays_grid(&self) -> Result<bool> {
+        self.setting("plays grid")
+    }
+
+    pub fn set_plays_grid(&self, on: bool) -> Result<()> {
+        self.db().execute_batch(if on {
+            "REPLACE INTO settings (name) VALUES ('plays grid')"
+        } else {
+            "DELETE FROM settings WHERE name = 'plays grid'"
+        })
+    }
+
     /// The user's channels with all their blocks here, but not all files.
     pub fn channels_without_originals(&self) -> Result<Vec<Item>> {
         let mut channels = self.my_channels()?;
@@ -736,5 +749,9 @@ mod tests {
         assert_eq!(store.block_size().unwrap(), None);
         store.set_block_size(150.5).unwrap();
         assert_eq!(store.block_size().unwrap(), Some(150.5));
+        for on in [true, true, false] {
+            store.set_plays_grid(on).unwrap();
+            assert_eq!(store.plays_grid().unwrap(), on);
+        }
     }
 }
