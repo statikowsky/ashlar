@@ -117,11 +117,12 @@ po=bpy.data.objects.new("spill",pl); po.location=(0,0,2.3); po.visible_camera=Fa
 slab("center", rect(f+.05,f+.05,u-.1,u-.1), 0, .95, .22, .28, gm)
 
 # ---- light and camera
+# The white lights are low, so that the center is the brightest part and its light shows on the stones.
 def area(loc, size, power, color=(1,1,1)):
     l=bpy.data.lights.new("a","AREA"); l.size=size; l.energy=power; l.color=color
     o=bpy.data.objects.new("a",l); o.location=loc; o.rotation_euler=(Vector((0,0,1))-Vector(loc)).to_track_quat('-Z','Y').to_euler(); sc.collection.objects.link(o)
-area((-6,8,8),4,1100,(1,.97,.92)); area((8,-7,6),6,760,(.95,.97,1)); area((0,11,3),5,300)
-w=bpy.data.worlds.new("w"); sc.world=w; w.use_nodes=True; w.node_tree.nodes["Background"].inputs[0].default_value=(.94,.96,1,1); w.node_tree.nodes["Background"].inputs[1].default_value=.4
+area((-6,8,8),4,605,(1,.97,.92)); area((8,-7,6),6,418,(.95,.97,1)); area((0,11,3),5,165)
+w=bpy.data.worlds.new("w"); sc.world=w; w.use_nodes=True; w.node_tree.nodes["Background"].inputs[0].default_value=(.94,.96,1,1); w.node_tree.nodes["Background"].inputs[1].default_value=.22
 cam=bpy.data.cameras.new("c"); D=17; cam.angle=2*math.atan((5.12 if shape=="cut" else S/2)/D); co=bpy.data.objects.new("c",cam); co.location=(0,0,D+1.26); sc.collection.objects.link(co); sc.camera=co
 
 sc.render.engine="CYCLES"; cy=sc.cycles; cy.samples=samples; cy.use_denoising=True; cy.max_bounces=8
