@@ -1,0 +1,59 @@
+#!/bin/sh
+# Makes target/Ashlar.app, the app for macOS with its icon.
+#   ./bundle.sh            the build to ship
+#   ./bundle.sh release    compiles faster
+# The app has no Developer ID signature: another Mac shows a warning.
+set -eu
+cd "$(dirname "$0")"
+profile=${1:-dist}
+target=${CARGO_TARGET_DIR:-target}
+cargo build --profile "$profile" -p ashlar-app
+program=$target/$profile/ashlar
+version=$(cargo pkgid -p ashlar-app | sed 's/.*[#@]//')
+oldest=$(otool -l "$program" | awk '/minos/ { print $2; exit }')
+
+app=$target/Ashlar.app
+contents=$app/Contents
+rm -rf "$app"
+mkdir -p "$contents/MacOS" "$contents/Resources"
+cp "$program" "$contents/MacOS/ashlar"
+cp assets/icon/Ashlar.icns "$contents/Resources/"
+
+# The icon with layers. Only Xcode 26 or later can compile it. Apple's tool also
+# puts normal pictures of it in Assets.car, and older systems show these: macOS
+# uses Ashlar.icns only when there is no Assets.car.
+export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
+layers=$target/icon
+rm -rf "$layers"
+mkdir -p "$layers"
+if xcrun actool assets/icon/Ashlar.icon --compile "$layers" --app-icon Ashlar \
+    --platform macosx --minimum-deployment-target "$oldest" \
+    --output-partial-info-plist "$layers/partial.plist" >"$layers/log" 2>&1 &&
+    [ -f "$layers/Assets.car" ]; then
+    cp "$layers/Assets.car" "$contents/Resources/"
+else
+    cat "$layers/log" >&2
+    echo "No Xcode 26: the app has only Ashlar.icns, without layers." >&2
+fi
+
+cat >"$contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>io.github.statikowsky.ashlar</string>
+    <key>CFBundleName</key><string>Ashlar</string>
+    <key>CFBundleExecutable</key><string>ashlar</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>$version</string>
+    <key>CFBundleVersion</key><string>$version</string>
+    <key>CFBundleIconFile</key><string>Ashlar</string>
+    <key>CFBundleIconName</key><string>Ashlar</string>
+    <key>LSMinimumSystemVersion</key><string>$oldest</string>
+    <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+PLIST
+plutil -lint -s "$contents/Info.plist"
+codesign --force --sign - "$app"
+echo "$app"

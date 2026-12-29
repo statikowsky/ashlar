@@ -1,0 +1,77 @@
+{
+  "fill": {
+    "solid": "srgb:0.05000,0.05000,0.05000,1.00000"
+  },
+  "groups": [
+    {
+      "name": "Stones",
+      "layers": [
+        {
+          "glass": false,
+          "image-name": "stones.png",
+          "name": "stones"
+        }
+      ],
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      },
+      "specular": false,
+      "translucency": {
+        "enabled": false,
+        "value": 0
+      }
+    },
+    {
+      "name": "Center",
+      "layers": [
+        {
+          "glass": false,
+          "name": "center",
+          "image-name-specializations": [
+            {
+              "value": "center.png"
+            },
+            {
+              "appearance": "tinted",
+              "value": "center-mono.png"
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      },
+      "specular": false,
+      "translucency": {
+        "enabled": false,
+        "value": 0
+      }
+    },
+    {
+      "name": "Joints",
+      "layers": [
+        {
+          "glass": false,
+          "image-name": "joints.png",
+          "name": "joints"
+        }
+      ],
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      },
+      "specular": false,
+      "translucency": {
+        "enabled": false,
+        "value": 0
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}

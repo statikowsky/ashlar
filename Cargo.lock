@@ -206,6 +206,7 @@ dependencies = [
  "ashlar-core",
  "ashlar-media",
  "async-channel",
+ "embed-resource",
  "gpui",
  "gpui_platform",
  "image",
