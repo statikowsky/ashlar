@@ -59,7 +59,7 @@ macro_rules! main_key {
 
 /// The address of the files of the AI model for descriptions. Without it, the
 /// app does not show the option.
-const MODELS: &str = "";
+const MODELS: &str = "https://github.com/statikowsky/ashlar-model/releases/download/v1";
 
 const USAGE: &str = "usage: ashlar [channel link or slug] [--show grid|sign-in|settings|commands] \
      [--search text] [--block number] [--play] [--like] [--ghost] [--measure] [--shot file.png]";

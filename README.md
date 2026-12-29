@@ -68,7 +68,7 @@ On macOS, Ashlar can also look into the images. The options are in the settings,
 
 The Vision framework of macOS looks once at each image that is on your Mac, and no image goes to the network. In a test, 60 images, most of them pages of text, needed 24 seconds. It works in the background with a low priority, and you can pause it in the settings. If you turn an option off, Ashlar deletes what it found.
 
-For the descriptions, Ashlar downloads an AI model once (197 MB): [TIPSv2-B/14](https://huggingface.co/google/tipsv2-b14) of Google, with the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0). `model/make.py` changed it: its numbers have 8 bits, and it has the format of Core ML. On a Mac with an M1 Pro it needs 0.1 seconds for each image, and you can search during that time. In a test with 627 public images and 72 difficult descriptions, the correct image was the first result for 69 %, and one of the first ten for 94 %. The address of the model is not in the app yet, so only a debug build with `ASHLAR_MODELS` shows this option.
+For the descriptions, Ashlar downloads an AI model once (197 MB): [TIPSv2-B/14](https://huggingface.co/google/tipsv2-b14) of Google, with the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0). `model/make.py` changed it: its numbers have 8 bits, and it has the format of Core ML. On a Mac with an M1 Pro it needs 0.1 seconds for each image, and you can search during that time. In a test with 627 public images and 72 difficult descriptions, the correct image was the first result for 69 %, and one of the first ten for 94 %. The files are in [ashlar-model](https://github.com/statikowsky/ashlar-model).
 
 ## Data
 

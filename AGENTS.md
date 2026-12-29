@@ -60,7 +60,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 
 ## Rules for the search with a description
 - The model is TIPSv2-B/14 of Google (Apache License 2.0), changed by `model/make.py`. `describer.rs` in the app has its files, with the size and the SHA-256 of each one. A file with another SHA-256 never starts.
-- `MODELS` in `main.rs` is the address of the files. When it is empty, the UI shows nothing of this. In a debug build, `ASHLAR_MODELS` is the address of a local server.
+- `MODELS` in `main.rs` is the address of the files: a release of the public repository `statikowsky/ashlar-model`. Old versions of the app need their files, so do not change or delete a release: make a new one. Ask the owner before that. When it is empty, the UI shows nothing of this. In a debug build, `ASHLAR_MODELS` is the address of a local server.
 - `describe.rs` in the core has the download, the split of a text into pieces and the size of the image. Only the thread `model` writes or deletes in the folder `model`. It is the only request of this feature, and it has no token.
 - After a change to the split, run `ASHLAR_MODEL_TEST=<folder> cargo test -p ashlar-core`: the folder has `words.txt` and `tokens.json`, a list of texts with the numbers of the original code.
 - The networks run on the main processor. The neural chip has the same speed, but its first start needs 35 seconds.
