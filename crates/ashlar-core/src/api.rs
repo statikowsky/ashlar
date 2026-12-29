@@ -8,6 +8,7 @@ use ureq::Agent;
 use ureq::http::HeaderMap;
 
 use crate::PER_PAGE;
+use crate::block::{self, Block};
 use crate::model::{self, Account, ChannelInfo, Item};
 
 pub const BASE: &str = "https://api.are.na/v3";
@@ -221,6 +222,20 @@ impl Client {
     pub fn channels_of(&self, user: u64, page: u32, etag: Option<&str>) -> Result<Contents, Error> {
         let path = format!("/users/{user}/contents?type=Channel&sort=updated_at_desc&");
         self.page(&path, page, etag)
+    }
+
+    pub fn block(&self, id: u64) -> Result<Block, Error> {
+        let answer = self.get(&format!("/blocks/{id}"), None, self.token().as_deref())?;
+        let json = serde_json::from_slice(&answer.body).map_err(bad_json)?;
+        block::parse(json).map_err(bad_json)
+    }
+
+    /// The channels that have the block, the newest connection first, and
+    /// their number. The list has at most one page.
+    pub fn channels_with(&self, block: u64) -> Result<(Vec<Item>, usize), Error> {
+        let path = format!("/blocks/{block}/connections?per={PER_PAGE}");
+        let answer = self.get(&path, None, self.token().as_deref())?;
+        model::parse_page(&answer.body).map_err(bad_json)
     }
 
     fn page(&self, path: &str, page: u32, etag: Option<&str>) -> Result<Contents, Error> {

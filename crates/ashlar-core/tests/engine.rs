@@ -6,10 +6,13 @@ use std::path::Path;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ashlar_core::api::Error;
-use ashlar_core::{Config, Engine, Event, Missing, Part, SyncState, ThumbJob, ThumbKey};
+use ashlar_core::{
+    Block, BlockJob, Config, Engine, Event, FileState, Missing, Part, PictureJob, SyncState,
+    ThumbJob, ThumbKey,
+};
 
 const TOKEN: &str = "good-token";
 const WAIT: Duration = Duration::from_secs(5);
@@ -100,6 +103,15 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<Request>>) {
         body.len()
     );
     let _ = stream.write_all(head.as_bytes());
+    if request.path.starts_with("/slow") {
+        for byte in body {
+            thread::sleep(Duration::from_millis(20));
+            if stream.write_all(&[byte]).is_err() {
+                return;
+            }
+        }
+        return;
+    }
     let _ = stream.write_all(&body);
 }
 
@@ -114,6 +126,9 @@ fn route(request: &Request) -> (u16, Vec<u8>) {
             "8" => (404, Vec::new()),
             _ => (200, format!("file {id}").into()),
         };
+    }
+    if path == "/slow" {
+        return (200, vec![0; 2000]);
     }
     if path == "/image/7" {
         return (404, Vec::new());
@@ -154,6 +169,18 @@ fn route(request: &Request) -> (u16, Vec<u8>) {
             .into(),
         );
     }
+    if path.starts_with("/v3/channels/view/contents") {
+        return (200, VIEW.replace("HOST", &request.host).into());
+    }
+    if path == "/v3/blocks/777" {
+        return (
+            200,
+            br#"{"id":777,"type":"Text","content":{"markdown":"**new**"}}"#.into(),
+        );
+    }
+    if path.starts_with("/v3/blocks/1/connections?") {
+        return (200, br#"{"data":[{"id":5,"type":"Channel","slug":"a","title":"A"}],"meta":{"total_count":60}}"#.into());
+    }
     if path.starts_with("/v3/channels/c1/contents") {
         return (200, br#"{"data":[{"id":1,"type":"Text","content":{"plain":"private words"}}],"meta":{"total_count":1}}"#.into());
     }
@@ -173,6 +200,17 @@ fn route(request: &Request) -> (u16, Vec<u8>) {
     }
     (404, b"{}".into())
 }
+
+/// One block of each type. The original of 2 has an unknown format, and the
+/// original of 3 does not exist.
+const VIEW: &str = r#"{"meta":{"total_count":6},"data":[
+    {"id":1,"type":"Image","title":"One","image":{"src":"http://HOST/image/original","width":4,"height":4}},
+    {"id":2,"type":"Image","image":{"src":"http://HOST/original/2","large":{"src":"http://HOST/image/large"}}},
+    {"id":3,"type":"Image","image":{"src":"http://HOST/original/8"}},
+    {"id":4,"type":"Attachment","title":"A report","attachment":{"url":"http://HOST/original/4","file_extension":"pdf"}},
+    {"id":5,"type":"Attachment","title":"Slow","attachment":{"url":"http://HOST/slow","file_extension":"pdf"}},
+    {"id":6,"type":"Channel","slug":"x"}
+]}"#;
 
 /// The next event that `pick` accepts.
 fn wait<T>(events: &Receiver<Event>, mut pick: impl FnMut(Event) -> Option<T>) -> T {
@@ -519,4 +557,132 @@ fn the_original_images_are_normal_files() {
     assert_eq!(read("C 5/mine.txt"), "mine");
     assert_eq!(read("C 5/p5.png"), "");
     assert_eq!(std::fs::read_dir(&originals).unwrap().count(), 1);
+}
+
+/// An engine that has the page [`VIEW`].
+fn open_view(server: &Server, dir: &Path) -> (Engine, Receiver<Event>) {
+    let (engine, events) = server.engine(dir);
+    engine.set_token(Some(TOKEN.into()));
+    wait_for_channels(&events, 120);
+    let slug = "view".into();
+    let open = engine.open(Arc::clone(&slug));
+    engine.want_pages(open, &slug, &[1]);
+    wait(&events, |event| {
+        matches!(event, Event::Page { fresh: true, .. }).then_some(())
+    });
+    (engine, events)
+}
+
+fn block(engine: &Engine, events: &Receiver<Event>, id: u64) -> Block {
+    engine.want_blocks(vec![BlockJob {
+        slug: "view".into(),
+        page: 1,
+        id,
+    }]);
+    wait(events, |event| match event {
+        Event::Block(block) => Some(*block),
+        Event::BlockFailed { error, .. } => panic!("{error}"),
+        _ => None,
+    })
+}
+
+/// The width of the original image, or nothing if it does not arrive.
+fn picture(engine: &Engine, events: &Receiver<Event>, id: u64) -> Option<u32> {
+    let picture = block(engine, events, id).picture.unwrap();
+    engine.want_pictures(vec![PictureJob {
+        key: ThumbKey::new(&picture.url),
+        url: picture.url,
+        backup: picture.backup,
+        px: 100,
+    }]);
+    wait(events, |event| match event {
+        Event::Picture { frames, .. } => Some(Some(frames[0].pixels.width)),
+        Event::PictureFailed { .. } => Some(None),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_block_opens_from_the_local_page() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = open_view(&server, dir.path());
+    assert_eq!(block(&engine, &events, 1).title.as_deref(), Some("One"));
+    assert!(server.requests("/blocks/").is_empty());
+    // A block that is not on the local page comes from the server.
+    assert_eq!(block(&engine, &events, 777).text[0].text, "new");
+    assert_eq!(server.requests("/blocks/777").len(), 1);
+
+    engine.find_channels(1);
+    let (names, total) = wait(&events, |event| match event {
+        Event::AlsoIn {
+            block: 1,
+            channels,
+            total,
+        } => Some((channels, total)),
+        _ => None,
+    });
+    assert_eq!(
+        (names[0].title.as_deref(), names.len(), total),
+        (Some("A"), 1, 60)
+    );
+}
+
+#[test]
+fn the_original_image_replaces_the_small_one() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = open_view(&server, dir.path());
+    assert_eq!(picture(&engine, &events, 1), Some(4));
+    // The image hosts do not get the token.
+    assert!(server.requests("/image/original")[0].token.is_none());
+    // The second time, the file is on the disk.
+    assert_eq!(picture(&engine, &events, 1), Some(4));
+    assert_eq!(server.requests("/image/original").len(), 1);
+    assert_eq!(picture(&engine, &events, 2), Some(4));
+    assert_eq!(server.requests("/image/large").len(), 1);
+    assert_eq!(picture(&engine, &events, 3), None);
+}
+
+#[test]
+fn a_file_opens_from_a_local_copy() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = open_view(&server, dir.path());
+    let opened = dir.path().join("Opened");
+    let file = |id| block(&engine, &events, id).file.unwrap();
+    let ready = || {
+        wait(&events, |event| match event {
+            Event::File {
+                state: FileState::Ready(path),
+                ..
+            } => Some(path),
+            _ => None,
+        })
+    };
+    let report = file(4);
+    engine.fetch_file(report.clone());
+    let path = ready();
+    assert_eq!(path.file_name().unwrap(), "A report.pdf");
+    assert_eq!(std::fs::read(&path).unwrap(), b"file 4");
+    engine.fetch_file(report);
+    assert_eq!(ready(), path);
+    assert_eq!(server.requests("/original/4").len(), 1);
+
+    // The user leaves the block before the end of the download.
+    engine.fetch_file(file(5));
+    wait(&events, |event| match event {
+        Event::File { state, .. } => {
+            matches!(state, FileState::Loading(bytes) if bytes > 0).then_some(())
+        }
+        _ => None,
+    });
+    engine.forget_file();
+    let start = Instant::now();
+    while std::fs::read_dir(&opened).unwrap().count() > 1 {
+        assert!(start.elapsed() < WAIT);
+        thread::sleep(Duration::from_millis(5));
+    }
+    engine.sign_out();
+    wait(&events, |event| {
+        matches!(event, Event::SignedOut).then_some(())
+    });
+    assert!(!opened.exists());
 }

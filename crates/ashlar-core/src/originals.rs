@@ -12,6 +12,7 @@ use serde::Deserialize;
 
 use crate::api::{Error, FileError};
 use crate::engine::{Event, Shared, now};
+use crate::links;
 use crate::model::Item;
 use crate::sync::{Part, Stop, SyncState, broken};
 
@@ -35,14 +36,16 @@ pub struct Originals {
 }
 
 /// The original image or the file of one block.
-#[derive(Debug, PartialEq)]
-struct Original {
-    block: u64,
-    url: Arc<str>,
-    name: String,
+#[derive(Clone, Debug, PartialEq)]
+pub struct Original {
+    pub block: u64,
+    pub url: Arc<str>,
+    /// A safe file name, without the extension.
+    pub name: String,
     /// In lower case, without the dot; it can be empty.
-    extension: String,
-    bytes: u64,
+    pub extension: String,
+    /// 0 when the server does not know it.
+    pub bytes: u64,
 }
 
 #[derive(Deserialize)]
@@ -74,35 +77,50 @@ struct WireFile {
 /// original: the server made it.
 fn parse(raw: &[u8]) -> Vec<Original> {
     let page: Option<WirePage> = serde_json::from_slice(raw).ok();
-    let blocks = page.into_iter().flat_map(|page| page.data);
-    blocks
-        .filter_map(|block| {
-            let block: WireBlock = serde_json::from_value(block).ok()?;
-            let file = match block.kind.as_str() {
-                "Image" => block.image?,
-                "Attachment" => block.attachment?,
-                _ => return None,
-            };
-            let url = file.url.as_deref()?;
-            if !url.starts_with("https://") && !url.starts_with("http://") {
-                return None;
-            }
-            let extension = extension(&file);
-            let filename = file.filename.as_deref().unwrap_or_default();
-            let title = block.title.as_deref().unwrap_or_default();
-            let name = [title, filename]
-                .into_iter()
-                .find_map(|name| clean(without_extension(name, &extension)))
-                .unwrap_or_else(|| format!("Block {}", block.id));
-            Some(Original {
-                block: block.id,
-                url: url.into(),
-                name,
-                extension,
-                bytes: file.file_size.unwrap_or(0),
-            })
-        })
-        .collect()
+    let blocks = page.iter().flat_map(|page| &page.data);
+    blocks.filter_map(original).collect()
+}
+
+pub(crate) fn original(block: &serde_json::Value) -> Option<Original> {
+    let block = WireBlock::deserialize(block).ok()?;
+    let file = match block.kind.as_str() {
+        "Image" => block.image?,
+        "Attachment" => block.attachment?,
+        _ => return None,
+    };
+    let url = file.url.as_deref().filter(|url| links::is_web(url))?;
+    let extension = extension(&file);
+    let filename = file.filename.as_deref().unwrap_or_default();
+    let title = block.title.as_deref().unwrap_or_default();
+    let name = [title, filename]
+        .into_iter()
+        .find_map(|name| clean(without_extension(name, &extension)))
+        .unwrap_or_else(|| format!("Block {}", block.id));
+    Some(Original {
+        block: block.id,
+        url: url.into(),
+        name,
+        extension,
+        bytes: file.file_size.unwrap_or(0),
+    })
+}
+
+impl Original {
+    /// The name with the extension.
+    pub fn file_name(&self) -> String {
+        match &*self.extension {
+            "" => self.name.clone(),
+            extension => format!("{}.{extension}", self.name),
+        }
+    }
+
+    /// True for a document that an app only shows. Anybody can add a file to
+    /// an open channel, so Ashlar does not start any other type.
+    pub fn is_document(&self) -> bool {
+        const DOCUMENTS: &str = " pdf epub txt md csv rtf jpg png gif webp avif heic tif tiff bmp \
+             mp3 m4a aac wav aif aiff flac ogg mp4 m4v mov webm mkv ";
+        !self.extension.is_empty() && DOCUMENTS.contains(&format!(" {} ", self.extension))
+    }
 }
 
 fn extension(file: &WireFile) -> String {
@@ -175,7 +193,7 @@ fn free_name(dir: &Path, name: &str, extension: &str) -> String {
 
 /// Marks a file as a download, as browsers do. Other people can add files to
 /// an open channel, and the system must warn before it runs one.
-fn mark_as_download(path: &Path) {
+pub(crate) fn mark_as_download(path: &Path) {
     #[cfg(target_os = "macos")]
     let _ = xattr::set(
         path,
@@ -202,12 +220,11 @@ impl Folder {
 
     /// The size of all files, in bytes.
     pub fn size(&self) -> u64 {
-        let files = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten();
-        files(&self.0)
-            .flat_map(|folder| files(&folder.path()))
-            .filter_map(|file| file.metadata().ok())
-            .map(|data| data.len())
-            .sum()
+        size_of(&self.0)
+    }
+
+    pub fn path(&self, folder: &str, name: &str) -> PathBuf {
+        self.0.join(folder).join(name)
     }
 
     /// Deletes the files that Ashlar made. A folder with other files stays.
@@ -226,6 +243,16 @@ impl Folder {
         }
         let _ = fs::remove_dir(&self.0);
     }
+}
+
+/// The size of the files in the folders of `dir`.
+pub(crate) fn size_of(dir: &Path) -> u64 {
+    let files = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten();
+    files(dir)
+        .flat_map(|folder| files(&folder.path()))
+        .filter_map(|file| file.metadata().ok())
+        .map(|data| data.len())
+        .sum()
 }
 
 impl Shared {
@@ -414,6 +441,8 @@ mod tests {
             ]
         );
         assert_eq!(&*found[1].url, "https://x/2");
+        assert_eq!(found[1].file_name(), "My report.pdf");
+        assert!(found[1].is_document() && !found[2].is_document());
         assert!(parse(b"no json").is_empty());
     }
 

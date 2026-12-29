@@ -1,6 +1,5 @@
-//! `--measure`: the start time and the frame times of a fast scroll and of a
-//! zoom, on a
-//! made-up channel. `--shot`: a picture of the window. Both run in a ghost
+//! `--measure`: the start time, and the frame times of a fast scroll, of a
+//! zoom and of the block view, on a made-up channel. `--shot`: a picture of the window. Both run in a ghost
 //! window, so they do not disturb the user.
 
 use std::cell::RefCell;
@@ -8,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use ashlar_core::store::{CachedPage, Store};
 use ashlar_core::thumbs::DiskCache;
 use ashlar_core::{
     Account, ChannelInfo, ChannelState, Item, Kind, PER_PAGE, Thumb, ThumbKey, Visibility,
@@ -28,6 +28,11 @@ const SCROLL_TIME: Duration = Duration::from_secs(6);
 const PINCH_TIME: f32 = 4.0;
 const KEYS: [isize; 12] = [-1, -1, -1, -1, 1, 1, 1, 1, 1, 1, -1, -1];
 const KEY_TIME: f32 = 0.25;
+/// Open a block, go through the next ones, and go back to the grid.
+const BLOCKS: usize = 14;
+const BLOCK_TIME: f32 = 0.3;
+/// The original images of the first blocks.
+const ORIGINALS: usize = 8;
 const FILL_LIMIT: Duration = Duration::from_secs(20);
 
 /// A channel of images, with its image files in the cache `dir`.
@@ -35,7 +40,8 @@ pub fn channel(dir: &Path) -> std::io::Result<ChannelState> {
     let disk = DiskCache::new(dir.join("images"))?;
     let url = |index: usize| format!("ashlar-measure-{index}");
     if disk.read(ThumbKey::new(&url(ITEMS - 1))).is_none() {
-        let pictures: Vec<Vec<u8>> = (0..PICTURES).map(picture).collect();
+        let pictures = (0..PICTURES).map(|seed| picture(seed, 800, 600));
+        let pictures: Vec<Vec<u8>> = pictures.collect();
         for index in 0..ITEMS {
             disk.write(ThumbKey::new(&url(index)), &pictures[index % PICTURES])?;
         }
@@ -72,10 +78,47 @@ pub fn channel(dir: &Path) -> std::io::Result<ChannelState> {
         total: ITEMS,
     };
     channel.put_info(info, true);
+    originals(dir, &disk, &items).map_err(std::io::Error::other)?;
     for (page, items) in items.chunks(PER_PAGE).enumerate() {
         channel.put_page(page as u32 + 1, items.to_vec(), ITEMS, true);
     }
     Ok(channel)
+}
+
+/// The full data of the first page, with images of 3000 × 2000 pixels.
+fn originals(dir: &Path, disk: &DiskCache, items: &[Item]) -> Result<(), String> {
+    let url = |index: usize| format!("http://127.0.0.1:1/{}.jpg", index % ORIGINALS);
+    if !disk.has(ThumbKey::new(&url(ORIGINALS - 1))) {
+        for index in 0..ORIGINALS {
+            let file = picture(index, 3000, 2000);
+            disk.write(ThumbKey::new(&url(index)), &file)
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    let blocks = items.iter().take(PER_PAGE).enumerate();
+    let blocks = blocks.map(|(index, item)| match &item.text {
+        Some(text) => format!(
+            r#"{{"id":{index},"type":"Text","content":{{"markdown":"{}"}}}}"#,
+            text.repeat(8)
+        ),
+        None => format!(
+            r#"{{"id":{index},"type":"Image","image":{{"src":"{}","width":3000,"height":2000}}}}"#,
+            url(index)
+        ),
+    });
+    let blocks: Vec<String> = blocks.collect();
+    let json = format!(
+        r#"{{"data":[{}],"meta":{{"total_count":{ITEMS}}}}}"#,
+        blocks.join(",")
+    );
+    let page = CachedPage {
+        etag: None,
+        items: items[..PER_PAGE].to_vec(),
+        total: ITEMS,
+    };
+    Store::open(&dir.join("cache.db"))
+        .and_then(|store| store.save_page(0, "measure", 1, &page, json.as_bytes()))
+        .map_err(|error| error.to_string())
 }
 
 /// A user with 300 channels, for the sidebar.
@@ -100,14 +143,14 @@ pub fn account() -> (Account, Vec<Item>) {
     (account, (0..300).map(channel).collect())
 }
 
-/// An 800 × 600 JPEG with the detail of a photo.
-fn picture(seed: usize) -> Vec<u8> {
+/// A JPEG with the detail of a photo.
+fn picture(seed: usize, width: u32, height: u32) -> Vec<u8> {
     let wave = |x: u32, y: u32, k: usize| {
         let phase = (seed * k) as f32;
         let value = (x as f32 / (9.0 + k as f32) + phase).sin() * (y as f32 / 13.0 + phase).cos();
         (value * 100.0 + 128.0) as u8
     };
-    let image = image::RgbImage::from_fn(800, 600, |x, y| {
+    let image = image::RgbImage::from_fn(width, height, |x, y| {
         image::Rgb([wave(x, y, 1), wave(x, y, 2), wave(x, y, 5)])
     });
     let mut file = std::io::Cursor::new(Vec::new());
@@ -128,6 +171,14 @@ struct Run {
     zoom_late: Vec<(usize, usize)>,
     /// The number of keys until now.
     keys: usize,
+    /// The start of the block view.
+    blocks: Option<Instant>,
+    block_frames: Vec<f32>,
+    /// The number of the blocks until now, and since when the last one waits
+    /// for its original image.
+    opened: usize,
+    waits: Option<Instant>,
+    sharp: Vec<f32>,
 }
 
 /// Measures, prints one line, and quits.
@@ -145,6 +196,11 @@ pub fn run(browser: Entity<Browser>, start: Instant, window: &mut Window, _: &mu
             zoom_frames: Vec::new(),
             zoom_late: Vec::new(),
             keys: 0,
+            blocks: None,
+            block_frames: Vec::new(),
+            opened: 0,
+            waits: None,
+            sharp: Vec::new(),
         };
         step(Rc::new(RefCell::new(run)), window);
     });
@@ -179,7 +235,14 @@ impl Run {
         };
         if now - filled > SCROLL_TIME {
             let zoom = (now - filled - SCROLL_TIME).as_secs_f32();
-            return self.zoom_frame(zoom, time.as_secs_f32(), missing, cx);
+            if let Some(start) = self.blocks {
+                let at = (now - start).as_secs_f32();
+                return self.block_frame(at, time.as_secs_f32(), now, cx);
+            }
+            if self.zoom_frame(zoom, time.as_secs_f32(), missing, cx) {
+                self.blocks = Some(now);
+            }
+            return false;
         }
         self.frames.push(time.as_secs_f32() * 1000.0);
         if missing > 0 {
@@ -219,6 +282,26 @@ impl Run {
         key > KEYS.len()
     }
 
+    fn block_frame(&mut self, at: f32, time: f32, now: Instant, cx: &mut App) -> bool {
+        self.block_frames.push(time * 1000.0);
+        if self.browser.read(cx).block_is_filled(cx)
+            && let Some(start) = self.waits.take()
+        {
+            self.sharp.push((now - start).as_secs_f32() * 1000.0);
+        }
+        let step = (at / BLOCK_TIME) as usize;
+        if self.opened <= step && step <= BLOCKS {
+            self.browser.update(cx, |browser, cx| match step {
+                0 => browser.open_block(0, cx),
+                BLOCKS => browser.close_block(cx),
+                _ => browser.step_block(1, cx),
+            });
+            self.waits = (step < BLOCKS).then_some(now);
+            self.opened = step + 1;
+        }
+        step > BLOCKS
+    }
+
     fn print(&self) {
         let filled = self
             .filled
@@ -229,6 +312,9 @@ impl Run {
         );
         print("scroll", &self.frames, &self.late);
         print("zoom", &self.zoom_frames, &self.zoom_late);
+        print("block view", &self.block_frames, &[]);
+        let sharp: Vec<_> = self.sharp.iter().map(|time| time.round()).collect();
+        println!("original image after {sharp:?} ms");
     }
 }
 
@@ -254,7 +340,7 @@ fn print(name: &str, frames: &[f32], late: &[(usize, usize)]) {
 pub fn shoot(browser: Entity<Browser>, path: PathBuf, start: Instant, window: &mut Window) {
     window.on_next_frame(move |window, cx| {
         let view = browser.read(cx);
-        let ready = view.is_filled() || start.elapsed() > FILL_LIMIT;
+        let ready = view.is_filled(cx) || start.elapsed() > FILL_LIMIT;
         if ready {
             if let Err(error) = save(window, &path) {
                 eprintln!("ashlar: no picture: {error}");

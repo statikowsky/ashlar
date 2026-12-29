@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::PER_PAGE;
-use crate::model::{ChannelInfo, Item};
+use crate::model::{ChannelInfo, Item, Kind};
 
 /// The page number that stands for the channel's own data.
 pub const INFO_PAGE: u32 = 0;
@@ -44,6 +44,18 @@ impl ChannelState {
 
     pub fn item(&self, index: usize) -> Option<&Arc<Item>> {
         self.items.get(index)?.as_ref()
+    }
+
+    /// Where the block is now, if it is not at `index`.
+    pub fn moved(&self, id: u64, index: usize) -> Option<usize> {
+        let is = |item: &Option<Arc<Item>>| {
+            let item = item.as_ref();
+            item.is_some_and(|item| item.id == id && item.kind != Kind::Channel)
+        };
+        if self.items.get(index).is_some_and(is) {
+            return None;
+        }
+        self.items.iter().position(is)
     }
 
     /// True after the server or the cache gave the first content.
@@ -112,7 +124,6 @@ impl ChannelState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Kind;
 
     fn items(ids: Range<u64>) -> Vec<Item> {
         ids.map(|id| Item {
@@ -165,6 +176,15 @@ mod tests {
         assert!(channel.wanted_pages(0..0).is_empty());
         channel.mark_stale();
         assert_eq!(channel.wanted_pages(0..0), [1, INFO_PAGE]);
+    }
+
+    #[test]
+    fn a_block_can_move() {
+        let mut channel = ChannelState::default();
+        channel.put_page(1, items(0..50), 128, true);
+        assert_eq!(channel.moved(3, 3), None);
+        assert_eq!(channel.moved(3, 7), Some(3));
+        assert_eq!(channel.moved(99, 3), None);
     }
 
     #[test]

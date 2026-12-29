@@ -4,7 +4,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 
 ## Structure
 - `crates/ashlar-core`: API, SQLite cache, image pipeline, grid math. No UI code, so its tests run in one second. Put logic here when you can.
-- `crates/ashlar-app`: the GPUI interface. `browser.rs` is the main view.
+- `crates/ashlar-app`: the GPUI interface. `browser.rs` is the main view, and `viewer.rs` is one block in the full window.
 
 ## How data moves
 1. Each frame, `Browser` tells the `Engine` which pages and images it wants, the most important ones first. The new list replaces the old one, so work that scrolled away stops.
@@ -30,8 +30,15 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - `zoom.rs` is only math: it gets the time and the space, and gives places. A grid at rest is a `uniform_list`; a grid in movement has its own places. Look at a picture in the middle of a movement after a change, because a test does not see an empty grid.
 - A list from an expired token has only the public channels. Check the token (`list_again`) before each new list.
 
+## Rules for the block view
+- `browser.rs` says in each frame which block is open (`prepare_block`), and `viewer.rs` loads and draws it. The grid follows the open block, so its pages and small images load as usual.
+- `look.rs` is only math: the place of the image, its size and its movement.
+- The full data of a block comes from the saved JSON of its page. Do not send an API request for each block that the user passes.
+- Other people write titles, texts, links and files. Open only addresses that pass `links::is_web`, and start only files that pass `Original::is_document`.
+- The view covers the root, so the root gets no mouse events then.
+
 ## Rules for keys
-- The scroll keys have the context `Grid`, and the keys of the palette have `Palette`. A key without a modifier must have a context, or the palette cannot receive it as text.
+- The scroll keys have the context `Grid`, the keys of an open block have `Block`, and the keys of the palette have `Palette`. A key without a modifier must have a context, or the palette cannot receive it as text.
 
 ## Rules for tests
 - Never test the offline copy with the real API: that downloads the channels of other people. Use a local server with made-up data.
@@ -40,6 +47,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - In a debug build, `ASHLAR_API` is the address of another server.
 - Do not open a normal window in a test: it takes the owner's focus. Use `--ghost`, `--measure` or `--shot`.
 - A picture of the UI: `cargo run --features shots --target-dir target/shots -- <slug> --shot out.png`.
+- `--block 3` opens the third block, for a picture of the block view.
 - A guest can send 30 API requests in a minute. Do not send requests in a loop.
 
 ## Dependencies

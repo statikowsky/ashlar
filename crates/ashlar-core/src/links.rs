@@ -35,6 +35,25 @@ pub fn is_token(text: &str) -> bool {
     (16..=512).contains(&text.len()) && text.chars().all(valid)
 }
 
+/// True for an address that is safe to open in the browser. Other people write
+/// the links in a channel, and `file:` or the address of an app is not safe.
+pub fn is_web(url: &str) -> bool {
+    let start = |scheme: &str| {
+        let head = url.get(..scheme.len());
+        head.is_some_and(|head| head.eq_ignore_ascii_case(scheme))
+            && url[scheme.len()..].starts_with(|char: char| char.is_alphanumeric())
+    };
+    start("https://") || start("http://")
+}
+
+/// "example.com" from "https://www.example.com/a".
+pub fn host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let host = host.rsplit('@').next().unwrap_or(host);
+    host.strip_prefix("www.").unwrap_or(host)
+}
+
 pub fn block_url(id: u64) -> String {
     format!("https://www.are.na/block/{id}")
 }
@@ -67,6 +86,18 @@ mod tests {
         ] {
             assert_eq!(channel_slug(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn only_web_addresses_are_safe() {
+        for url in ["https://x.org", "HTTP://x.org/a"] {
+            assert!(is_web(url), "{url}");
+        }
+        for url in ["", "https://", "file:///a", "https:x", "ftp://x", "žhttps"] {
+            assert!(!is_web(url), "{url}");
+        }
+        assert_eq!(host("https://www.example.com/a?b"), "example.com");
+        assert_eq!(host("http://are.na@evil.com#x"), "evil.com");
     }
 
     #[test]

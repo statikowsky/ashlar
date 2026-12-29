@@ -6,8 +6,10 @@
 mod browser;
 mod cell;
 mod ghost;
+mod look;
 mod measure;
 mod palette;
+mod rich;
 mod scrollbar;
 mod secrets;
 mod settings;
@@ -16,6 +18,7 @@ mod slider;
 mod system;
 mod theme;
 mod thumbs;
+mod viewer;
 mod zoom;
 
 use std::path::{Path, PathBuf};
@@ -30,8 +33,9 @@ use gpui::{
 };
 
 use crate::browser::{
-    Back, Bottom, Browser, OpenPalette, OpenSettings, PageDown, PageUp, Paste, Quit, Refresh,
-    ShowDataFolder, SignIn, SignOut, ToggleSidebar, ToggleSync, Top, ZoomIn, ZoomOut, ZoomReset,
+    Back, Bottom, Browser, NextBlock, OpenPalette, OpenSettings, PageDown, PageUp, Paste,
+    PreviousBlock, Quit, Refresh, ShowDataFolder, SignIn, SignOut, ToggleInfo, ToggleSidebar,
+    ToggleSync, Top, ZoomIn, ZoomOut, ZoomReset,
 };
 
 /// A shortcut with ⌘ on macOS and Ctrl on the other systems.
@@ -49,7 +53,7 @@ macro_rules! main_key {
 }
 
 const USAGE: &str = "usage: ashlar [channel link or slug] [--show grid|sign-in|settings|commands] \
-     [--ghost] [--measure] [--shot file.png]";
+     [--block number] [--ghost] [--measure] [--shot file.png]";
 
 /// What the window shows at the start, for pictures of the app.
 #[derive(Clone, Copy, PartialEq)]
@@ -69,6 +73,8 @@ struct Options {
     measure: bool,
     shot: Option<PathBuf>,
     show: Option<Page>,
+    /// The number of the block to open: 1 is the first one.
+    block: Option<usize>,
 }
 
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
@@ -85,6 +91,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
                     Some("commands") => Page::Commands,
                     _ => return Err(USAGE.into()),
                 });
+            }
+            "--block" => {
+                let number = args.next().and_then(|number| number.parse().ok());
+                options.block = Some(number.filter(|&number| number > 0).ok_or(USAGE)?);
             }
             "--shot" => options.shot = Some(args.next().ok_or(USAGE)?.into()),
             flag if flag.starts_with('-') => return Err(USAGE.into()),
@@ -212,6 +222,10 @@ fn commands(cx: &mut App) {
             MenuItem::action("Larger Blocks", ZoomIn),
             MenuItem::action("Smaller Blocks", ZoomOut),
             MenuItem::action("Default Block Size", ZoomReset),
+            MenuItem::separator(),
+            MenuItem::action("Next Block", NextBlock),
+            MenuItem::action("Previous Block", PreviousBlock),
+            MenuItem::action("Show or Hide the Information", ToggleInfo),
         ]),
     ]);
 }
@@ -251,6 +265,13 @@ fn shortcuts() -> Vec<KeyBinding> {
         KeyBinding::new(main_key!("down"), Bottom, Some("Grid")),
         KeyBinding::new("home", Top, Some("Grid")),
         KeyBinding::new("end", Bottom, Some("Grid")),
+        KeyBinding::new("right", NextBlock, Some("Block")),
+        KeyBinding::new("left", PreviousBlock, Some("Block")),
+        KeyBinding::new("i", ToggleInfo, Some("Block")),
+        KeyBinding::new("space", PageDown, Some("Block")),
+        KeyBinding::new("shift-space", PageUp, Some("Block")),
+        KeyBinding::new("pagedown", PageDown, Some("Block")),
+        KeyBinding::new("pageup", PageUp, Some("Block")),
         KeyBinding::new("up", palette::Up, Some("Palette")),
         KeyBinding::new("down", palette::Down, Some("Palette")),
         KeyBinding::new("enter", palette::Run, Some("Palette")),
@@ -312,6 +333,9 @@ fn open_window(
                 }
             } else if let Some(slug) = options.slug.or_else(|| engine.last_opened()) {
                 browser.open(slug, cx);
+            }
+            if let Some(number) = options.block {
+                browser.open_block(number - 1, cx);
             }
             match options.show {
                 Some(Page::Grid) => browser.toggle_sidebar(&ToggleSidebar, window, cx),
@@ -381,6 +405,8 @@ mod tests {
         assert!(parse(&["--show", "settings"]).unwrap().show == Some(Page::Settings));
         assert!(parse(&["--show", "x"]).is_err());
         assert!(parse(&["--shot"]).is_err());
+        assert_eq!(parse(&["--block", "3"]).unwrap().block, Some(3));
+        assert!(parse(&["--block", "0"]).is_err());
         assert!(parse(&["--other"]).is_err());
     }
 }

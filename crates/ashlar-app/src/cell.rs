@@ -7,6 +7,7 @@ use gpui::{
     Div, ImageSource, ParentElement, RenderImage, SharedString, Styled, div, img, px, relative, rgb,
 };
 
+use crate::look::Rect;
 use crate::theme::Theme;
 
 pub const CAPTION: f32 = 32.0;
@@ -18,6 +19,21 @@ pub struct Sides {
     /// The text breaks its lines as in a cell of this size. In a zoom the
     /// size of the cell changes in each frame, but the lines must not.
     pub text: f32,
+}
+
+/// The place of an image in its square.
+pub fn image_place(side: f32, aspect: f32) -> Rect {
+    let (width, height) = if aspect >= 1.0 {
+        (side, side / aspect)
+    } else {
+        (side * aspect, side)
+    };
+    Rect {
+        left: (side - width) / 2.0,
+        top: (side - height) / 2.0,
+        width,
+        height,
+    }
 }
 
 /// The square of a block. `image` is there when it is ready to draw.
@@ -39,17 +55,13 @@ pub fn square(item: &Item, image: Option<Arc<RenderImage>>, sides: Sides, theme:
                     .size(text_side),
             ),
         (Some(thumb), _) => {
-            let (width, height) = if thumb.aspect >= 1.0 {
-                (side, side / thumb.aspect)
-            } else {
-                (side * thumb.aspect, side)
-            };
+            let place = image_place(side, thumb.aspect);
             let place = div()
                 .absolute()
-                .left(px((side - width) / 2.0))
-                .top(px((side - height) / 2.0))
-                .w(px(width))
-                .h(px(height));
+                .left(px(place.left))
+                .top(px(place.top))
+                .w(px(place.width))
+                .h(px(place.height));
             square.child(match image {
                 Some(image) => place.child(img(ImageSource::Render(image)).size_full()),
                 None => place.bg(thumb.tint.map_or(theme.empty, rgb)),

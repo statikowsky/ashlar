@@ -85,6 +85,11 @@ impl<J: Job, const LANES: usize> Queue<J, LANES> {
         }
     }
 
+    /// False when nobody needs the job of a worker now.
+    pub fn wants(&self, key: J::Key) -> bool {
+        self.lock().wanted.contains(&key)
+    }
+
     pub fn finish(&self, key: J::Key) {
         self.lock().busy.remove(&key);
     }

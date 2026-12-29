@@ -12,16 +12,20 @@ use fast_image_resize::Resizer;
 
 use crate::PER_PAGE;
 use crate::api::{self, Client, Contents, Error};
+use crate::block::Block;
 use crate::channel::INFO_PAGE;
 use crate::model::{Account, ChannelInfo, Item};
 use crate::originals::{Folder, Originals};
 use crate::queue::{Job, Queue};
 use crate::store::{CachedPage, MY_CHANNELS, Store};
 use crate::sync::{self, Switch, SyncState};
-use crate::thumbs::{DiskCache, MAX_DISK_BYTES, Pixels, ThumbJob, ThumbKey, decode};
+use crate::thumbs::{DiskCache, MAX_DISK_BYTES, Pixels, Still, ThumbJob, ThumbKey, decode};
+use crate::view::{BlockJob, FileState, Opened, PictureJob};
 
 const PAGE_WORKERS: usize = 3;
 const DOWNLOAD_WORKERS: usize = 12;
+/// For the open block and the ones before and after it.
+const PICTURE_WORKERS: usize = 3;
 
 /// The lanes of the thumb queue.
 const DISK: usize = 0;
@@ -101,6 +105,33 @@ pub enum Event {
     ThumbFailed {
         key: ThumbKey,
     },
+    /// The full data of a block, after [`Engine::want_blocks`].
+    Block(Box<Block>),
+    BlockFailed {
+        id: u64,
+        error: Error,
+    },
+    /// An original image, after [`Engine::want_pictures`]. One that moves has
+    /// more than one frame.
+    Picture {
+        key: ThumbKey,
+        px: u32,
+        frames: Vec<Still>,
+    },
+    PictureFailed {
+        key: ThumbKey,
+    },
+    /// The channels that have a block; `total` can be more than the list.
+    AlsoIn {
+        block: u64,
+        channels: Vec<Item>,
+        total: usize,
+    },
+    /// The file of a block, after [`Engine::fetch_file`].
+    File {
+        block: u64,
+        state: FileState,
+    },
 }
 
 #[derive(Clone)]
@@ -124,15 +155,21 @@ pub(crate) struct Shared {
     pub(crate) store: Store,
     pub(crate) disk: DiskCache,
     pub(crate) originals: Folder,
+    pub(crate) opened: Opened,
     pub(crate) sync: Switch,
     pub(crate) pace: Duration,
     pages: Queue<PageJob, 1>,
     thumbs: Queue<ThumbJob, 2>,
+    pub(crate) blocks: Queue<BlockJob, 1>,
+    pub(crate) pictures: Queue<PictureJob, 1>,
+    /// The number of the last request for a file. A download with another
+    /// number stops.
+    pub(crate) file: AtomicU64,
     pub(crate) sink: Sink,
 }
 
 pub struct Engine {
-    shared: Arc<Shared>,
+    pub(crate) shared: Arc<Shared>,
     data: PathBuf,
     opens: AtomicU64,
 }
@@ -158,10 +195,14 @@ impl Engine {
             store,
             disk,
             originals: Folder::new(&config.data),
+            opened: Opened::new(&config.data),
             sync,
             pace: config.pace,
             pages: Queue::default(),
             thumbs: Queue::default(),
+            blocks: Queue::default(),
+            pictures: Queue::default(),
+            file: AtomicU64::new(0),
             sink: Box::new(sink),
         });
         // Decoding uses all of a core. Two cores stay free for the UI and
@@ -177,6 +218,13 @@ impl Engine {
             Shared::work_on_downloads,
         );
         spawn(&shared, "sync", 1, Shared::work_on_sync);
+        spawn(&shared, "blocks", 1, Shared::work_on_blocks);
+        spawn(
+            &shared,
+            "pictures",
+            PICTURE_WORKERS,
+            Shared::work_on_pictures,
+        );
         Ok(Self {
             shared,
             data: config.data,
@@ -292,11 +340,12 @@ impl Engine {
         self.in_background(|shared| {
             let images = shared.disk.size().unwrap_or(0);
             let database = shared.store.size().unwrap_or(0);
-            (shared.sink)(Event::Storage(images + database + shared.originals.size()));
+            let files = shared.originals.size() + shared.opened.size();
+            (shared.sink)(Event::Storage(images + database + files));
         });
     }
 
-    fn in_background(&self, work: impl FnOnce(&Shared) + Send + 'static) {
+    pub(crate) fn in_background(&self, work: impl FnOnce(&Shared) + Send + 'static) {
         let shared = self.shared.clone();
         thread::spawn(move || work(&shared));
     }
@@ -355,6 +404,7 @@ impl Engine {
     /// Makes the disk cache smaller, in the background.
     pub fn tidy(&self) {
         self.in_background(|shared| {
+            shared.opened.tidy();
             // Without a correct list, no image is safe to delete.
             if let Ok(keep) = shared.store.images_to_keep() {
                 let _ = shared.disk.prune(MAX_DISK_BYTES, &keep);
@@ -374,7 +424,7 @@ fn spawn(shared: &Arc<Shared>, name: &str, count: usize, work: fn(&Shared)) {
 }
 
 impl Shared {
-    fn wait_for_budget(&self) {
+    pub(crate) fn wait_for_budget(&self) {
         if let Some(wait) = self.client.wait_time(0) {
             (self.sink)(Event::Waiting(wait));
             thread::sleep(wait);
@@ -417,6 +467,7 @@ impl Shared {
             Ok(files) => self.originals.delete(&files),
             Err(error) => eprintln!("ashlar: the database is not deleted: {error}"),
         }
+        self.opened.wipe();
         if let Err(error) = self.disk.wipe() {
             eprintln!("ashlar: the images are not deleted: {error}");
         }

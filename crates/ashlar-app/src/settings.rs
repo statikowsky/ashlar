@@ -116,12 +116,13 @@ impl Mark {
     }
 }
 
-fn size(bytes: u64) -> String {
+pub fn size(bytes: u64) -> String {
     let megabytes = bytes as f64 / 1e6;
-    if megabytes < 1000.0 {
-        format!("{megabytes:.0} MB")
-    } else {
-        format!("{:.1} GB", megabytes / 1000.0)
+    match megabytes {
+        ..0.95 => format!("{:.0} KB", (megabytes * 1000.0).ceil()),
+        ..9.95 => format!("{megabytes:.1} MB"),
+        ..999.5 => format!("{megabytes:.0} MB"),
+        _ => format!("{:.1} GB", megabytes / 1000.0),
     }
 }
 
@@ -346,6 +347,8 @@ mod tests {
     #[test]
     fn sizes() {
         assert_eq!(size(12_300_000), "12 MB");
+        assert_eq!(size(1_840_000), "1.8 MB");
+        assert_eq!((&*size(300), &*size(0)), ("1 KB", "0 KB"));
         assert_eq!(size(1_250_000_000), "1.2 GB");
     }
 }

@@ -6,8 +6,7 @@ use std::rc::Rc;
 
 use gpui::{
     DispatchPhase, EntityId, HitboxBehavior, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ScrollHandle, Styled, UniformListScrollHandle, canvas, fill,
-    point, px, size,
+    MouseMoveEvent, MouseUpEvent, ScrollHandle, Styled, canvas, fill, point, px, size,
 };
 
 use crate::theme::Theme;
@@ -78,12 +77,11 @@ impl Scrollbar {
     /// list does not know it, and `view` is the view to draw again after a change.
     pub fn show(
         &self,
-        list: &UniformListScrollHandle,
+        list: ScrollHandle,
         max: Option<f32>,
         view: EntityId,
         theme: &Theme,
     ) -> impl IntoElement + use<> {
-        let list = list.0.borrow().base_handle.clone();
         let (state, theme) = (self.0.clone(), *theme);
         let place = canvas(
             |bounds, window, _| {

@@ -3,6 +3,7 @@
 //! its own threads and reports through one event sink.
 
 pub mod api;
+pub mod block;
 pub mod channel;
 pub mod engine;
 pub mod grid;
@@ -10,16 +11,20 @@ pub mod links;
 pub mod model;
 pub mod originals;
 pub mod queue;
+pub mod rich;
 pub mod store;
 pub mod sync;
 pub mod thumbs;
+pub mod view;
 
+pub use block::Block;
 pub use channel::ChannelState;
 pub use engine::{Config, Engine, Event};
 pub use model::{Account, ChannelInfo, Item, Kind, Thumb, Visibility};
-pub use originals::Originals;
+pub use originals::{Original, Originals};
 pub use sync::{Missing, Part, SyncState};
 pub use thumbs::{Pixels, ThumbJob, ThumbKey};
+pub use view::{BlockJob, FileState, PictureJob};
 
 /// The number of items in one API page. 50 items are about 27 KB with gzip.
 pub const PER_PAGE: usize = 50;

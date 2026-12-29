@@ -185,6 +185,18 @@ pub fn parse_me(json: &[u8]) -> Result<Account, serde_json::Error> {
     })
 }
 
+pub(crate) fn kind_of(name: &str) -> Kind {
+    match name {
+        "Image" => Kind::Image,
+        "Text" => Kind::Text,
+        "Link" => Kind::Link,
+        "Attachment" => Kind::Attachment,
+        "Embed" => Kind::Embed,
+        "Channel" => Kind::Channel,
+        _ => Kind::Other,
+    }
+}
+
 fn parse_item(value: serde_json::Value) -> Item {
     let id = value.get("id").and_then(|id| id.as_u64()).unwrap_or(0);
     let Ok(wire) = serde_json::from_value::<WireItem>(value) else {
@@ -201,15 +213,7 @@ fn parse_item(value: serde_json::Value) -> Item {
             updated: None,
         };
     };
-    let kind = match wire.kind.as_str() {
-        "Image" => Kind::Image,
-        "Text" => Kind::Text,
-        "Link" => Kind::Link,
-        "Attachment" => Kind::Attachment,
-        "Embed" => Kind::Embed,
-        "Channel" => Kind::Channel,
-        _ => Kind::Other,
-    };
+    let kind = kind_of(&wire.kind);
     let thumb = wire.image.and_then(|image| {
         let small = image.small?;
         let aspect = match (small.width, small.height) {

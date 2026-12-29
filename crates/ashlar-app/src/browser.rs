@@ -11,18 +11,20 @@ use ashlar_core::api::Error;
 use ashlar_core::channel::INFO_PAGE;
 use ashlar_core::grid::{Grid, load_order};
 use ashlar_core::{
-    Account, ChannelState, Engine, Event, Item, Kind, Originals, SyncState, ThumbJob, ThumbKey,
-    links,
+    Account, Block, BlockJob, ChannelState, Engine, Event, FileState, Item, Kind, Original,
+    Originals, PER_PAGE, SyncState, ThumbJob, ThumbKey, links,
 };
 use async_channel::Receiver;
 use gpui::{
-    Action, Context, DispatchPhase, Entity, FocusHandle, Focusable, HitboxBehavior, IntoElement,
-    KeyContext, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, PinchEvent, Pixels,
-    Point, PromptLevel, Render, ScrollEvent, SharedString, StyleRefinement, Styled, TouchPhase,
-    UniformListScrollHandle, Window, actions, canvas, div, point, prelude::*, px, uniform_list,
+    Action, ClickEvent, Context, DispatchPhase, Entity, FocusHandle, Focusable, HitboxBehavior,
+    IntoElement, KeyContext, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
+    PinchEvent, Pixels, Point, PromptLevel, Render, ScrollEvent, SharedString, StyleRefinement,
+    Styled, TouchPhase, UniformListScrollHandle, Window, actions, canvas, div, point, prelude::*,
+    px, uniform_list,
 };
 
 use crate::cell::{self, Sides};
+use crate::look::Rect;
 use crate::palette::{self, Choice, Palette};
 use crate::scrollbar::Scrollbar;
 use crate::secrets;
@@ -32,6 +34,7 @@ use crate::slider::{Slide, Slider};
 use crate::system;
 use crate::theme::Theme;
 use crate::thumbs::Thumbs;
+use crate::viewer::{Go, Scene, Viewer};
 use crate::zoom::{At, GAP, Layout, Space, Zoom, row_height};
 
 actions!(
@@ -55,14 +58,17 @@ actions!(
         OpenSettings,
         OpenPalette,
         ShowDataFolder,
+        NextBlock,
+        PreviousBlock,
+        ToggleInfo,
         Quit
     ]
 );
 
 const MARGIN: f32 = 24.0;
-const HEADER: f32 = 48.0;
+pub const HEADER: f32 = 48.0;
 /// The space for the window buttons of macOS, which are inside the header.
-const WINDOW_BUTTONS: f32 = if cfg!(target_os = "macos") {
+pub const WINDOW_BUTTONS: f32 = if cfg!(target_os = "macos") {
     80.0
 } else {
     MARGIN
@@ -70,7 +76,7 @@ const WINDOW_BUTTONS: f32 = if cfg!(target_os = "macos") {
 /// A narrower header has no space for the slider.
 const SLIDER_SPACE: f32 = 460.0;
 /// How fast the mouse wheel changes the size.
-const WHEEL_SPEED: f32 = 0.004;
+pub const WHEEL_SPEED: f32 = 0.004;
 /// The trackpad sends scroll events after the fingers left it. Those of a
 /// zoom must not scroll the grid. A longer pause is a new scroll.
 const MOMENTUM_PAUSE: Duration = Duration::from_millis(100);
@@ -137,6 +143,15 @@ pub struct Browser {
     storage: Option<u64>,
     /// The original images and files, for the settings page.
     originals: Option<Originals>,
+    /// One block in the full window.
+    viewer: Entity<Viewer>,
+    /// The position of the block in `viewer`, and the last step to it.
+    at: usize,
+    step: isize,
+    /// A block to open outside of Ashlar, when its data is here.
+    outside: Option<u64>,
+    /// The file that the engine gets now.
+    file: Option<Original>,
     focus: FocusHandle,
     /// Cells without their image in the last frame, for the measurements.
     pub missing: usize,
@@ -163,6 +178,14 @@ impl Browser {
         })
         .detach();
         let zoom = Zoom::new(engine.block_size());
+        let viewer = cx.new(|_| Viewer::new(engine.clone()));
+        cx.subscribe(&viewer, |this, _, go: &Go, cx| match go {
+            Go::Close => this.close_block(cx),
+            Go::Step(step) => this.step_block(*step, cx),
+            Go::Channel(slug) => this.open(slug.clone(), cx),
+            Go::Open(block) => this.open_outside(block, cx),
+        })
+        .detach();
         Self {
             engine,
             events,
@@ -204,6 +227,11 @@ impl Browser {
             mark: Mark::default(),
             storage: None,
             originals: None,
+            viewer,
+            at: 0,
+            step: 1,
+            outside: None,
+            file: None,
             focus: cx.focus_handle(),
             missing: 0,
         }
@@ -225,6 +253,7 @@ impl Browser {
         self.slug = Some(slug);
         self.sign_in = SignInPanel::Closed;
         self.settings_open = false;
+        self.leave_block(cx);
         self.select_in_sidebar(cx);
         self.channel = ChannelState::default();
         self.message = None;
@@ -244,6 +273,7 @@ impl Browser {
         channels: Vec<Item>,
         cx: &mut Context<Self>,
     ) {
+        self.slug = channel.info.as_ref().map(|info| info.slug.clone());
         self.channel = channel;
         self.signed_in(account, cx);
         self.set_channels(channels, cx);
@@ -347,6 +377,7 @@ impl Browser {
             } if open == current => {
                 self.message = None;
                 self.channel.put_page(page, items, total, fresh);
+                self.find_block(cx);
             }
             Event::PageFresh { open, page } if open == current => {
                 self.message = None;
@@ -401,17 +432,37 @@ impl Browser {
                 self.channel = ChannelState::default();
                 self.history.clear();
                 self.thumbs.clear(window);
+                self.leave_block(cx);
+                self.viewer.update(cx, |viewer, _| viewer.clear());
                 self.message = None;
                 window.set_window_title("Ashlar");
             }
             Event::Thumb { key, px, pixels } => self.thumbs.put(key, px, pixels, window),
             Event::ThumbFailed { key } => self.thumbs.fail(key),
+            Event::Block(block) if self.outside == Some(block.id) => {
+                self.outside = None;
+                self.open_outside(&block, cx);
+            }
+            Event::BlockFailed { id, .. } if self.outside == Some(id) => {
+                self.outside = None;
+                cx.open_url(&links::block_url(id));
+            }
+            Event::File { block, state } => self.take_file(block, state, cx),
+            Event::Block(_)
+            | Event::BlockFailed { .. }
+            | Event::Picture { .. }
+            | Event::PictureFailed { .. }
+            | Event::AlsoIn { .. } => self.viewer.update(cx, |viewer, _| viewer.apply(event)),
             _ => {}
         }
     }
 
     /// True when the screen shows all it can show.
-    pub fn is_filled(&self) -> bool {
+    pub fn is_filled(&self, cx: &gpui::App) -> bool {
+        let viewer = self.viewer.read(cx);
+        if viewer.is_visible() {
+            return viewer.is_filled();
+        }
         self.sign_in != SignInPanel::Closed
             || self.settings_open && self.storage.is_some() && self.sync != SyncState::On
             || self.channel.is_loaded() && self.missing == 0 && !self.visible.is_empty()
@@ -487,17 +538,27 @@ impl Browser {
     /// The zoom, its space and the scroll position, for a new gesture.
     fn zoom(&mut self, cx: &mut Context<Self>) -> (&mut Zoom, Space, f32, Instant) {
         let top = self.scroll_top();
-        self.zoom.smooth = !cx.reduce_motion() && !system::reduces_motion();
+        self.zoom.smooth = moves(cx);
         cx.notify();
         (&mut self.zoom, self.space, top, Instant::now())
     }
 
     pub fn zoom_step(&mut self, step: isize, cx: &mut Context<Self>) {
+        if self.block_is_open(cx) {
+            let smooth = moves(cx);
+            let viewer = self.viewer.clone();
+            return viewer.update(cx, |viewer, cx| viewer.zoom_step(step, smooth, cx));
+        }
         let (zoom, space, top, now) = self.zoom(cx);
         zoom.step(step, space, top, now);
     }
 
     fn zoom_reset(&mut self, _: &ZoomReset, _: &mut Window, cx: &mut Context<Self>) {
+        if self.block_is_open(cx) {
+            let smooth = moves(cx);
+            let viewer = self.viewer.clone();
+            return viewer.update(cx, |viewer, cx| viewer.zoom_reset(smooth, cx));
+        }
         let (zoom, space, top, now) = self.zoom(cx);
         zoom.reset(space, top, now);
     }
@@ -601,14 +662,230 @@ impl Browser {
         self.engine.want_thumbs(jobs);
     }
 
-    fn click(&mut self, index: usize, cx: &mut Context<Self>) {
+    /// A click opens a block here. With ⌘ or Ctrl, it opens the page or the
+    /// file of the block.
+    fn click(&mut self, index: usize, outside: bool, cx: &mut Context<Self>) {
         let Some(item) = self.channel.item(index).cloned() else {
             return;
         };
         match (&item.slug, item.kind) {
             (Some(slug), Kind::Channel) => self.open(slug.clone(), cx),
-            _ => cx.open_url(&links::block_url(item.id)),
+            _ if outside => {
+                self.outside = Some(item.id);
+                self.engine.want_blocks(vec![self.job(index, &item)]);
+            }
+            _ => self.open_block(index, cx),
         }
+    }
+
+    fn job(&self, index: usize, item: &Item) -> BlockJob {
+        BlockJob {
+            slug: self.slug.clone().unwrap_or_default(),
+            page: (index / PER_PAGE) as u32 + 1,
+            id: item.id,
+        }
+    }
+
+    fn block_is_open(&self, cx: &gpui::App) -> bool {
+        self.viewer.read(cx).is_open()
+    }
+
+    /// Shows one block in the full window.
+    pub fn open_block(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.at = index;
+        self.outside = None;
+        let smooth = moves(cx);
+        self.viewer.update(cx, |viewer, cx| viewer.show(smooth, cx));
+        cx.notify();
+    }
+
+    pub fn close_block(&mut self, cx: &mut Context<Self>) {
+        self.forget_file(cx);
+        let smooth = moves(cx);
+        self.viewer
+            .update(cx, |viewer, cx| viewer.close(smooth, cx));
+        cx.notify();
+    }
+
+    /// Removes the block without a movement: another page comes.
+    fn leave_block(&mut self, cx: &mut Context<Self>) {
+        self.forget_file(cx);
+        self.outside = None;
+        self.viewer.update(cx, |viewer, _| viewer.shut());
+    }
+
+    /// The next block (1) or the previous one (-1). It can be on a page that
+    /// is not here. The channels are not blocks.
+    fn neighbor(&self, index: usize, step: isize) -> Option<usize> {
+        let mut index = index;
+        loop {
+            index = index.checked_add_signed(step)?;
+            if index >= self.channel.len() {
+                return None;
+            }
+            let item = self.channel.item(index);
+            if item.is_none_or(|item| item.kind != Kind::Channel) {
+                return Some(index);
+            }
+        }
+    }
+
+    /// True when the open block shows its original image.
+    pub fn block_is_filled(&self, cx: &gpui::App) -> bool {
+        self.viewer.read(cx).is_filled()
+    }
+
+    pub fn step_block(&mut self, step: isize, cx: &mut Context<Self>) {
+        let Some(index) = self.neighbor(self.at, step) else {
+            return;
+        };
+        self.forget_file(cx);
+        (self.at, self.step) = (index, step);
+        self.reveal(index);
+        cx.notify();
+    }
+
+    /// The grid follows the open block, so that the block goes back to a
+    /// place that the user sees.
+    fn reveal(&mut self, index: usize) {
+        if let Some(layout) = self.zoom.stop() {
+            self.put(layout);
+        }
+        let row = self.row_height();
+        let top = self.grid.row_of(index) as f32 * row;
+        let screen = self.space.height;
+        let now = self.scroll_top();
+        if top < now || top + row > now + screen {
+            let top = top - (screen - row).max(0.0) / 2.0;
+            self.set_scroll_top(top.clamp(0.0, self.max_scroll_top()));
+        }
+    }
+
+    /// After a change of the channel, the open block can have a new place.
+    fn find_block(&mut self, cx: &mut Context<Self>) {
+        let id = self.viewer.read(cx).id();
+        if let Some(index) = id.and_then(|id| self.channel.moved(id, self.at)) {
+            self.at = index;
+            self.reveal(index);
+        }
+    }
+
+    /// Opens the page of a block in the browser, or its file in its app.
+    fn open_outside(&mut self, block: &Block, cx: &mut Context<Self>) {
+        match (&block.file, &block.source) {
+            (Some(file), _) if block.kind == Kind::Attachment => {
+                self.file = Some(file.clone());
+                self.engine.fetch_file(file.clone());
+            }
+            (_, Some(source)) if matches!(block.kind, Kind::Link | Kind::Embed) => {
+                cx.open_url(&source.url);
+            }
+            _ => cx.open_url(&links::block_url(block.id)),
+        }
+    }
+
+    fn take_file(&mut self, block: u64, state: FileState, cx: &mut Context<Self>) {
+        let Some(file) = self.file.take_if(|file| file.block == block) else {
+            return;
+        };
+        let shows = self.viewer.read(cx).id() == Some(block);
+        let (text, state) = match state {
+            FileState::Ready(path) => {
+                // Anybody can add a file to an open channel. The system
+                // starts only what is a document for sure.
+                if file.is_document() {
+                    cx.open_with_system(&path);
+                } else {
+                    cx.reveal_path(&path);
+                }
+                (None, None)
+            }
+            FileState::Failed(error) => (Some(error.clone()), Some(FileState::Failed(error))),
+            state => {
+                self.file = Some(file);
+                (Some("Downloads the file…".into()), Some(state))
+            }
+        };
+        if shows {
+            self.viewer
+                .update(cx, |viewer, cx| viewer.set_file(state, cx));
+        } else {
+            self.message = text.map(Into::into);
+        }
+    }
+
+    /// A file must not open after the user left its block.
+    fn forget_file(&mut self, cx: &mut Context<Self>) {
+        if self.file.take().is_some() {
+            self.engine.forget_file();
+            self.viewer
+                .update(cx, |viewer, cx| viewer.set_file(None, cx));
+        }
+    }
+
+    /// Tells the block view what it shows in this frame.
+    fn prepare_block(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let viewer = self.viewer.clone();
+        if !viewer.read(cx).is_visible() {
+            return viewer.update(cx, |viewer, cx| viewer.frame(Scene::default(), window, cx));
+        }
+        // For example in a window with a new size.
+        if self.block_is_open(cx) && !self.visible.contains(&self.at) {
+            self.reveal(self.at);
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
+        // The page of the block came, and the block is a channel.
+        let item = self.channel.item(self.at);
+        if item.is_some_and(|item| item.kind == Kind::Channel) {
+            let next = self.neighbor(self.at, self.step);
+            match next.or_else(|| self.neighbor(self.at, -self.step)) {
+                Some(index) => self.at = index,
+                None => return self.leave_block(cx),
+            }
+        }
+        let (at, side) = (self.at, self.grid.cell);
+        let item = self.channel.item(at).cloned();
+        let (next, previous) = (self.neighbor(at, 1), self.neighbor(at, -1));
+        let near = [Some(at), next, previous].into_iter().flatten();
+        let near = near.filter_map(|index| {
+            let item = self.channel.item(index)?;
+            Some((item.clone(), self.job(index, item)))
+        });
+        let near = near.collect();
+        let (row, column) = (self.grid.row_of(at), at % self.grid.columns);
+        let cell = Rect {
+            left: self.sidebar_width() + MARGIN + column as f32 * (side + GAP),
+            top: HEADER + row as f32 * self.row_height() - self.scroll_top(),
+            width: side,
+            height: side,
+        };
+        let thumb = item.as_ref().and_then(|item| item.thumb.as_ref());
+        let image = thumb.map_or(cell, |thumb| {
+            let place = cell::image_place(side, thumb.aspect);
+            Rect {
+                left: cell.left + place.left,
+                top: cell.top + place.top,
+                ..place
+            }
+        });
+        let key = thumb.map(|thumb| ThumbKey::new(&thumb.url));
+        let info = self.channel.info.as_ref();
+        let scene = Scene {
+            channel: info
+                .map(|info| info.title.clone().into())
+                .unwrap_or_default(),
+            slug: self.slug.clone(),
+            index: at,
+            total: self.channel.len(),
+            item,
+            has_next: next.is_some(),
+            has_previous: previous.is_some(),
+            near,
+            small: key.and_then(|key| self.thumbs.draw(key)),
+            cell,
+            image,
+        };
+        viewer.update(cx, |viewer, cx| viewer.frame(scene, window, cx));
     }
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
@@ -638,6 +915,7 @@ impl Browser {
 
     pub fn open_sign_in(&mut self, _: &SignIn, _: &mut Window, cx: &mut Context<Self>) {
         if self.sign_in == SignInPanel::Closed {
+            self.leave_block(cx);
             self.sign_in = SignInPanel::Open(None);
             cx.notify();
         }
@@ -703,6 +981,7 @@ impl Browser {
     }
 
     pub fn open_settings(&mut self, _: &OpenSettings, _: &mut Window, cx: &mut Context<Self>) {
+        self.leave_block(cx);
         self.settings_open = true;
         self.engine.measure_storage();
         self.engine.measure_originals();
@@ -710,7 +989,7 @@ impl Browser {
     }
 
     /// The commands that make sense now, for the palette.
-    fn commands(&self) -> Vec<(&'static str, Box<dyn Action>)> {
+    fn commands(&self, cx: &gpui::App) -> Vec<(&'static str, Box<dyn Action>)> {
         let signed_in = self.sidebar.is_some();
         let mut commands: Vec<(&'static str, Box<dyn Action>)> = vec![
             ("Open the Copied Link", Box::new(Paste)),
@@ -723,8 +1002,14 @@ impl Browser {
             ("Settings", Box::new(OpenSettings)),
             ("Show the Data Folder", Box::new(ShowDataFolder)),
         ];
-        if !self.history.is_empty() {
+        let block = self.block_is_open(cx);
+        if block || !self.history.is_empty() {
             commands.insert(0, ("Back", Box::new(Back)));
+        }
+        if block {
+            commands.insert(0, ("Show or Hide the Information", Box::new(ToggleInfo)));
+            commands.insert(0, ("Previous Block", Box::new(PreviousBlock)));
+            commands.insert(0, ("Next Block", Box::new(NextBlock)));
         }
         if signed_in {
             let (sidebar, sync) = (self.sidebar_open, self.sync != SyncState::Off);
@@ -770,7 +1055,7 @@ impl Browser {
         }
         let channels = self.sidebar.as_ref();
         let channels = channels.map_or_else(Vec::new, |s| s.read(cx).channels().to_vec());
-        let commands = self.commands();
+        let commands = self.commands(cx);
         let palette = cx.new(|cx| Palette::new(commands, &channels, cx));
         cx.subscribe_in(
             &palette,
@@ -808,6 +1093,9 @@ impl Browser {
             self.settings_open = false;
             return cx.notify();
         }
+        if self.block_is_open(cx) {
+            return self.close_block(cx);
+        }
         if let Some((slug, scroll)) = self.history.pop() {
             self.show(slug, scroll, cx);
         }
@@ -823,6 +1111,10 @@ impl Browser {
     }
 
     fn scroll_by(&mut self, screens: f32, window: &Window, cx: &mut Context<Self>) {
+        if self.block_is_open(cx) {
+            let viewer = self.viewer.clone();
+            return viewer.update(cx, |viewer, cx| viewer.scroll(screens, cx));
+        }
         let screen = window.viewport_size().height.as_f32() - HEADER - self.row_height() / 2.0;
         self.scroll_to(self.scroll_top() + screens * screen, cx);
     }
@@ -1086,7 +1378,10 @@ impl Browser {
         self.missing += usize::from(key.is_some() && image.is_none());
         let line = theme.line_hover;
         cell.cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| this.click(index, cx)))
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                let outside = event.modifiers().secondary(cx);
+                this.click(index, outside, cx);
+            }))
             .child(cell::square(&item, image, sides, theme).hover(|style| style.border_color(line)))
             .child(cell::caption(&item, sides, theme))
     }
@@ -1150,9 +1445,12 @@ impl Browser {
         let rows = self.grid.rows(self.channel.len());
         let theme = *theme;
         let max = self.max_scroll_top();
-        let scrollbar = self
-            .scrollbar
-            .show(&self.scroll, Some(max), cx.entity_id(), &theme);
+        let scrollbar = self.scrollbar.show(
+            self.scroll.0.borrow().base_handle.clone(),
+            Some(max),
+            cx.entity_id(),
+            &theme,
+        );
         let body = div().relative().flex_1().min_h_0();
         if self.zoom.is_moving() {
             let blocks = self.moving_blocks(&theme, cx).into_any_element();
@@ -1195,7 +1493,29 @@ impl Render for Browser {
         self.thumbs.begin_frame(window);
         self.layout(window, cx);
         self.ask(window.scale_factor(), cx);
-        let sidebar = (self.sidebar_width() > 0.0)
+        self.prepare_block(window, cx);
+        let viewer = self.viewer.read(cx);
+        let (block, covers) = (viewer.is_open(), viewer.covers());
+        let viewer = viewer.is_visible().then(|| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .when(block, |view| view.occlude())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                        if event.position.y.as_f32() < HEADER {
+                            this.press_title(event, window, cx);
+                        }
+                    }),
+                )
+                // The view is over the root, which then gets no movement.
+                .on_mouse_move(cx.listener(Self::drag_title))
+                .child(self.viewer.clone())
+        });
+        let sidebar = (self.sidebar_width() > 0.0 && !covers)
             .then(|| self.sidebar.clone())
             .flatten();
         let sidebar = sidebar.map(|sidebar| {
@@ -1220,7 +1540,21 @@ impl Render for Browser {
         let covered =
             self.palette.is_some() || self.settings_open || self.sign_in != SignInPanel::Closed;
         let mut keys = KeyContext::default();
-        keys.add(if covered { "Page" } else { "Grid" });
+        keys.add(match (covered, block) {
+            (true, _) => "Page",
+            (false, true) => "Block",
+            (false, false) => "Grid",
+        });
+        let main = (!covers).then(|| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .flex_col()
+                .child(self.header(&theme, cx))
+                .child(self.body(&theme, cx))
+        });
         div()
             .size_full()
             .relative()
@@ -1258,22 +1592,28 @@ impl Render for Browser {
             .on_mouse_move(cx.listener(Self::drag_title))
             .children(sidebar)
             .children(title)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .child(self.header(&theme, cx))
-                    .child(self.body(&theme, cx)),
-            )
+            .children(main)
+            .children(viewer)
             .children(self.palette.clone())
+            .when(block, |root| {
+                root.on_action(cx.listener(|this, _: &NextBlock, _, cx| this.step_block(1, cx)))
+                    .on_action(
+                        cx.listener(|this, _: &PreviousBlock, _, cx| this.step_block(-1, cx)),
+                    )
+                    .on_action(cx.listener(|this, _: &ToggleInfo, _, cx| {
+                        this.viewer.update(cx, |viewer, cx| viewer.toggle_info(cx));
+                    }))
+            })
     }
 }
 
+/// False when the user wants less movement on the screen.
+pub fn moves(cx: &gpui::App) -> bool {
+    !cx.reduce_motion() && !system::reduces_motion()
+}
+
 /// A part of the title bar that does not move the window.
-fn control(child: impl IntoElement) -> gpui::Div {
+pub fn control(child: impl IntoElement) -> gpui::Div {
     div()
         .flex_none()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1840,5 +2180,345 @@ mod tests {
 
         cx.simulate_keystrokes("escape");
         assert!(!browser.read_with(cx, |browser, _| browser.settings_open));
+    }
+
+    /// A channel with these kinds of blocks; the first one has the number 100.
+    fn fill_kinds(
+        browser: &Entity<Browser>,
+        kinds: &[Kind],
+        total: usize,
+        page: u32,
+        cx: &mut VisualTestContext,
+    ) {
+        let open = browser.read_with(cx, |browser, _| browser.open);
+        let first = 100 + u64::from(page - 1) * PER_PAGE as u64;
+        let items = (first..).zip(kinds).map(|(id, &kind)| Item {
+            kind,
+            thumb: (kind == Kind::Image).then(|| ashlar_core::Thumb {
+                url: format!("small-{id}").into(),
+                tint: None,
+                aspect: 1.5,
+            }),
+            ..channel(id)
+        });
+        let event = Event::Page {
+            open,
+            page,
+            items: items.collect(),
+            total,
+            fresh: true,
+        };
+        give(browser, event, cx);
+    }
+
+    fn block(id: u64, kind: Kind) -> Block {
+        Block {
+            id,
+            kind,
+            title: None,
+            description: Vec::new(),
+            text: Vec::new(),
+            source: None,
+            picture: None,
+            file: None,
+            added_by: None,
+            added: None,
+        }
+    }
+
+    /// The number of the open block.
+    fn shown(browser: &Entity<Browser>, cx: &mut VisualTestContext) -> Option<u64> {
+        browser.read_with(cx, |browser, cx| browser.viewer.read(cx).id())
+    }
+
+    /// Draws frames until `done`.
+    fn wait_until(
+        browser: &Entity<Browser>,
+        cx: &mut VisualTestContext,
+        done: impl Fn(&Viewer) -> bool,
+    ) {
+        let start = Instant::now();
+        while !browser.read_with(cx, |browser, cx| done(browser.viewer.read(cx))) {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+            browser.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        }
+    }
+
+    /// The place of the first block.
+    const FIRST: (f32, f32) = (sidebar::WIDTH + MARGIN + 100.0, HEADER + 100.0);
+
+    fn open_first(browser: &Entity<Browser>, cx: &mut VisualTestContext) {
+        click(FIRST.0, FIRST.1, cx);
+        wait_until(browser, cx, Viewer::covers);
+    }
+
+    #[gpui::test]
+    fn a_block_opens_and_goes_back_to_its_place(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        sign_in(&browser, cx);
+        paste("some-channel", cx);
+        let mut kinds = vec![Kind::Image; 50];
+        (kinds[1], kinds[2]) = (Kind::Channel, Kind::Text);
+        fill_kinds(&browser, &kinds, 50, 1, cx);
+        click(FIRST.0, FIRST.1, cx);
+        // The block starts at its small image, in the grid.
+        let start = cx.debug_bounds("picture").unwrap();
+        assert!(start.size.width < px(400.0) && start.left() > px(sidebar::WIDTH));
+        wait_until(&browser, cx, Viewer::covers);
+        let end = cx.debug_bounds("picture").unwrap();
+        assert!(end.size.width > px(900.0));
+        assert_eq!(shown(&browser, cx), Some(100));
+        assert_eq!(cx.opened_url(), None);
+        // The channel between the blocks is not a block.
+        cx.simulate_keystrokes("right");
+        assert_eq!(shown(&browser, cx), Some(102));
+        cx.simulate_keystrokes("left left");
+        assert_eq!(shown(&browser, cx), Some(100));
+        let wide = cx.debug_bounds("stage").map(|stage| stage.size.width);
+        cx.simulate_keystrokes("i");
+        assert!(cx.debug_bounds("stage").map(|stage| stage.size.width) >= wide);
+        assert!(cx.debug_bounds("information").is_none());
+        // The grid follows to the end of the channel.
+        for _ in 0..60 {
+            cx.simulate_keystrokes("right");
+        }
+        assert_eq!(shown(&browser, cx), Some(149));
+        browser.read_with(cx, |browser, _| assert!(browser.visible.contains(&49)));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(shown(&browser, cx), None);
+        wait_until(&browser, cx, |viewer| !viewer.is_visible());
+        assert_eq!(slug(&browser, cx).as_deref(), Some("some-channel"));
+        browser.read_with(cx, |browser, _| assert!(browser.visible.contains(&49)));
+        // The scroll keys are for the grid again.
+        cx.simulate_keystrokes("home");
+        assert_eq!(
+            browser.read_with(cx, |browser, _| browser.scroll_top()),
+            0.0
+        );
+    }
+
+    #[gpui::test]
+    fn the_next_block_can_be_on_a_page_that_is_not_here(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        paste("some-channel", cx);
+        fill_kinds(&browser, &[Kind::Image; 50], 120, 1, cx);
+        browser.update(cx, |browser, cx| browser.open_block(49, cx));
+        cx.run_until_parked();
+        assert_eq!(shown(&browser, cx), Some(149));
+        cx.simulate_keystrokes("right");
+        assert_eq!(shown(&browser, cx), None);
+        let mut kinds = [Kind::Image; 50];
+        kinds[0] = Kind::Channel;
+        fill_kinds(&browser, &kinds, 120, 2, cx);
+        assert_eq!(shown(&browser, cx), Some(151));
+        // A new block at the start of the channel moves all others.
+        let mut kinds = [Kind::Image; 50];
+        kinds[0] = Kind::Text;
+        fill_kinds(&browser, &kinds, 120, 1, cx);
+        assert_eq!(shown(&browser, cx), Some(151));
+        // Another page closes the block.
+        cx.dispatch_action(OpenSettings);
+        assert_eq!(shown(&browser, cx), None);
+    }
+
+    #[gpui::test]
+    fn the_mouse_enlarges_and_moves_the_image(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        sign_in(&browser, cx);
+        paste("some-channel", cx);
+        fill_kinds(&browser, &[Kind::Image; 10], 10, 1, cx);
+        open_first(&browser, cx);
+        let picture = ashlar_core::block::Picture {
+            url: "https://x.org/original".into(),
+            backup: None,
+            size: Some((3000, 2000)),
+        };
+        let image = Block {
+            picture: Some(picture),
+            ..block(100, Kind::Image)
+        };
+        give(&browser, Event::Block(Box::new(image)), cx);
+        let place = |cx: &mut VisualTestContext| cx.debug_bounds("picture").unwrap();
+        let rest = place(cx);
+        let at = point(px(300.0), px(300.0));
+        let press = |clicks, cx: &mut VisualTestContext| {
+            cx.simulate_event(MouseDownEvent {
+                position: at,
+                button: MouseButton::Left,
+                click_count: clicks,
+                ..Default::default()
+            });
+            cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        };
+        press(2, cx);
+        let large = place(cx);
+        assert!(large.size.width > rest.size.width * 2.0);
+        let part = |place: gpui::Bounds<Pixels>| (at.x - place.left()) / place.size.width;
+        assert!((part(large) - part(rest)).abs() < 0.001);
+        // A drag moves the image, and a scroll too.
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        let to = at + point(px(-50.0), px(-30.0));
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        assert!((place(cx).left() - large.left() + px(50.0)).abs() < px(0.1));
+        cx.simulate_event(ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-20.0))),
+            ..Default::default()
+        });
+        assert!((place(cx).top() - large.top() + px(50.0)).abs() < px(0.1));
+        press(2, cx);
+        assert_eq!(place(cx), rest);
+        cx.simulate_event(PinchEvent {
+            position: at,
+            delta: 0.5,
+            ..Default::default()
+        });
+        assert!((place(cx).size.width - rest.size.width * 1.5).abs() < px(0.1));
+        cx.simulate_keystrokes(&format!("{MAIN_KEY}-0"));
+        assert_eq!(place(cx), rest);
+        cx.simulate_keystrokes(&format!("{MAIN_KEY}-="));
+        assert!(place(cx).size.width > rest.size.width);
+        // The next block starts at rest, and the grid kept its size.
+        cx.simulate_keystrokes("right left");
+        assert_eq!(place(cx), rest);
+    }
+
+    fn file(id: u64, extension: &str) -> Block {
+        let file = Original {
+            block: id,
+            url: "http://127.0.0.1:1/file".into(),
+            name: "Guide".into(),
+            extension: extension.into(),
+            bytes: 10,
+        };
+        Block {
+            file: Some(file),
+            ..block(id, Kind::Attachment)
+        }
+    }
+
+    fn ready(id: u64) -> Event {
+        Event::File {
+            block: id,
+            state: FileState::Ready("/a/Guide.pdf".into()),
+        }
+    }
+
+    #[gpui::test]
+    fn the_key_and_a_click_open_the_page_or_the_file(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        sign_in(&browser, cx);
+        paste("some-channel", cx);
+        let kinds = [Kind::Link, Kind::Attachment, Kind::Text];
+        fill_kinds(&browser, &kinds, 3, 1, cx);
+        let key = cx.update(|_, cx| Modifiers::secondary_key(cx));
+        let step = browser.read_with(cx, |browser, _| browser.grid.cell + GAP);
+        let click = |index: f32, cx: &mut VisualTestContext| {
+            cx.simulate_click(point(px(FIRST.0 + index * step), px(FIRST.1)), key);
+        };
+        click(0.0, cx);
+        assert_eq!(cx.opened_url(), None);
+        let link = Block {
+            source: Some(ashlar_core::block::Source {
+                url: "https://x.org/page".into(),
+                name: "x.org".into(),
+            }),
+            ..block(100, Kind::Link)
+        };
+        give(&browser, Event::Block(Box::new(link)), cx);
+        assert_eq!(cx.opened_url().as_deref(), Some("https://x.org/page"));
+        click(2.0, cx);
+        give(&browser, Event::Block(Box::new(block(102, Kind::Text))), cx);
+        assert_eq!(cx.opened_url(), Some(links::block_url(102)));
+        click(1.0, cx);
+        give(&browser, Event::Block(Box::new(file(101, "pdf"))), cx);
+        // Another block has a file too.
+        give(&browser, ready(7), cx);
+        assert_eq!(cx.opened_path(), None);
+        give(&browser, ready(101), cx);
+        assert_eq!(cx.opened_path(), Some("/a/Guide.pdf".into()));
+        assert_eq!(shown(&browser, cx), None);
+    }
+
+    #[gpui::test]
+    fn a_file_does_not_open_after_the_user_left_its_block(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        paste("some-channel", cx);
+        fill_kinds(&browser, &[Kind::Attachment; 3], 3, 1, cx);
+        browser.update(cx, |browser, cx| browser.open_block(0, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("open-block").is_none());
+        give(&browser, Event::Block(Box::new(file(100, "pdf"))), cx);
+        let button = cx.debug_bounds("open-block").unwrap().center();
+        cx.simulate_click(button, Modifiers::default());
+        cx.simulate_keystrokes("right");
+        give(&browser, ready(100), cx);
+        assert_eq!(cx.opened_path(), None);
+        cx.simulate_keystrokes("left");
+        cx.simulate_click(button, Modifiers::default());
+        give(&browser, ready(100), cx);
+        assert!(cx.opened_path().is_some());
+    }
+
+    #[gpui::test]
+    fn the_other_channels_of_a_block_open(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        sign_in(&browser, cx);
+        paste("some-channel", cx);
+        fill_kinds(&browser, &[Kind::Image; 3], 3, 1, cx);
+        open_first(&browser, cx);
+        let here = Item {
+            slug: Some("some-channel".into()),
+            ..channel(1)
+        };
+        let event = Event::AlsoIn {
+            block: 100,
+            channels: vec![here, channel(2)],
+            total: 2,
+        };
+        give(&browser, event, cx);
+        assert!(cx.debug_bounds("also-1").is_none());
+        let other = cx.debug_bounds("also-0").unwrap().center();
+        cx.simulate_click(other, Modifiers::default());
+        assert_eq!(slug(&browser, cx).as_deref(), Some("c2"));
+        assert_eq!(shown(&browser, cx), None);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(slug(&browser, cx).as_deref(), Some("some-channel"));
+    }
+
+    #[gpui::test]
+    fn the_buttons_of_a_block_do_not_move_the_window(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        sign_in(&browser, cx);
+        paste("some-channel", cx);
+        fill_kinds(&browser, &[Kind::Image; 3], 3, 1, cx);
+        open_first(&browser, cx);
+        let press = |at: Point<Pixels>, cx: &mut VisualTestContext| {
+            cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+            let press = browser.read_with(cx, |browser, _| browser.title_press);
+            cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_move(at, None, Modifiers::default());
+            press
+        };
+        for name in ["next", "previous", "info", "info"] {
+            let at = cx.debug_bounds(name).unwrap().center();
+            assert!(!press(at, cx), "{name}");
+        }
+        assert_eq!(shown(&browser, cx), Some(100));
+        let title = point(px(400.0), px(24.0));
+        assert_eq!(press(title, cx), cfg!(target_os = "macos"));
+        assert!(!press(point(px(400.0), px(300.0)), cx));
+        let close = cx.debug_bounds("close").unwrap().center();
+        assert!(!press(close, cx));
+        assert_eq!(shown(&browser, cx), None);
     }
 }

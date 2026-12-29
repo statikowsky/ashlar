@@ -386,9 +386,12 @@ impl Render for Palette {
             }),
         )
         .track_scroll(&self.scroll);
-        let scrollbar = self
-            .scrollbar
-            .show(&self.scroll, None, cx.entity_id(), &theme);
+        let scrollbar = self.scrollbar.show(
+            self.scroll.0.borrow().base_handle.clone(),
+            None,
+            cx.entity_id(),
+            &theme,
+        );
         let results = div()
             .relative()
             .h(px(count.min(MAX_ROWS) as f32 * ROW))

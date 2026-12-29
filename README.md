@@ -2,7 +2,7 @@
 
 A fast native [Are.na](https://www.are.na) client for macOS and Windows, in Rust with [GPUI](https://gpui.rs).
 
-Status: it shows your channels in a sidebar and each channel as a grid of blocks. It cannot add blocks yet.
+Status: it shows your channels in a sidebar, each channel as a grid of blocks, and each block in the full window. It cannot add blocks or play videos yet.
 
 ## Run
 
@@ -21,9 +21,22 @@ Click `Sign in`, create a [personal access token](https://www.are.na/settings/pe
 
 For development, `ARENA_TOKEN` replaces the saved token.
 
+## Blocks
+
+A click on a block opens it in Ashlar, with its information at the right.
+
+- Images: the original. Double-click, pinch, or ⌘ and scroll to enlarge it, and drag it to move it. A GIF moves.
+- Texts: the full text with its format. A link opens in the browser.
+- Links and videos: the preview, and a button that opens the page in the browser.
+- Files: the preview, and a button that opens a local copy in its app. For a type that is not a document, a picture, a sound or a video, Ashlar only shows the file in its folder: anybody can add a file to an open channel.
+
+`Also in` shows the other channels of the block. It needs one API request, so it comes only when you stay at a block.
+
 ## Data
 
-Ashlar asks for the list of your channels, for the 50 blocks around the ones on the screen, and for their images. It shows the local data first, and then asks the server for changes. It keeps the images that you saw, up to 1 GB.
+Ashlar asks for the list of your channels, for the 50 blocks around the ones on the screen, and for their images. It shows the local data first, and then asks the server for changes. It keeps the images that you saw, up to 1 GB, and the original images too.
+
+The files that you open are in `Opened`, for 30 days. On macOS they are read-only, so that you do not lose your changes: save a copy in another folder. A file from the offline copy opens from there.
 
 The data is in `~/Library/Application Support/Ashlar`, or in `%LOCALAPPDATA%\Ashlar\Data` on Windows. `ASHLAR_CACHE` sets another folder.
 
@@ -56,9 +69,12 @@ The terms of Are.na restrict automated downloads, so do not make this faster or 
 | ⌘0 | Default block size |
 | Pinch, or ⌘ and scroll | Change the block size smoothly |
 | ⌘R | Refresh |
-| Space, ⇧Space, Home, End | Scroll |
+| ← and → | In a block: the previous and the next block |
+| I | In a block: show or hide the information |
+| ⌘+, ⌘- and ⌘0 | In a block: the size of the image |
+| Space, ⇧Space, Home, End | Scroll the grid. Space also scrolls a long text |
 
-On Windows, use Ctrl for ⌘. A click on a channel opens it. A click on a block opens it on are.na.
+On Windows, use Ctrl for ⌘. A click on a channel or a block opens it. ⌘ and a click on a block opens its page or its file directly.
 
 ## Hot reload
 
