@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 use ashlar_core::api::Error;
 use ashlar_core::thumbs::Decoded;
 use ashlar_core::{
-    Block, BlockJob, Engine, Event, FileState, Item, Kind, PictureJob, ThumbKey, links,
+    Block, BlockJob, Engine, Event, FileState, Item, Kind, Next, PictureJob, ThumbJob, ThumbKey,
+    links,
 };
 use gpui::{
     AnyElement, ClickEvent, Context, EventEmitter, ImageSource, IntoElement, MouseButton,
@@ -16,7 +17,6 @@ use gpui::{
     RenderImage, ScrollEvent, ScrollHandle, SharedString, Styled, Window, div, img, point,
     prelude::*, px, relative, rgb,
 };
-use image::{Delay, Frame, RgbaImage};
 
 use crate::browser::{HEADER, WHEEL_SPEED, WINDOW_BUTTONS, button, control};
 use crate::look::{Look, Rect, ease, mix};
@@ -24,6 +24,7 @@ use crate::rich;
 use crate::scrollbar::Scrollbar;
 use crate::settings;
 use crate::theme::Theme;
+use crate::thumbs::{Pause, Playing, render_image};
 
 /// The width of the information.
 const INFO: f32 = 280.0;
@@ -73,6 +74,8 @@ pub struct Scene {
     pub near: Vec<(Arc<Item>, BlockJob)>,
     /// The image from the grid.
     pub small: Option<Arc<RenderImage>>,
+    /// `small` is a frame of a moving image, and not its first one.
+    pub plays: bool,
     /// The size of the original image, if the grid knows it.
     pub size: Option<(u32, u32)>,
     /// The place of the block in the grid, and of its image.
@@ -103,6 +106,8 @@ struct Loaded {
     px: u32,
     /// The image has no more pixels than these.
     complete: bool,
+    /// This is the first frame of an image that moves.
+    moves: bool,
 }
 
 pub struct Viewer {
@@ -123,6 +128,8 @@ pub struct Viewer {
     /// The images that fit in the window, and (`true`) the full ones.
     pictures: HashMap<(ThumbKey, bool), Loaded>,
     failed: HashSet<ThumbKey>,
+    /// The frame of the open block, if its image moves.
+    playing: Option<(ThumbKey, Playing)>,
     /// Images that nothing draws after this frame.
     unused: Vec<Arc<RenderImage>>,
     /// The last request to the engine; the same one is not sent twice.
@@ -159,6 +166,7 @@ impl Viewer {
             also: HashMap::new(),
             pictures: HashMap::new(),
             failed: HashSet::new(),
+            playing: None,
             unused: Vec::new(),
             asked: Default::default(),
             look: Look::REST,
@@ -248,7 +256,46 @@ impl Viewer {
         let pictures = std::mem::take(&mut self.pictures);
         self.unused
             .extend(pictures.into_values().map(|loaded| loaded.image));
+        self.stop();
         self.request(Vec::new(), Vec::new());
+    }
+
+    /// The image of the open block, if it moves.
+    pub fn moving(&self) -> Option<ThumbJob> {
+        let url = self.block()?.picture.as_ref()?.url.clone();
+        let key = ThumbKey::new(&url);
+        let loaded = self.pictures.get(&(key, false))?;
+        let px = if self.is_enlarged() { FULL } else { loaded.px };
+        loaded.moves.then_some(ThumbJob { key, url, px })
+    }
+
+    /// Shows the next frame, if it is time. Gives the time of the next change.
+    pub fn play(&mut self, now: Instant, next: impl Fn(ThumbKey) -> Next) -> Option<Instant> {
+        let key = self.moving()?.key;
+        let old = self.playing.as_ref().map(|(_, playing)| playing);
+        if let Some(old) = old.filter(|old| !old.is_over(now)) {
+            return Some(old.until);
+        }
+        match Playing::next(old, next(key), now) {
+            Ok(playing) => {
+                let until = playing.until;
+                self.stop();
+                self.playing = Some((key, playing));
+                Some(until)
+            }
+            Err(Pause::Until(time)) => Some(time),
+            Err(Pause::Always) => {
+                if let Some(loaded) = self.pictures.get_mut(&(key, false)) {
+                    loaded.moves = false;
+                }
+                None
+            }
+        }
+    }
+
+    fn stop(&mut self) {
+        let old = self.playing.take();
+        self.unused.extend(old.map(|(_, playing)| playing.image));
     }
 
     /// Forgets all data, for a sign-out.
@@ -291,6 +338,10 @@ impl Viewer {
             self.look = self.look.moved(0.0, 0.0, self.stage(), fit);
         }
         self.ask();
+        let moving = self.moving().map(|job| job.key);
+        if self.playing.as_ref().map(|(key, _)| *key) != moving {
+            self.stop();
+        }
         if self.open != self.grow.to || self.glide.is_some() {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
@@ -437,28 +488,17 @@ impl Viewer {
                 picture.size = Some(image.size);
             }
         }
-        let frames = image.frames;
-        let side = frames
-            .first()
-            .map_or(0, |still| still.pixels.width.max(still.pixels.height));
-        let frames: Option<Vec<Frame>> = frames
-            .into_iter()
-            .map(|still| {
-                let pixels = still.pixels;
-                // gpui wants BGRA bytes in the RGBA type.
-                let buffer = RgbaImage::from_raw(pixels.width, pixels.height, pixels.bgra)?;
-                let time = Delay::from_saturating_duration(still.time);
-                Some(Frame::from_parts(buffer, 0, 0, time))
-            })
-            .collect();
-        let Some(frames) = frames.filter(|frames| !frames.is_empty()) else {
+        let side = image.pixels.width.max(image.pixels.height);
+        let moves = image.moves;
+        let Some(image) = render_image(image.pixels) else {
             self.failed.insert(key);
             return;
         };
         let loaded = Loaded {
-            image: Arc::new(RenderImage::new(frames)),
+            image,
             px,
             complete: side < px,
+            moves,
         };
         let old = self.pictures.insert((key, px == FULL), loaded);
         self.unused.extend(old.map(|old| old.image));
@@ -1027,9 +1067,13 @@ impl Viewer {
 
     /// The best image that is here, without a new copy to the GPU while the
     /// block moves.
-    fn image(&self) -> Option<Arc<RenderImage>> {
+    pub fn image(&self) -> Option<Arc<RenderImage>> {
         let picture = self.block().and_then(|block| block.picture.as_ref());
         let key = picture.map(|picture| ThumbKey::new(&picture.url));
+        let playing = self.playing.as_ref();
+        if let Some((_, playing)) = playing.filter(|(moving, _)| Some(*moving) == key) {
+            return Some(playing.image.clone());
+        }
         let loaded = |full| Some(&self.pictures.get(&(key?, full))?.image);
         let best = match self.look.scale > 1.0 {
             true => loaded(true).or_else(|| loaded(false)),
@@ -1037,7 +1081,8 @@ impl Viewer {
         };
         let small = self.scene.small.as_ref();
         let grows = self.is_open() && self.open < 1.0;
-        let image = if grows {
+        // The first frame would be a jump back in a moment.
+        let image = if grows || self.scene.plays {
             small.or(best)
         } else {
             best.or(small)

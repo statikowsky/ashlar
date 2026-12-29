@@ -38,8 +38,8 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - The view covers the root, so the root gets no mouse events then.
 
 ## Rules for moving images
-- `moving.rs` decodes the GIFs of the grid on worker threads, a few frames ahead. Do not keep all frames of a GIF in memory: a long one needs hundreds of megabytes.
-- `Thumbs::play` puts the next frames in the grid, and a timer draws the grid again only when a frame is due. Do not draw at each frame of the screen for this.
+- `moving.rs` decodes the GIFs of the grid and of an open block on worker threads, a few frames ahead. Do not keep all frames of a GIF in memory: a long one needs hundreds of megabytes.
+- `Browser::play` gives the next frames to the grid or to the open block, and a timer draws the window again only when a frame is due. Do not draw at each frame of the screen for this.
 - Images out of the screen, under a block or under the settings do not play, and nothing plays when the system asks for less movement.
 
 ## Rules for keys

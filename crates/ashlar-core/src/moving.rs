@@ -1,4 +1,4 @@
-//! The moving images of the grid. A long GIF needs hundreds of megabytes when
+//! The moving images of the grid and of an open block. A long GIF needs hundreds of megabytes when
 //! all its frames are in memory. Thus the worker threads decode each frame a
 //! short time before the UI shows it, again and again, and only for the
 //! images on the screen.
@@ -12,7 +12,7 @@ use image::codecs::gif::GifDecoder;
 use image::{AnimationDecoder, Frames};
 
 use crate::engine::{Engine, Shared};
-use crate::thumbs::{Still, ThumbKey, still};
+use crate::thumbs::{Still, ThumbJob, ThumbKey, still};
 
 /// The number of frames that wait for the UI, for each image.
 const AHEAD: usize = 3;
@@ -28,6 +28,7 @@ pub enum Next {
 }
 
 struct Reel {
+    url: Arc<str>,
     /// The image must fit in a square with this side, in pixels.
     px: u32,
     /// The decoder cannot go to another thread.
@@ -58,28 +59,29 @@ impl Reels {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
-    fn replace(&self, wanted: &[(ThumbKey, u32)]) {
+    fn replace(&self, wanted: &[ThumbJob]) {
         let mut reels = self.lock();
-        reels.retain(|key, _| wanted.iter().any(|(wanted, _)| wanted == key));
+        reels.retain(|key, _| wanted.iter().any(|job| job.key == *key));
         let mut loads = vec![0; self.workers];
         for reel in reels.values() {
             loads[reel.worker] += 1;
         }
-        for &(key, px) in wanted {
+        for job in wanted {
             reels
-                .entry(key)
+                .entry(job.key)
                 .or_insert_with(|| {
                     let workers = 0..loads.len();
                     let worker = workers.min_by_key(|&worker| loads[worker]).unwrap_or(0);
                     loads[worker] += 1;
                     Reel {
-                        px,
+                        url: job.url.clone(),
+                        px: job.px,
                         worker,
                         ready: VecDeque::new(),
                         moves: true,
                     }
                 })
-                .px = px;
+                .px = job.px;
         }
         self.changed.notify_all();
     }
@@ -103,7 +105,7 @@ impl Reels {
 
     /// Waits for work: the image of `worker` with the smallest number of
     /// frames. Frees the decoders of the images that nobody wants now.
-    fn next(&self, worker: usize, players: &mut HashMap<ThumbKey, Player>) -> (ThumbKey, u32) {
+    fn next(&self, worker: usize, players: &mut HashMap<ThumbKey, Player>) -> ThumbJob {
         let mut reels = self.lock();
         loop {
             let mine = |reel: &&Reel| reel.worker == worker;
@@ -113,7 +115,11 @@ impl Reels {
                 .filter(|(_, reel)| mine(reel) && reel.moves && reel.ready.len() < AHEAD)
                 .min_by_key(|(_, reel)| reel.ready.len());
             if let Some((key, reel)) = work {
-                return (*key, reel.px);
+                return ThumbJob {
+                    key: *key,
+                    url: reel.url.clone(),
+                    px: reel.px,
+                };
             }
             reels = self
                 .changed
@@ -173,9 +179,9 @@ impl Player {
 }
 
 impl Engine {
-    /// Replaces the list of the images that move in the grid, with their
-    /// sizes. Their files must be in the cache.
-    pub fn want_moving(&self, images: &[(ThumbKey, u32)]) {
+    /// Replaces the list of the images that move now. Their files must be
+    /// here. An image that stays in the list goes on from its last frame.
+    pub fn want_moving(&self, images: &[ThumbJob]) {
         self.shared.reels.replace(images);
     }
 
@@ -204,9 +210,9 @@ impl Shared {
         let mut resizer = Resizer::new();
         let mut players = HashMap::new();
         loop {
-            let (key, px) = self.reels.next(worker, &mut players);
+            let ThumbJob { key, url, px } = self.reels.next(worker, &mut players);
             if !players.contains_key(&key)
-                && let Some(file) = self.disk.read(key)
+                && let Some(file) = self.disk.read(key).or_else(|| self.read_original(&url))
                 && let Ok(player) = Player::new(file.into())
             {
                 players.insert(key, player);
@@ -226,14 +232,15 @@ mod tests {
     #[test]
     fn a_player_starts_again_after_the_last_frame() {
         let mut resizer = Resizer::new();
-        let mut player = Player::new(gif(&[50, 60, 70]).into()).unwrap();
+        // A picture without a good time gets the usual one.
+        let mut player = Player::new(gif(&[50, 0, 70]).into()).unwrap();
         let mut times = Vec::new();
         for px in [40, 40, 20, 20, 20] {
             let frame = player.next(px, &mut resizer).unwrap();
             assert_eq!(frame.pixels.width, px);
             times.push(frame.time.as_millis());
         }
-        assert_eq!(times, [50, 60, 70, 50, 60]);
+        assert_eq!(times, [50, 100, 70, 50, 100]);
     }
 
     #[test]
@@ -247,9 +254,15 @@ mod tests {
     #[test]
     fn the_workers_share_the_images_and_stay_only_a_little_ahead() {
         let reels = Reels::new(2);
-        let keys = ["a", "b", "c", "d"].map(ThumbKey::new);
+        let job = |name: &str| ThumbJob {
+            key: ThumbKey::new(name),
+            url: name.into(),
+            px: 20,
+        };
+        let jobs = ["a", "b", "c", "d"].map(job);
+        let keys = jobs.clone().map(|job| job.key);
         let mut resizer = Resizer::new();
-        reels.replace(&keys.map(|key| (key, 20)));
+        reels.replace(&jobs);
         let mut frames = 0;
         for worker in [0, 1] {
             let mut players = HashMap::new();
@@ -259,7 +272,7 @@ mod tests {
                 mine.any(|reel| reel.moves && reel.ready.len() < AHEAD)
             };
             while work(&reels) {
-                let (key, px) = reels.next(worker, &mut players);
+                let ThumbJob { key, px, .. } = reels.next(worker, &mut players);
                 let player = players
                     .entry(key)
                     .or_insert_with(|| Player::new(gif(&[50, 60]).into()).unwrap());
@@ -272,7 +285,7 @@ mod tests {
         assert_eq!(frames, 4 * AHEAD);
         assert!(matches!(reels.take(keys[0]), Next::Frame(_)));
         // An image that left the screen is gone.
-        reels.replace(&[(keys[1], 20)]);
+        reels.replace(&jobs[1..2]);
         assert_eq!(reels.take(keys[0]), Next::Later);
         assert!(matches!(reels.take(keys[1]), Next::Frame(_)));
         let worker = reels.lock()[&keys[1]].worker;

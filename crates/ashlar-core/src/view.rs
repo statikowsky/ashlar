@@ -180,9 +180,7 @@ impl Shared {
     ) -> Result<Decoded, FileError> {
         let session = self.store.session();
         let key = ThumbKey::new(url);
-        let original = self.local_original(url);
-        let local = original.and_then(|path| fs::read(path).ok());
-        if let Some(file) = local.or_else(|| self.disk.read(key)) {
+        if let Some(file) = self.read_original(url).or_else(|| self.disk.read(key)) {
             match decode_original(&file, job.px, resizer) {
                 Ok(image) => return Ok(image),
                 // A damaged file: download it again.
@@ -198,6 +196,10 @@ impl Shared {
     }
 
     /// The file from the offline copy.
+    pub(crate) fn read_original(&self, url: &str) -> Option<Vec<u8>> {
+        fs::read(self.local_original(url)?).ok()
+    }
+
     fn local_original(&self, url: &str) -> Option<PathBuf> {
         let (folder, name) = self.store.file_from(url).ok().flatten()?;
         let path = self.originals.path(&folder, &name);

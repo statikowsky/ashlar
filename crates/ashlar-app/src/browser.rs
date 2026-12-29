@@ -109,9 +109,9 @@ pub struct Browser {
     thumbs: Thumbs,
     /// The images in the grid move, if the user wants it.
     plays: bool,
-    /// The images that move now, with their sizes in pixels.
-    moving: Vec<(ThumbKey, u32)>,
-    /// Draws the grid again for the next frame of an image.
+    /// The images that move now.
+    moving: Vec<ThumbJob>,
+    /// Draws the window again for the next frame of an image.
     play_timer: Option<Task<()>>,
     scroll: UniformListScrollHandle,
     scrollbar: Scrollbar,
@@ -680,34 +680,45 @@ impl Browser {
         self.engine.want_thumbs(jobs);
     }
 
-    /// Shows the next frames of the images that move on the screen.
+    /// Shows the next frames of the images that move: those of the grid, or
+    /// that of the open block.
     fn play(&mut self, cx: &mut Context<Self>) {
         self.play_timer = None;
+        let (moves, viewer) = (moves(cx), self.viewer.read(cx));
+        let covered = viewer.is_visible();
+        let block = viewer.moving().filter(|_| covered && moves);
         let mut moving = Vec::new();
-        if self.plays && moves(cx) {
-            let items = self
-                .visible
-                .clone()
-                .filter_map(|index| self.channel.item(index));
-            let keys = items.filter_map(|item| Some(ThumbKey::new(&item.thumb.as_ref()?.url)));
-            let keys = keys.filter(|key| self.thumbs.moving_size(*key).is_some());
-            moving.extend(keys.map(|key| (key, self.px)));
+        if self.plays && moves {
+            let visible = self.visible.clone();
+            let items = visible.filter_map(|index| self.channel.item(index));
+            let jobs = items.filter_map(|item| {
+                let url = item.thumb.as_ref()?.url.clone();
+                let (key, px) = (ThumbKey::new(&url), self.px);
+                Some(ThumbJob { key, url, px })
+            });
+            moving.extend(jobs.filter(|job| self.thumbs.moves(job.key)));
+        }
+        // The image of the block goes on from its frame in the grid.
+        if let Some(block) = &block {
+            moving.retain(|job| job.key != block.key);
+            moving.push(block.clone());
         }
         if self.moving != moving {
             self.engine.want_moving(&moving);
             self.thumbs.stop_others(&moving);
             self.moving = moving;
         }
-        // Under another page, the images wait.
-        let hidden = self.settings_open
-            || self.sign_in != SignInPanel::Closed
-            || self.viewer.read(cx).is_visible();
-        if hidden || self.moving.is_empty() {
-            return;
-        }
         let now = Instant::now();
         let next = |key| self.engine.next_frame(key);
-        self.play_timer = self.thumbs.play(&self.moving, now, next).map(|time| {
+        let wake = if covered {
+            let viewer = self.viewer.clone();
+            viewer.update(cx, |viewer, _| viewer.play(now, next))
+        } else if self.settings_open || self.sign_in != SignInPanel::Closed {
+            None
+        } else {
+            self.thumbs.play(&self.moving, now, next)
+        };
+        self.play_timer = wake.map(|time| {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(time - now).await;
                 let _ = this.update(cx, |_, cx| cx.notify());
@@ -962,6 +973,7 @@ impl Browser {
             has_previous: previous.is_some(),
             near,
             small: key.and_then(|key| self.thumbs.draw(key)),
+            plays: key.is_some_and(|key| self.thumbs.is_playing(key)),
             size: key.and_then(|key| self.thumbs.moving_size(key)),
             cell,
             image,
@@ -1584,8 +1596,8 @@ impl Render for Browser {
         self.thumbs.begin_frame(window);
         self.layout(window, cx);
         self.ask(window.scale_factor(), cx);
-        self.play(cx);
         self.prepare_block(window, cx);
+        self.play(cx);
         let viewer = self.viewer.read(cx);
         let (block, covers) = (viewer.is_open(), viewer.covers());
         let viewer = viewer.is_visible().then(|| {
@@ -2275,34 +2287,93 @@ mod tests {
         assert!(!browser.read_with(cx, |browser, _| browser.settings_open));
     }
 
-    #[gpui::test]
-    fn the_images_in_the_grid_move_if_the_user_wants_it(cx: &mut TestAppContext) {
-        let (browser, cx) = window(cx);
+    /// A channel with one GIF of three frames. Gives its key and the folder of
+    /// the data, which the test must delete.
+    fn fill_gif(
+        browser: &Entity<Browser>,
+        cx: &mut VisualTestContext,
+    ) -> (ThumbKey, std::path::PathBuf) {
         paste("some-channel", cx);
-        fill_kinds(&browser, &[Kind::Image, Kind::Text], 2, 1, cx);
+        fill_kinds(browser, &[Kind::Image, Kind::Text], 2, 1, cx);
         let key = ThumbKey::new("small-100");
         let folder = browser.read_with(cx, |browser, _| browser.engine.data().to_owned());
         let disk = ashlar_core::thumbs::DiskCache::new(folder.join("images")).unwrap();
         disk.write(key, &crate::measure::moving(1, (60, 20), 3))
             .unwrap();
-        let pixels = ashlar_core::Pixels {
-            width: 60,
-            height: 20,
-            bgra: vec![0; 4800],
-        };
+        let px = browser.read_with(cx, |browser, _| browser.px);
         let shape = ashlar_core::thumbs::Shape {
             width: 60,
             height: 20,
             moves: true,
         };
-        let px = browser.read_with(cx, |browser, _| browser.px);
+        let pixels = empty(60, 20);
         let thumb = Event::Thumb {
             key,
             px,
             pixels,
             shape,
         };
-        give(&browser, thumb, cx);
+        give(browser, thumb, cx);
+        (key, folder)
+    }
+
+    fn empty(width: u32, height: u32) -> ashlar_core::Pixels {
+        let bgra = vec![0; (width * height * 4) as usize];
+        ashlar_core::Pixels {
+            width,
+            height,
+            bgra,
+        }
+    }
+
+    #[gpui::test]
+    fn a_gif_moves_in_an_open_block(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        let (key, folder) = fill_gif(&browser, cx);
+        browser.update(cx, |browser, cx| browser.open_block(0, cx));
+        cx.run_until_parked();
+        let picture = ashlar_core::block::Picture {
+            url: "small-100".into(),
+            backup: None,
+            size: None,
+        };
+        let block = Block {
+            picture: Some(picture),
+            ..block(100, Kind::Image)
+        };
+        give(&browser, Event::Block(Box::new(block)), cx);
+        // The view asked for one of these sizes.
+        for px in (1..16).map(|step| step * 512) {
+            let image = ashlar_core::thumbs::Decoded {
+                size: (60, 20),
+                pixels: empty(60, 20),
+                moves: true,
+            };
+            give(&browser, Event::Picture { key, px, image }, cx);
+        }
+        // The grid does not play its images, but the block does.
+        assert!(!browser.read_with(cx, |browser, _| browser.plays));
+        let mut frames = std::collections::HashSet::new();
+        let start = Instant::now();
+        while frames.len() < 7 {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            let image = browser.read_with(cx, |browser, cx| browser.viewer.read(cx).image());
+            frames.insert(image.unwrap().id);
+            std::thread::sleep(Duration::from_millis(5));
+            cx.executor().advance_clock(Duration::from_millis(100));
+            cx.run_until_parked();
+        }
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        browser.update(cx, |browser, cx| browser.close_block(cx));
+        cx.run_until_parked();
+        assert!(browser.read_with(cx, |browser, _| browser.moving.is_empty()));
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[gpui::test]
+    fn the_images_in_the_grid_move_if_the_user_wants_it(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        let (key, folder) = fill_gif(&browser, cx);
         // The image tells its shape; Are.na said 1.5.
         let aspect = browser.read_with(cx, |browser, _| {
             browser.item(0).unwrap().thumb.as_ref().unwrap().aspect

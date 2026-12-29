@@ -596,7 +596,7 @@ fn picture(engine: &Engine, events: &Receiver<Event>, id: u64) -> Option<u32> {
         px: 100,
     }]);
     wait(events, |event| match event {
-        Event::Picture { image, .. } => Some(Some(image.frames[0].pixels.width)),
+        Event::Picture { image, .. } => Some(Some(image.pixels.width)),
         Event::PictureFailed { .. } => Some(None),
         _ => None,
     })

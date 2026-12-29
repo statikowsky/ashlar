@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ashlar_core::thumbs::Shape;
-use ashlar_core::{Next, Pixels, ThumbKey};
+use ashlar_core::{Next, Pixels, ThumbJob, ThumbKey};
 use gpui::{RenderImage, Window};
 use image::{Frame, RgbaImage};
 
@@ -23,10 +23,39 @@ const EARLY: Duration = Duration::from_millis(6);
 /// The shortest time until the app looks again for a frame.
 const SOON: Duration = Duration::from_millis(12);
 
-/// The frame of an image that moves.
-struct Playing {
-    image: Arc<RenderImage>,
-    until: Instant,
+/// The frame of an image that moves, in the grid or in an open block.
+pub struct Playing {
+    pub image: Arc<RenderImage>,
+    pub until: Instant,
+}
+
+impl Playing {
+    /// Puts the next frame in place of `old`, or gives the reason why not.
+    pub fn next(old: Option<&Self>, next: Next, now: Instant) -> Result<Self, Pause> {
+        let frame = match next {
+            Next::Frame(frame) => frame,
+            Next::Later => return Err(Pause::Until(now + SOON)),
+            Next::Never => return Err(Pause::Always),
+        };
+        // After a break, the image goes on from now.
+        let start = old.map(|old| old.until);
+        let start = start.filter(|until| now < *until + frame.time);
+        Ok(Self {
+            image: render_image(frame.pixels).ok_or(Pause::Always)?,
+            until: start.unwrap_or(now) + frame.time,
+        })
+    }
+
+    pub fn is_over(&self, now: Instant) -> bool {
+        self.until <= now + EARLY
+    }
+}
+
+/// How long an image shows its old frame.
+pub enum Pause {
+    Until(Instant),
+    /// It has only one frame.
+    Always,
 }
 
 struct Entry {
@@ -39,6 +68,7 @@ struct Entry {
     used: u64,
     uploaded: bool,
     shape: Shape,
+    moves: bool,
     playing: Option<Playing>,
 }
 
@@ -106,17 +136,26 @@ impl Thumbs {
         Some(entry.image.clone())
     }
 
-    /// The size of an image that can move. Its file in the grid is the
-    /// original one, and Are.na does not always know its size.
+    /// The size of a GIF. Its file in the grid is the original one, and
+    /// Are.na does not always know its size.
     pub fn moving_size(&self, key: ThumbKey) -> Option<(u32, u32)> {
         let shape = self.entries.get(&key)?.shape;
         shape.moves.then_some((shape.width, shape.height))
     }
 
-    /// Stops all images that are not in `keys`. They show their first frame.
-    pub fn stop_others(&mut self, keys: &[(ThumbKey, u32)]) {
+    pub fn moves(&self, key: ThumbKey) -> bool {
+        self.entries.get(&key).is_some_and(|entry| entry.moves)
+    }
+
+    pub fn is_playing(&self, key: ThumbKey) -> bool {
+        let entry = self.entries.get(&key);
+        entry.is_some_and(|entry| entry.playing.is_some())
+    }
+
+    /// Stops all images that are not in `jobs`. They show their first frame.
+    pub fn stop_others(&mut self, jobs: &[ThumbJob]) {
         for (key, entry) in &mut self.entries {
-            if entry.playing.is_some() && !keys.iter().any(|(wanted, _)| wanted == key) {
+            if entry.playing.is_some() && !jobs.iter().any(|job| job.key == *key) {
                 let playing = entry.playing.take();
                 self.unused.extend(playing.map(|playing| playing.image));
             }
@@ -127,15 +166,15 @@ impl Thumbs {
     /// of the next change.
     pub fn play(
         &mut self,
-        keys: &[(ThumbKey, u32)],
+        jobs: &[ThumbJob],
         now: Instant,
         next: impl Fn(ThumbKey) -> Next,
     ) -> Option<Instant> {
         let until = |entry: &Entry| entry.playing.as_ref().map(|playing| playing.until);
         // The image that waits longest is first, so that each one gets a turn.
-        let mut order: Vec<(Option<Instant>, ThumbKey)> = keys
+        let mut order: Vec<(Option<Instant>, ThumbKey)> = jobs
             .iter()
-            .filter_map(|(key, _)| Some((until(self.entries.get(key)?), *key)))
+            .filter_map(|job| Some((until(self.entries.get(&job.key)?), job.key)))
             .collect();
         order.sort_by_key(|(until, _)| *until);
         order.dedup_by_key(|(_, key)| *key);
@@ -145,7 +184,13 @@ impl Thumbs {
             wake = Some(wake.map_or(time, |wake| wake.min(time)));
         };
         for (until, key) in order {
-            if let Some(until) = until.filter(|until| *until > now + EARLY) {
+            let Some(entry) = self.entries.get_mut(&key) else {
+                continue;
+            };
+            let old = entry.playing.as_ref();
+            if let Some(until) = until
+                && old.is_some_and(|old| !old.is_over(now))
+            {
                 wait(until);
                 continue;
             }
@@ -153,32 +198,17 @@ impl Thumbs {
                 wait(now);
                 break;
             }
-            let Some(entry) = self.entries.get_mut(&key) else {
-                continue;
-            };
-            let frame = match next(key) {
-                Next::Frame(frame) => frame,
-                Next::Later => {
-                    wait(now);
-                    continue;
+            match Playing::next(old, next(key), now) {
+                Ok(playing) => {
+                    wait(playing.until);
+                    self.uploads += 1;
+                    self.played += 1;
+                    let old = entry.playing.replace(playing);
+                    self.unused.extend(old.map(|old| old.image));
                 }
-                Next::Never => {
-                    entry.shape.moves = false;
-                    continue;
-                }
-            };
-            let Some(image) = render_image(frame.pixels) else {
-                entry.shape.moves = false;
-                continue;
-            };
-            // After a break, the image goes on from now.
-            let start = until.filter(|until| now < *until + frame.time);
-            let until = start.unwrap_or(now) + frame.time;
-            wait(until);
-            self.uploads += 1;
-            self.played += 1;
-            let old = entry.playing.replace(Playing { image, until });
-            self.unused.extend(old.map(|old| old.image));
+                Err(Pause::Until(time)) => wait(time),
+                Err(Pause::Always) => entry.moves = false,
+            }
         }
         wake
     }
@@ -220,6 +250,7 @@ impl Thumbs {
             used: self.frame,
             uploaded: false,
             shape,
+            moves: shape.moves,
             playing,
         };
         self.bytes += bytes;
@@ -278,7 +309,7 @@ impl Thumbs {
     }
 }
 
-fn render_image(pixels: Pixels) -> Option<Arc<RenderImage>> {
+pub fn render_image(pixels: Pixels) -> Option<Arc<RenderImage>> {
     // gpui wants BGRA bytes in the RGBA type.
     let buffer = RgbaImage::from_raw(pixels.width, pixels.height, pixels.bgra)?;
     Some(Arc::new(RenderImage::new(vec![Frame::new(buffer)])))
