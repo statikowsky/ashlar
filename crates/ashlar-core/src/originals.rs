@@ -124,7 +124,9 @@ impl Original {
     pub fn media(&self) -> Option<Media> {
         match &*self.extension {
             "mp4" | "m4v" | "mov" => Some(Media::Video),
-            "mp3" | "m4a" | "aac" | "wav" | "aif" | "aiff" | "flac" => Some(Media::Sound),
+            "mp3" | "m4a" | "aac" | "wav" | "aif" | "aiff" | "flac" | "ogg" | "oga" | "opus" => {
+                Some(Media::Sound)
+            }
             _ => None,
         }
     }
@@ -133,7 +135,7 @@ impl Original {
     /// an open channel, so Ashlar does not start any other type.
     pub fn is_document(&self) -> bool {
         const DOCUMENTS: &str = " pdf epub txt md csv rtf jpg png gif webp avif heic tif tiff bmp \
-             mp3 m4a aac wav aif aiff flac ogg mp4 m4v mov webm mkv ";
+             mp3 m4a aac wav aif aiff flac ogg oga opus mp4 m4v mov webm mkv ";
         !self.extension.is_empty() && DOCUMENTS.contains(&format!(" {} ", self.extension))
     }
 }
@@ -469,6 +471,7 @@ mod tests {
         };
         assert_eq!(media("mp4"), Some(Media::Video));
         assert_eq!(media("mp3"), Some(Media::Sound));
+        assert_eq!((media("ogg"), media("opus")), (media("mp3"), media("mp3")));
         assert_eq!((media("pdf"), media("exe"), media("")), (None, None, None));
         assert!(parse(b"no json").is_empty());
     }

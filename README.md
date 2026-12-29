@@ -28,7 +28,7 @@ A click on a block opens it in Ashlar, with its information at the right.
 
 - Images: the original. Double-click, pinch, or ⌘ and scroll to enlarge it, and drag it to move it. A GIF moves.
 - Texts: the full text with its format. A link opens in the browser.
-- Videos and sound files that somebody uploaded (MP4, MOV, MP3, WAV and others): click the picture or press Space to play. Nothing plays before that. The local copy plays if there is one; if not, the file comes from the web while it plays.
+- Videos and sound files that somebody uploaded (MP4, MOV, MP3, WAV, OGG and others): click the picture or press Space to play. Nothing plays before that. The local copy plays if there is one; if not, the file comes from the web while it plays.
 - Links, and videos from YouTube and Vimeo: the preview, and a button that opens the page in the browser.
 - Other files: the preview, and a button that opens a local copy in its app. For a type that is not a document, a picture, a sound or a video, Ashlar only shows the file in its folder: anybody can add a file to an open channel.
 

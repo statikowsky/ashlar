@@ -110,15 +110,22 @@ fn a_video_on_its_side_stands_up() {
 }
 
 fn a_sound_file_has_no_picture() {
-    let mut player = file("tone.mp3");
-    let status = wait(&mut *player, ready);
-    assert_eq!(status.size, None);
-    assert!((status.length.unwrap() - 2.0).abs() < 0.2, "{status:?}");
-    player.play();
-    wait(&mut *player, |player, status| {
-        assert!(player.new_frame().is_none());
-        (status.time > 0.3).then_some(())
-    });
+    // Windows needs its "Web Media Extensions" for OGG.
+    let files: &[&str] = match cfg!(windows) {
+        true => &["tone.mp3"],
+        false => &["tone.mp3", "tone.ogg"],
+    };
+    for name in files {
+        let mut player = file(name);
+        let status = wait(&mut *player, ready);
+        assert_eq!(status.size, None);
+        assert!((status.length.unwrap() - 2.0).abs() < 0.2, "{status:?}");
+        player.play();
+        wait(&mut *player, |player, status| {
+            assert!(player.new_frame().is_none());
+            (status.time > 0.3).then_some(())
+        });
+    }
 }
 
 fn a_damaged_file_gives_an_error() {
