@@ -4,7 +4,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 
 ## Structure
 - `crates/ashlar-core`: API, SQLite cache, image pipeline, grid math. No UI code, so its tests run in one second. Put logic here when you can.
-- `crates/ashlar-media`: the player for videos and sound files. It uses AVFoundation on macOS and Media Foundation on Windows, and has no UI code.
+- `crates/ashlar-media`: the player for videos and sound files. It uses AVFoundation on macOS and Media Foundation on Windows, and has no UI code. On macOS, `web.rs` plays WebM files and the pages of YouTube and Vimeo in the web view of the system.
 - `crates/ashlar-app`: the GPUI interface. `browser.rs` is the main view, `viewer.rs` is one block in the full window, and `player.rs` is its player.
 
 ## How data moves
@@ -48,6 +48,11 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - The player gets a file or a web address, and never the token.
 - `Viewer::watch` looks at the player in each frame of the screen, but draws the window only for a new frame or a changed control. It stops when the player rests.
 - On macOS a frame stays on the GPU (`gpui::surface`). GPUI cannot do this on Windows, so a frame is an image there.
+- The web view is only for videos, not for other parts of the UI. It loads nothing before the first `play`, keeps no cookies, and a link in it opens in the browser.
+- `film.rs` makes the address of a YouTube or Vimeo player. Put only a checked id into it: other people write the links.
+- YouTube needs a `Referer`, and Vimeo needs the name of Safari in the user agent. Without them some videos do not start.
+- The web view is an `NSView` below GPUI (`gpui::NativeView`). GPUI cannot do this on Windows. `--shot` does not show it, and it loads no video without a window.
+- `browser::keep_keys` has the keys that work in a web view too. After the view closes, `Viewer::release_view` gives the focus back.
 - `AVPlayer` works only on the main thread, and the UI tests do not run there. They have a made-up player, and `cargo test -p ashlar-media` tests the real one.
 
 ## Rules for keys

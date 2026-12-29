@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use ashlar_media::{Frame, Play, Source, Status};
 use gpui::{
-    AnyElement, IntoElement, ParentElement, PathBuilder, RenderImage, Rgba, Styled, canvas, div,
-    point, px,
+    AnyElement, App, Focusable as _, IntoElement, NativeView, ParentElement, PathBuilder,
+    RenderImage, Rgba, Styled, Window, canvas, div, point, px,
 };
 
 /// Gives a player for a file. The tests have their own one.
@@ -26,6 +26,8 @@ pub struct Player {
     /// What the screen shows.
     status: Status,
     picture: Option<Picture>,
+    /// The web view in the window, if this player has one.
+    pub view: Option<NativeView>,
     /// Look at the player until this time.
     until: Instant,
 }
@@ -39,8 +41,29 @@ impl Player {
             status: play.status(),
             play,
             picture: None,
+            view: None,
             until: Instant::now(),
         })
+    }
+
+    /// Puts the web view into the window. The keys of Ashlar work in it too.
+    pub fn attach(&mut self, window: &mut Window, cx: &mut App) -> Result<(), String> {
+        let Some(view) = self.play.view().filter(|_| self.view.is_none()) else {
+            return Ok(());
+        };
+        // SAFETY: the player gives a live NSView that is in no window, and
+        // nothing else moves it.
+        let view = unsafe { NativeView::new(view, window, cx) };
+        let view = view.map_err(|error| error.to_string())?;
+        view.set_background(gpui::black(), cx);
+        crate::browser::keep_keys(&view);
+        self.view = Some(view);
+        Ok(())
+    }
+
+    /// True when the picture before the video can go away.
+    pub fn is_there(&self) -> bool {
+        self.picture.is_some() || (self.view.is_some() && !self.status.waits)
     }
 
     pub fn status(&self) -> &Status {
@@ -86,6 +109,8 @@ impl Player {
     }
 
     pub fn toggle(&mut self) {
+        // A page has its own button too.
+        self.status = self.play.status();
         if self.status.plays {
             self.play.pause();
         } else {
@@ -104,6 +129,7 @@ impl Player {
 
     /// Goes some seconds forward, or back.
     pub fn jump(&mut self, seconds: f64) {
+        self.status = self.play.status();
         let end = self.status.length.unwrap_or(f64::MAX);
         self.play.seek((self.status.time + seconds).clamp(0.0, end));
         self.changed();
@@ -118,8 +144,11 @@ impl Player {
         self.until = Instant::now() + AFTER;
     }
 
-    /// The frame, in the full size of its parent.
+    /// The frame or the web view, in the full size of its parent.
     pub fn picture(&self) -> Option<AnyElement> {
+        if let Some(view) = &self.view {
+            return Some(view.clone().into_any_element());
+        }
         let picture = self.picture.clone()?;
         #[cfg(target_os = "macos")]
         let element = gpui::surface(picture).object_fit(gpui::ObjectFit::Fill);
@@ -131,8 +160,17 @@ impl Player {
         Some(element.size_full().into_any_element())
     }
 
-    pub fn close(self, unused: &mut Vec<Arc<RenderImage>>) {
+    /// Stops the player. Gives its web view, which can have the focus.
+    pub fn close(self, unused: &mut Vec<Arc<RenderImage>>) -> Option<NativeView> {
         free(self.picture, unused);
+        self.view
+    }
+}
+
+/// Removes a web view from the window. Without this, the keys would go nowhere.
+pub fn detach(view: NativeView, home: &gpui::FocusHandle, window: &mut Window, cx: &mut App) {
+    if view.focus_handle(cx).is_focused(window) {
+        window.focus(home, cx);
     }
 }
 

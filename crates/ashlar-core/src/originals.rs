@@ -39,6 +39,8 @@ pub struct Originals {
 pub enum Media {
     Video,
     Sound,
+    /// A web page with a player: see [`Film`](crate::Film).
+    Page,
 }
 
 /// The original image or the file of one block.
@@ -123,7 +125,7 @@ impl Original {
     /// A file that Ashlar can play.
     pub fn media(&self) -> Option<Media> {
         match &*self.extension {
-            "mp4" | "m4v" | "mov" => Some(Media::Video),
+            "mp4" | "m4v" | "mov" | "webm" => Some(Media::Video),
             "mp3" | "m4a" | "aac" | "wav" | "aif" | "aiff" | "flac" | "ogg" | "oga" | "opus" => {
                 Some(Media::Sound)
             }
@@ -470,6 +472,7 @@ mod tests {
             file.media()
         };
         assert_eq!(media("mp4"), Some(Media::Video));
+        assert_eq!(media("webm"), Some(Media::Video));
         assert_eq!(media("mp3"), Some(Media::Sound));
         assert_eq!((media("ogg"), media("opus")), (media("mp3"), media("mp3")));
         assert_eq!((media("pdf"), media("exe"), media("")), (None, None, None));

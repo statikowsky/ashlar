@@ -6,9 +6,10 @@ use std::sync::Arc;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::film::{self, Film};
 use crate::links;
 use crate::model::{Kind, kind_of};
-use crate::originals::{self, Original};
+use crate::originals::{self, Media, Original};
 use crate::rich::{self, Part};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -24,6 +25,8 @@ pub struct Block {
     pub picture: Option<Picture>,
     /// The file of an image or of an attachment.
     pub file: Option<Original>,
+    /// The player, if the source is a video of YouTube or Vimeo.
+    pub film: Option<Film>,
     pub added_by: Option<Arc<str>>,
     /// The day, for example "3 Aug 2024".
     pub added: Option<String>,
@@ -78,6 +81,8 @@ struct WireSource {
 struct WireEmbed {
     source_url: Option<String>,
     url: Option<String>,
+    width: Option<Value>,
+    height: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -113,6 +118,14 @@ struct WirePage {
     data: Vec<Value>,
 }
 
+impl Block {
+    /// What Ashlar can play of this block.
+    pub fn media(&self) -> Option<Media> {
+        let film = self.film.as_ref().map(|_| Media::Page);
+        film.or_else(|| self.file.as_ref()?.media())
+    }
+}
+
 /// Finds a block in the JSON of a page.
 pub(crate) fn find(page: &[u8], id: u64) -> Option<Block> {
     let page: WirePage = serde_json::from_slice(page).ok()?;
@@ -137,8 +150,17 @@ pub(crate) fn parse(value: Value) -> Result<Block, serde_json::Error> {
         let provider = source.provider.and_then(|provider| provider.name);
         Some((source.url?, provider))
     });
+    let side = |side: &Option<Value>| {
+        let side = side.as_ref()?.as_f64()?;
+        (1.0..=10_000.0).contains(&side).then_some(side as u32)
+    };
+    let shape = wire.embed.as_ref();
+    let shape = shape.and_then(|embed| side(&embed.width).zip(side(&embed.height)));
     let embed = wire.embed.and_then(|embed| embed.source_url.or(embed.url));
     let source = source.or_else(|| Some((embed?, None)));
+    let shows_page = matches!(kind, Kind::Embed | Kind::Link);
+    let film = source.as_ref().filter(|_| shows_page);
+    let film = film.and_then(|(url, _)| film::film(url, shape));
     let (by, at) = match wire.connection {
         Some(connection) => (connection.connected_by, connection.connected_at),
         None => (None, None),
@@ -163,6 +185,7 @@ pub(crate) fn parse(value: Value) -> Result<Block, serde_json::Error> {
             }),
         picture: wire.image.and_then(picture),
         file,
+        film,
         added_by: by.or(wire.user).and_then(|user| user.name).map(Into::into),
         added: at.or(wire.created_at).as_deref().and_then(day),
     })
@@ -249,7 +272,20 @@ mod tests {
         let video = block(
             r#"{"id":1,"type":"Embed","embed":{"url":"https://p/1","source_url":"https://v.org/2"}}"#,
         );
-        assert_eq!(&*video.source.unwrap().url, "https://v.org/2");
+        assert_eq!(&*video.source.as_ref().unwrap().url, "https://v.org/2");
+        assert_eq!((video.media(), video.film), (None, None));
+        let video = block(
+            r#"{"id":1,"type":"Embed","source":{"url":"https://youtu.be/aqz-KE-bpKQ"},
+            "embed":{"type":"video","width":640,"height":360.0,"html":"<iframe>"}}"#,
+        );
+        assert_eq!(video.media(), Some(Media::Page));
+        assert_eq!(video.film.unwrap().size, (640, 360));
+        // The source of an image is only a link.
+        let image = block(
+            r#"{"id":1,"type":"Image","source":{"url":"https://youtu.be/aqz-KE-bpKQ"},
+            "embed":{"width":"wide"}}"#,
+        );
+        assert_eq!(image.media(), None);
     }
 
     #[test]

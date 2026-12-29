@@ -57,7 +57,7 @@ impl Player {
                 let path = path.to_str().ok_or("The name of the file is not text")?;
                 NSURL::fileURLWithPath(&NSString::from_str(path))
             }
-            Source::Web(url) => NSURL::URLWithString(&NSString::from_str(url))
+            Source::Web(url) | Source::Page(url) => NSURL::URLWithString(&NSString::from_str(url))
                 .ok_or("The address is not correct")?,
         };
         // SAFETY: this is the main thread. The dictionary has the keys and

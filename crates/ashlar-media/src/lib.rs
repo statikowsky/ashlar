@@ -1,12 +1,16 @@
 //! Plays a video or a sound file with the player of the system: AVFoundation
-//! on macOS, and Media Foundation on Windows. This crate does not know GPUI,
-//! so a Mac can check its Windows code:
+//! on macOS, and Media Foundation on Windows. On macOS, the web view of the
+//! system plays what AVFoundation does not know: WebM files, and the players
+//! of YouTube and Vimeo. This crate does not know GPUI, so a Mac can check its
+//! Windows code:
 //! `cargo clippy -p ashlar-media --target x86_64-pc-windows-msvc`.
 //!
 //! Nothing here calls the app back. While something happens, the app asks for
 //! the [`Status`] and the newest [`Frame`] each time it can draw.
 
+use std::ffi::c_void;
 use std::path::PathBuf;
+use std::ptr::NonNull;
 
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
@@ -18,13 +22,21 @@ mod system;
 #[path = "other.rs"]
 mod system;
 
+#[cfg(target_os = "macos")]
+mod web;
+
 pub use system::Frame;
+
+/// True if this system can show a [`Source::Page`].
+pub const PAGES: bool = cfg!(target_os = "macos");
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Source {
     File(PathBuf),
     /// A web address. The player loads only the parts that it needs.
     Web(String),
+    /// The address of a web page with a player that has its own controls.
+    Page(String),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -55,9 +67,18 @@ pub trait Play {
     /// Goes to a time in seconds. Many calls one after the other are cheap.
     fn seek(&mut self, time: f64);
     fn set_muted(&mut self, muted: bool);
+    /// The view of the system that shows the video, in place of frames: an
+    /// `NSView` that is in no window yet. It lives as long as this player.
+    fn view(&self) -> Option<NonNull<c_void>> {
+        None
+    }
 }
 
-/// Loads a file. It does not play yet. Call it on the main thread.
+/// Opens a file or a page. It does not play yet. Call it on the main thread.
 pub fn open(source: &Source) -> Result<Box<dyn Play>, String> {
+    #[cfg(target_os = "macos")]
+    if web::plays(source) {
+        return Ok(Box::new(web::Player::open(source)?));
+    }
     Ok(Box::new(system::Player::open(source)?))
 }

@@ -191,7 +191,8 @@ impl Browser {
         .detach();
         let zoom = Zoom::new(engine.block_size());
         let plays = engine.plays_grid();
-        let viewer = cx.new(|_| Viewer::new(engine.clone()));
+        let focus = cx.focus_handle();
+        let viewer = cx.new(|_| Viewer::new(engine.clone(), focus.clone()));
         cx.subscribe(&viewer, |this, _, go: &Go, cx| match go {
             Go::Close => this.close_block(cx),
             Go::Step(step) => this.step_block(*step, cx),
@@ -248,7 +249,7 @@ impl Browser {
             step: 1,
             outside: None,
             file: None,
-            focus: cx.focus_handle(),
+            focus,
             missing: 0,
         }
     }
@@ -1747,6 +1748,19 @@ pub fn moves(cx: &gpui::App) -> bool {
     !cx.reduce_motion() && !system::reduces_motion()
 }
 
+/// These keys do the same in a web view as in the rest of a block.
+pub fn keep_keys(view: &gpui::NativeView) {
+    view.reserve_action::<Back>();
+    view.reserve_action::<NextBlock>();
+    view.reserve_action::<PreviousBlock>();
+    view.reserve_action::<PlayOrScroll>();
+    view.reserve_action::<JumpForward>();
+    view.reserve_action::<JumpBack>();
+    view.reserve_action::<ToggleSound>();
+    view.reserve_action::<ToggleInfo>();
+    view.reserve_action::<OpenPalette>();
+}
+
 /// A part of the title bar that does not move the window.
 pub fn control(child: impl IntoElement) -> gpui::Div {
     div()
@@ -2495,6 +2509,7 @@ mod tests {
             source: None,
             picture: None,
             file: None,
+            film: None,
             added_by: None,
             added: None,
         }
@@ -2748,6 +2763,7 @@ mod tests {
         status: ashlar_media::Status,
         muted: bool,
         closed: usize,
+        has_view: bool,
     }
 
     std::thread_local! {
@@ -2778,6 +2794,10 @@ mod tests {
         }
         fn set_muted(&mut self, muted: bool) {
             fake(|fake| fake.muted = muted);
+        }
+        fn view(&self) -> Option<std::ptr::NonNull<std::ffi::c_void>> {
+            // The test window does not read it.
+            fake(|fake| fake.has_view).then(std::ptr::NonNull::dangling)
         }
     }
 
@@ -2862,6 +2882,49 @@ mod tests {
         assert!(fake(|fake| fake.muted));
         cx.simulate_keystrokes("escape");
         assert_eq!(fake(|fake| fake.closed), 2);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn a_page_plays_in_its_block(cx: &mut TestAppContext) {
+        use ashlar_media::Source;
+        let (browser, cx) = window(cx);
+        open_media(&browser, "pdf", cx);
+        let film = |url: &str| ashlar_core::Film {
+            url: url.into(),
+            size: (640, 360),
+        };
+        let block = ashlar_core::Block {
+            film: Some(film("https://p/1")),
+            file: None,
+            ..file(100, "")
+        };
+        fake(|fake| (fake.has_view, fake.status.size) = (true, None));
+        give(&browser, Event::Block(Box::new(block)), cx);
+        let picture = cx.debug_bounds("picture").unwrap();
+        let shape = picture.size.width / picture.size.height;
+        assert!((shape - 16.0 / 9.0).abs() < 0.01, "{shape}");
+        assert!(fake(|fake| fake.sources.is_empty()));
+        cx.simulate_click(picture.center(), Modifiers::default());
+        assert_eq!(
+            fake(|fake| fake.sources.clone()),
+            [Source::Page("https://p/1".into())]
+        );
+        assert!(cx.debug_bounds("timeline").is_none());
+
+        // The page has the focus after a click, and the keys still work.
+        let view = browser.read_with(cx, |browser, cx| browser.viewer.read(cx).web_view());
+        let view = view.unwrap();
+        cx.update(|window, cx| window.focus(&view.focus_handle(cx), cx));
+        drop(view);
+        cx.simulate_keystrokes("space");
+        assert!(!fake(|fake| fake.status.plays));
+        cx.simulate_keystrokes("right");
+        assert_eq!(shown(&browser, cx), Some(101));
+        assert_eq!(fake(|fake| fake.closed), 1);
+        cx.simulate_keystrokes("left");
+        assert_eq!(shown(&browser, cx), Some(100));
+        cx.update(|window, cx| assert!(browser.focus_handle(cx).is_focused(window)));
     }
 
     #[gpui::test]

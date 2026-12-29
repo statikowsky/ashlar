@@ -87,6 +87,7 @@ impl Player {
         let address: Vec<u16> = match source {
             Source::File(path) => path.as_os_str().encode_wide().collect(),
             Source::Web(url) => url.encode_utf16().collect(),
+            Source::Page(_) => return Err("Ashlar cannot show this page on Windows".into()),
         };
         let news = Arc::new(Mutex::new(News {
             status: Status {
