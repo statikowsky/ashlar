@@ -213,6 +213,7 @@ dependencies = [
  "objc2 0.6.5",
  "raw-window-handle",
  "tempfile",
+ "unicode-segmentation",
  "windows-sys 0.61.2",
 ]
 
@@ -223,6 +224,7 @@ dependencies = [
  "fast_image_resize",
  "flate2",
  "fs4",
+ "icu_normalizer",
  "image",
  "pulldown-cmark",
  "rusqlite",

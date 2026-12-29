@@ -6,6 +6,8 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::color;
+
 /// The longest text that a grid cell can show, in characters.
 const MAX_TEXT: usize = 600;
 
@@ -223,7 +225,7 @@ fn parse_item(value: serde_json::Value) -> Item {
         Some(Thumb {
             aspect,
             url: small.src_2x.or(small.src)?.into(),
-            tint: image.blurhash.as_deref().and_then(mean_color),
+            tint: image.blurhash.as_deref().and_then(color::mean),
         })
     });
     let title = wire
@@ -267,18 +269,6 @@ fn cut(text: &str, max: usize) -> &str {
         .map_or(text, |(end, _)| &text[..end])
 }
 
-/// The mean color of a blurhash: characters 2 to 5, in base 83, are the sRGB
-/// color.
-fn mean_color(hash: &str) -> Option<u32> {
-    const DIGITS: &[u8] =
-        b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz#$%*+,-.:;=?@[]^_{|}~";
-    let color = hash.as_bytes().get(2..6)?.iter().try_fold(0, |sum, byte| {
-        let digit = DIGITS.iter().position(|d| d == byte)?;
-        Some(sum * 83 + digit as u32)
-    })?;
-    (color <= 0xFF_FFFF).then_some(color)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,26 +295,6 @@ mod tests {
         assert_eq!(items[3].title, None);
         assert_eq!(items[3].text.as_deref(), Some("hello"));
         assert!(items[4].thumb.is_none());
-    }
-
-    #[test]
-    fn the_mean_color_is_the_dc_part_of_the_blurhash() {
-        // 0x808080 = 8421504 = 14·83³ + 60·83² + 32·83 + 70 → "E", "y", "W", "="…
-        let digits = [
-            8_421_504 / 571_787,
-            8_421_504 / 6889 % 83,
-            8_421_504 / 83 % 83,
-            8_421_504 % 83,
-        ];
-        const D: &[u8] =
-            b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz#$%*+,-.:;=?@[]^_{|}~";
-        let hash: String = "L0"
-            .chars()
-            .chain(digits.iter().map(|&d| D[d as usize] as char))
-            .collect();
-        assert_eq!(mean_color(&hash), Some(0x80_8080));
-        assert_eq!(mean_color("L"), None);
-        assert_eq!(mean_color("L0~~~~"), None);
     }
 
     #[test]

@@ -34,6 +34,14 @@ pub struct ChannelState {
 }
 
 impl ChannelState {
+    /// Items that are not a channel, for example the results of a search.
+    pub fn of(items: Vec<Arc<Item>>) -> Self {
+        Self {
+            items: items.into_iter().map(Some).collect(),
+            ..Self::default()
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.items.len()
     }

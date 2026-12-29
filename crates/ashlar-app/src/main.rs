@@ -5,6 +5,7 @@
 
 mod browser;
 mod cell;
+mod field;
 mod ghost;
 mod look;
 mod measure;
@@ -34,9 +35,9 @@ use gpui::{
 };
 
 use crate::browser::{
-    Back, Bottom, Browser, JumpBack, JumpForward, NextBlock, OpenPalette, OpenSettings, PageDown,
-    PageUp, Paste, PlayOrScroll, PreviousBlock, Quit, Refresh, ShowDataFolder, SignIn, SignOut,
-    ToggleInfo, TogglePlay, ToggleSidebar, ToggleSound, ToggleSync, Top, ZoomIn, ZoomOut,
+    Back, Bottom, Browser, JumpBack, JumpForward, NextBlock, OpenPalette, OpenSearch, OpenSettings,
+    PageDown, PageUp, Paste, PlayOrScroll, PreviousBlock, Quit, Refresh, ShowDataFolder, SignIn,
+    SignOut, ToggleInfo, TogglePlay, ToggleSidebar, ToggleSound, ToggleSync, Top, ZoomIn, ZoomOut,
     ZoomReset,
 };
 
@@ -55,7 +56,7 @@ macro_rules! main_key {
 }
 
 const USAGE: &str = "usage: ashlar [channel link or slug] [--show grid|sign-in|settings|commands] \
-     [--block number] [--play] [--ghost] [--measure] [--shot file.png]";
+     [--search text] [--block number] [--play] [--ghost] [--measure] [--shot file.png]";
 
 /// What the window shows at the start, for pictures of the app.
 #[derive(Clone, Copy, PartialEq)]
@@ -75,6 +76,8 @@ struct Options {
     measure: bool,
     shot: Option<PathBuf>,
     show: Option<Page>,
+    /// Searches in the channels of the user.
+    search: Option<String>,
     /// The number of the block to open: 1 is the first one.
     block: Option<usize>,
     /// Plays the file of this block, without sound.
@@ -96,6 +99,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
                     _ => return Err(USAGE.into()),
                 });
             }
+            "--search" => options.search = Some(args.next().ok_or(USAGE)?),
             "--play" => options.play = true,
             "--block" => {
                 let number = args.next().and_then(|number| number.parse().ok());
@@ -220,6 +224,8 @@ fn commands(cx: &mut App) {
             MenuItem::action("Open the Copied Link", Paste),
             MenuItem::action("Back", Back),
             MenuItem::action("Refresh", Refresh),
+            MenuItem::separator(),
+            MenuItem::action("Search in Your Channels…", OpenSearch),
         ]),
         Menu::new("View").items([
             MenuItem::action("Commands…", OpenPalette),
@@ -239,16 +245,27 @@ fn commands(cx: &mut App) {
 }
 
 /// The system shortcuts for text.
-const WORD_DELETE: &str = if cfg!(target_os = "macos") {
-    "alt-backspace"
-} else {
-    "ctrl-backspace"
-};
+#[cfg(target_os = "macos")]
+macro_rules! word_key {
+    ($key:literal) => {
+        concat!("alt-", $key)
+    };
+}
+#[cfg(not(target_os = "macos"))]
+macro_rules! word_key {
+    ($key:literal) => {
+        concat!("ctrl-", $key)
+    };
+}
 const ALL_DELETE: &str = if cfg!(target_os = "macos") {
     "cmd-backspace"
 } else {
     "ctrl-shift-backspace"
 };
+
+const FIELD: Option<&str> = Some("Field");
+/// The grid has the keys, and not the field of the search.
+const RESULTS: Option<&str> = Some("Results && Grid");
 
 fn shortcuts() -> Vec<KeyBinding> {
     vec![
@@ -265,6 +282,16 @@ fn shortcuts() -> Vec<KeyBinding> {
         KeyBinding::new(main_key!("0"), ZoomReset, None),
         KeyBinding::new(main_key!(","), OpenSettings, None),
         KeyBinding::new(main_key!("shift-p"), OpenPalette, None),
+        KeyBinding::new(main_key!("f"), OpenSearch, None),
+        KeyBinding::new("down", browser::Down, Some("Search")),
+        KeyBinding::new("enter", browser::Down, Some("Search")),
+        KeyBinding::new("pagedown", PageDown, Some("Search")),
+        KeyBinding::new("pageup", PageUp, Some("Search")),
+        KeyBinding::new("left", browser::Left, RESULTS),
+        KeyBinding::new("right", browser::Right, RESULTS),
+        KeyBinding::new("up", browser::Up, RESULTS),
+        KeyBinding::new("down", browser::Down, RESULTS),
+        KeyBinding::new("enter", browser::Open, RESULTS),
         KeyBinding::new("space", PageDown, Some("Grid")),
         KeyBinding::new("shift-space", PageUp, Some("Grid")),
         KeyBinding::new("pagedown", PageDown, Some("Grid")),
@@ -286,10 +313,34 @@ fn shortcuts() -> Vec<KeyBinding> {
         KeyBinding::new("up", palette::Up, Some("Palette")),
         KeyBinding::new("down", palette::Down, Some("Palette")),
         KeyBinding::new("enter", palette::Run, Some("Palette")),
-        KeyBinding::new("backspace", palette::DeleteBack, Some("Palette")),
-        KeyBinding::new("shift-backspace", palette::DeleteBack, Some("Palette")),
-        KeyBinding::new(WORD_DELETE, palette::DeleteWord, Some("Palette")),
-        KeyBinding::new(ALL_DELETE, palette::DeleteAll, Some("Palette")),
+        KeyBinding::new("left", field::Left, FIELD),
+        KeyBinding::new("right", field::Right, FIELD),
+        KeyBinding::new("shift-left", field::SelectLeft, FIELD),
+        KeyBinding::new("shift-right", field::SelectRight, FIELD),
+        KeyBinding::new(word_key!("left"), field::WordLeft, FIELD),
+        KeyBinding::new(word_key!("right"), field::WordRight, FIELD),
+        KeyBinding::new(word_key!("shift-left"), field::SelectWordLeft, FIELD),
+        KeyBinding::new(word_key!("shift-right"), field::SelectWordRight, FIELD),
+        KeyBinding::new("home", field::Start, FIELD),
+        KeyBinding::new("end", field::End, FIELD),
+        KeyBinding::new("shift-home", field::SelectStart, FIELD),
+        KeyBinding::new("shift-end", field::SelectEnd, FIELD),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-left", field::Start, FIELD),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-right", field::End, FIELD),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-shift-left", field::SelectStart, FIELD),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-shift-right", field::SelectEnd, FIELD),
+        KeyBinding::new(main_key!("a"), field::SelectAll, FIELD),
+        KeyBinding::new(main_key!("c"), field::Copy, FIELD),
+        KeyBinding::new(main_key!("x"), field::Cut, FIELD),
+        KeyBinding::new("backspace", field::DeleteBack, FIELD),
+        KeyBinding::new("shift-backspace", field::DeleteBack, FIELD),
+        KeyBinding::new("delete", field::DeleteForward, FIELD),
+        KeyBinding::new(word_key!("backspace"), field::DeleteWord, FIELD),
+        KeyBinding::new(ALL_DELETE, field::DeleteAll, FIELD),
     ]
 }
 
@@ -344,6 +395,9 @@ fn open_window(
                 }
             } else if let Some(slug) = options.slug.or_else(|| engine.last_opened()) {
                 browser.open(slug, cx);
+            }
+            if let Some(text) = &options.search {
+                browser.search_for(text, window, cx);
             }
             if let Some(number) = options.block {
                 browser.open_block(number - 1, cx);
@@ -422,6 +476,8 @@ mod tests {
         assert_eq!(parse(&["--block", "3"]).unwrap().block, Some(3));
         assert!(parse(&["--block", "0"]).is_err());
         assert!(parse(&["--play"]).unwrap().play);
+        let search = parse(&["--search", "dry wall"]).unwrap().search;
+        assert_eq!(search.as_deref(), Some("dry wall"));
         assert!(parse(&["--other"]).is_err());
     }
 }

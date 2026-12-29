@@ -10,8 +10,6 @@ use std::time::{Duration, Instant};
 
 use ashlar_core::grid::Grid;
 
-use crate::cell::CAPTION;
-
 pub const GAP: f32 = 20.0;
 pub const DEFAULT: f32 = 230.0;
 /// The limits for the side of a block, in points.
@@ -30,6 +28,8 @@ const WHEEL_PAUSE: Duration = Duration::from_millis(150);
 pub struct Space {
     pub width: f32,
     pub height: f32,
+    /// The height of the text below a block.
+    pub caption: f32,
     pub items: usize,
 }
 
@@ -59,13 +59,10 @@ impl Space {
         Grid {
             columns,
             cell: self.cell(columns as f32),
+            caption: self.caption,
             gap: GAP,
         }
     }
-}
-
-pub fn row_height(grid: Grid) -> f32 {
-    grid.cell + CAPTION + GAP
 }
 
 /// A grid and its place on the screen.
@@ -83,12 +80,12 @@ impl Layout {
         let (row, column) = (self.grid.row_of(item), item % self.grid.columns);
         (
             self.left + column as f32 * (self.grid.cell + GAP),
-            row as f32 * row_height(self.grid) - self.top,
+            row as f32 * self.grid.row_height() - self.top,
         )
     }
 
     pub fn visible(&self, space: Space) -> Range<usize> {
-        let row = row_height(self.grid);
+        let row = self.grid.row_height();
         let top = self.top.max(0.0);
         let rows = (top / row) as usize..((top + space.height) / row).ceil() as usize;
         self.grid.items(rows, space.items)
@@ -157,9 +154,10 @@ impl Motion {
         let grid = Grid {
             columns: self.columns,
             cell: self.cell,
+            caption: self.space.caption,
             gap: GAP,
         };
-        let row = row_height(grid);
+        let row = grid.row_height();
         let end = (grid.rows(self.space.items) as f32 * row - self.space.height).max(0.0);
         let place = grid.row_of(self.anchor.item) as f32 + self.anchor.part;
         let used = (self.cell + GAP) * self.columns as f32 - GAP;
@@ -258,7 +256,7 @@ impl Zoom {
                 true,
             ),
         };
-        let row = row_height(layout.grid);
+        let row = layout.grid.row_height();
         let anchor = match at {
             At::Top => match self.last {
                 Some((anchor, old)) if (old - layout.top).abs() < 0.5 => anchor,
@@ -450,7 +448,7 @@ impl Zoom {
             return Vec::new();
         };
         let (layout, space) = (motion.layout(), motion.space);
-        let row = row_height(layout.grid);
+        let row = layout.grid.row_height();
         let layouts = motion
             .glides
             .iter()
@@ -486,6 +484,7 @@ mod tests {
     const SPACE: Space = Space {
         width: 984.0,
         height: 792.0,
+        caption: 32.0,
         items: 500,
     };
     const FRAME: Duration = Duration::from_millis(8);
@@ -583,7 +582,7 @@ mod tests {
             now += FRAME;
             let layout = zoom.frame(SPACE, now).unwrap();
             let anchor = zoom.motion.as_ref().unwrap().anchor;
-            let y = layout.place(anchor.item).1 + anchor.part * row_height(layout.grid);
+            let y = layout.place(anchor.item).1 + anchor.part * layout.grid.row_height();
             assert!((y - 400.0).abs() < 0.1, "{y}");
             // The size changes in each frame, and not in steps.
             assert!(old.is_none_or(|old| layout.grid.cell > old));

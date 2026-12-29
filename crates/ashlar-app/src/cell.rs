@@ -120,25 +120,30 @@ fn text(item: &Item, theme: &Theme) -> Div {
     }
 }
 
-pub fn caption(item: &Item, sides: Sides, theme: &Theme) -> Div {
+/// A line of text below the square.
+pub fn below(sides: Sides) -> Div {
+    div()
+        .ml(px((sides.cell - sides.text) / 2.0))
+        .w(px(sides.text))
+}
+
+pub fn caption(item: &Item, height: f32, sides: Sides, theme: &Theme) -> Div {
     let title = match item.kind {
         Kind::Channel => None,
         _ => item.title.clone(),
     };
-    let line = div()
-        .ml(px((sides.cell - sides.text) / 2.0))
-        .w(px(sides.text))
-        .truncate()
-        .text_center()
-        .text_size(px(12.0))
-        .text_color(theme.text_muted)
-        .children(title.map(SharedString::from));
+    let line = |title: Arc<str>| {
+        let line = below(sides).truncate().text_center();
+        line.child(SharedString::from(title))
+    };
     div()
-        .h(px(CAPTION))
+        .h(px(height))
         .pt(px(7.0))
         .w_full()
         .overflow_hidden()
-        .child(line)
+        .text_size(px(12.0))
+        .text_color(theme.text_muted)
+        .children(title.map(line))
 }
 
 fn kind_name(kind: Kind) -> &'static str {

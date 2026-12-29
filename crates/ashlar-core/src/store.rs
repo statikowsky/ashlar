@@ -74,7 +74,20 @@ pub struct Store {
     /// Changes at each [`Store::wipe`]. An answer to a request from before a
     /// sign-out must not go into the empty cache.
     session: AtomicU64,
+    /// Goes up at each change of a page.
+    changes: AtomicU64,
 }
+
+/// A page with another version can have other contents.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Version {
+    row: i64,
+    etag: Option<String>,
+    bytes: Option<i64>,
+}
+
+/// The items of a page, and its full JSON.
+type Contents = (Vec<Item>, Option<Vec<u8>>);
 
 pub struct CachedChannel {
     pub info: ChannelInfo,
@@ -118,6 +131,7 @@ impl Store {
         Ok(Self {
             db: Mutex::new(db),
             session: AtomicU64::new(0),
+            changes: AtomicU64::new(0),
         })
     }
 
@@ -141,6 +155,7 @@ impl Store {
     pub fn wipe(&self) -> Result<Vec<(String, String)>> {
         let db = self.db();
         self.session.fetch_add(1, Ordering::AcqRel);
+        self.changes.fetch_add(1, Ordering::AcqRel);
         let files = db
             .prepare(
                 "SELECT folders.name, originals.name FROM originals
@@ -219,7 +234,45 @@ impl Store {
         let last = data.total.div_ceil(PER_PAGE).max(1) as u32;
         db.prepare_cached("DELETE FROM pages WHERE slug = ?1 AND page > ?2")?
             .execute(params![slug, last])?;
+        self.changes.fetch_add(1, Ordering::AcqRel);
         Ok(())
+    }
+
+    /// A new number means that a page changed.
+    pub fn changes(&self) -> u64 {
+        self.changes.load(Ordering::Acquire)
+    }
+
+    /// The versions of all pages, for each channel.
+    pub fn versions(&self) -> Result<HashMap<String, Vec<(u32, Version)>>> {
+        let db = self.db();
+        let mut query = db.prepare_cached(
+            "SELECT slug, page, rowid, etag, length(raw) FROM pages ORDER BY slug, page",
+        )?;
+        let mut rows = query.query([])?;
+        let mut versions: HashMap<_, Vec<_>> = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let version = Version {
+                row: row.get(2)?,
+                etag: row.get(3)?,
+                bytes: row.get(4)?,
+            };
+            let pages = versions.entry(row.get(0)?).or_default();
+            pages.push((row.get(1)?, version));
+        }
+        Ok(versions)
+    }
+
+    pub fn contents(&self, slug: &str, page: u32) -> Result<Option<Contents>> {
+        let row: Option<(String, _)> = self
+            .db()
+            .prepare_cached("SELECT items, raw FROM pages WHERE slug = ?1 AND page = ?2")?
+            .query_row(params![slug, page], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?;
+        Ok(row.and_then(|(items, raw): (_, Option<Vec<u8>>)| {
+            let items = serde_json::from_str(&items).ok()?;
+            Some((items, raw.as_deref().and_then(unpack)))
+        }))
     }
 
     pub fn etag(&self, slug: &str, page: u32) -> Result<Option<String>> {
@@ -255,11 +308,7 @@ impl Store {
             .prepare_cached("SELECT raw FROM pages WHERE slug = ?1 AND page = ?2")?
             .query_row(params![slug, page], |row| row.get(0))
             .optional()?;
-        Ok(raw.flatten().and_then(|raw| {
-            let mut json = Vec::new();
-            GzDecoder::new(&*raw).read_to_end(&mut json).ok()?;
-            Some(json)
-        }))
+        Ok(raw.flatten().as_deref().and_then(unpack))
     }
 
     fn setting(&self, name: &str) -> Result<bool> {
@@ -515,6 +564,12 @@ fn pages(db: &Connection, slug: &str) -> Result<Vec<(u32, Vec<Item>)>> {
             Some((page, serde_json::from_str(&json).ok()?))
         })
         .collect())
+}
+
+fn unpack(raw: &[u8]) -> Option<Vec<u8>> {
+    let mut json = Vec::new();
+    GzDecoder::new(raw).read_to_end(&mut json).ok()?;
+    Some(json)
 }
 
 fn pack(raw: &[u8]) -> Result<Vec<u8>> {

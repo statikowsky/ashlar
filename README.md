@@ -2,7 +2,7 @@
 
 A fast native [Are.na](https://www.are.na) client for macOS and Windows, in Rust with [GPUI](https://gpui.rs).
 
-Status: it shows your channels in a sidebar, each channel as a grid of blocks, and each block in the full window. It plays uploaded videos and sound files, and on macOS also videos from YouTube and Vimeo. It cannot add blocks yet.
+Status: it shows your channels in a sidebar, each channel as a grid of blocks, and each block in the full window. It plays uploaded videos and sound files, and on macOS also videos from YouTube and Vimeo. It searches in all your channels. It cannot add blocks yet.
 
 ## Run
 
@@ -37,6 +37,27 @@ A click on a block opens it in Ashlar, with its information at the right.
 
 GIFs move in the grid too, if you turn on `Always play moving images` in the settings. It is off at the start, because it needs more power.
 
+## Search
+
+⌘F searches in all your channels, from each place in the app. The results come while you type, and it sends nothing to the network: Ashlar searches in its local data. With the offline copy, that is all your blocks. Without it, that is only what you opened before.
+
+The buttons below the field select a type, a channel, a shape and a color. You can also type:
+
+| Text | Finds |
+| --- | --- |
+| `poster stone` | Both words, in the title, description, text, link or file name |
+| `"dry wall"` | These words together |
+| `-chair` | Not this word. It also works for a filter: `-type:gif` |
+| `type:gif` | Image, GIF, video, sound, file, link, text, or the extension of a file, such as `type:pdf` |
+| `in:stone` | Channels with this in the title. For more words: `in:"dry wall"` |
+| `by:ana` | The person who added the block |
+| `site:youtube` | Where the block comes from |
+| `color:red` | Images with much red. Red, orange, yellow, green, blue, purple, pink, brown, grey, black or white |
+| `shape:tall` | Wide, tall or square |
+| `after:2026-05` | Added in May 2026 or later. `before:` is the opposite |
+
+Accents and capital letters do not matter: `casa` finds `Čaša`. A block that is in more than one of your channels shows once, with the number of the other channels.
+
 ## Data
 
 Ashlar asks for the list of your channels, for the 50 blocks around the ones on the screen, and for their images. It shows the local data first, and then asks the server for changes. It keeps the images that you saw, up to 1 GB, and the original images too.
@@ -69,6 +90,9 @@ The terms of Are.na restrict automated downloads, so do not make this faster or 
 | ⌘←, ⌘[ or Esc | Back |
 | ⌘B | Show or hide the sidebar |
 | ⌘⇧P | Command palette: commands, your channels, and links |
+| ⌘F | Search in your channels |
+| ↓ or Enter | In the search field: go to the first block |
+| ←, →, ↑, ↓ and Enter | In the results: select a block and open it |
 | ⌘, | Settings |
 | ⌘+ and ⌘- | Larger and smaller blocks |
 | ⌘0 | Default block size |

@@ -42,11 +42,11 @@ pub struct Sidebar {
 impl EventEmitter<OpenChannel> for Sidebar {}
 
 impl Sidebar {
-    pub fn new(account: Account, selected: Option<Arc<str>>) -> Self {
+    pub fn new(account: Account) -> Self {
         Self {
             account,
             channels: None,
-            selected,
+            selected: None,
             sync: Mark::default(),
             scroll: UniformListScrollHandle::new(),
             scrollbar: Scrollbar::default(),

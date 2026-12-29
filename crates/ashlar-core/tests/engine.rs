@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use ashlar_core::api::Error;
 use ashlar_core::{
-    Block, BlockJob, Config, Engine, Event, FileState, Missing, Part, PictureJob, SyncState,
+    Block, BlockJob, Config, Engine, Event, FileState, Missing, Part, PictureJob, Query, SyncState,
     ThumbJob, ThumbKey,
 };
 
@@ -190,7 +190,7 @@ fn route(request: &Request) -> (u16, Vec<u8>) {
     {
         let host = &request.host;
         let file = if id == "3" { "2" } else { id };
-        return (200, format!(r#"{{"data":[{{"id":{id},"type":"Image","description":"all words","image":{{"src":"http://{host}/original/{file}","filename":"p{id}.png","small":{{"src":"http://{host}/image/{id}","width":4,"height":4}}}}}}],"meta":{{"total_count":1}}}}"#).into());
+        return (200, format!(r#"{{"data":[{{"id":{id},"type":"Image","description":{{"plain":"all words"}},"image":{{"src":"http://{host}/original/{file}","filename":"p{id}.png","small":{{"src":"http://{host}/image/{id}","width":4,"height":4}}}}}}],"meta":{{"total_count":1}}}}"#).into());
     }
     if path == "/v3/channels/c1" {
         return (
@@ -219,6 +219,22 @@ fn wait<T>(events: &Receiver<Event>, mut pick: impl FnMut(Event) -> Option<T>) -
             return found;
         }
     }
+}
+
+/// The channels with blocks that have this text.
+fn find(engine: &Engine, events: &Receiver<Event>, text: &str) -> Vec<String> {
+    let text = text.into();
+    let last = engine.search(Query {
+        text,
+        ..Query::default()
+    });
+    wait(events, |event| match event {
+        Event::Results { number, results } if number == last => {
+            let slugs = results.places.iter().map(|place| place.slug.to_string());
+            Some(slugs.collect())
+        }
+        _ => None,
+    })
 }
 
 fn wait_for_channels(events: &Receiver<Event>, count: usize) {
@@ -298,10 +314,12 @@ fn a_sign_out_deletes_the_private_data() {
         (left == 0).then_some(())
     });
     assert_eq!(engine.last_opened().as_deref(), Some("c1"));
+    assert_eq!(find(&engine, &events, "priv"), ["c1"]);
     engine.sign_out();
     wait(&events, |event| {
         matches!(event, Event::SignedOut).then_some(())
     });
+    assert!(find(&engine, &events, "").is_empty());
     assert_eq!(engine.last_opened(), None);
     for file in std::fs::read_dir(dir.path()).unwrap().flatten() {
         if let Ok(bytes) = std::fs::read(file.path()) {
@@ -433,6 +451,10 @@ fn the_offline_copy_works_without_a_server() {
     let store = ashlar_core::store::Store::open(&dir.path().join("cache.db")).unwrap();
     let raw = String::from_utf8(store.raw_page("c119", 1).unwrap().unwrap()).unwrap();
     assert!(raw.contains("all words"));
+    // The search needs no server.
+    assert_eq!(find(&engine, &events, "words").len(), 119);
+    assert_eq!(find(&engine, &events, "words p77.png"), ["c77"]);
+    assert_eq!(find(&engine, &events, "words in:\"c 118\""), ["c118"]);
 }
 
 #[test]

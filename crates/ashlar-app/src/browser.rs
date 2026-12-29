@@ -3,6 +3,8 @@
 //! Each frame does the same small work at any channel size: it draws the
 //! visible rows, and it tells the engine which pages and images it wants.
 
+mod search;
+
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -12,7 +14,7 @@ use ashlar_core::channel::INFO_PAGE;
 use ashlar_core::grid::{Grid, load_order};
 use ashlar_core::{
     Account, Block, BlockJob, ChannelState, Engine, Event, FileState, Item, Kind, Original,
-    Originals, PER_PAGE, SyncState, ThumbJob, ThumbKey, links,
+    Originals, PER_PAGE, SyncState, ThumbJob, ThumbKey, links, sync::Part,
 };
 use async_channel::Receiver;
 use gpui::{
@@ -24,6 +26,7 @@ use gpui::{
 };
 
 use crate::cell::{self, Sides};
+use crate::field::{Changed, Field};
 use crate::look::Rect;
 use crate::palette::{self, Choice, Palette};
 use crate::scrollbar::Scrollbar;
@@ -35,7 +38,10 @@ use crate::system;
 use crate::theme::Theme;
 use crate::thumbs::Thumbs;
 use crate::viewer::{Go, Scene, Viewer};
-use crate::zoom::{At, GAP, Layout, Space, Zoom, row_height};
+use crate::zoom::{At, GAP, Layout, Space, Zoom};
+
+use search::{BARS, Search};
+pub use search::{Down, Left, Open, Right, Up};
 
 actions!(
     ashlar,
@@ -58,6 +64,7 @@ actions!(
         TogglePlay,
         OpenSettings,
         OpenPalette,
+        OpenSearch,
         ShowDataFolder,
         NextBlock,
         PreviousBlock,
@@ -102,6 +109,14 @@ enum SignInPanel {
     Checking,
 }
 
+/// A place where the user was before.
+struct Visit {
+    slug: Option<Arc<str>>,
+    /// The search over this channel.
+    search: Option<Search>,
+    scroll: f32,
+}
+
 pub struct Browser {
     engine: Arc<Engine>,
     events: Receiver<Event>,
@@ -109,8 +124,11 @@ pub struct Browser {
     open: u64,
     slug: Option<Arc<str>>,
     channel: ChannelState,
-    /// The channels before this one, with their scroll positions.
-    history: Vec<(Arc<str>, f32)>,
+    /// The results are in the grid, in place of `channel`.
+    search: Option<Search>,
+    /// The text of the search.
+    field: Entity<Field>,
+    history: Vec<Visit>,
     thumbs: Thumbs,
     /// The images in the grid move, if the user wants it.
     plays: bool,
@@ -148,6 +166,8 @@ pub struct Browser {
     sidebar_open: bool,
     settings_open: bool,
     palette: Option<Entity<Palette>>,
+    /// What had the keys before the palette.
+    before_palette: Option<FocusHandle>,
     sync: SyncState,
     /// What the sidebar and the header show of `sync`.
     mark: Mark,
@@ -200,12 +220,18 @@ impl Browser {
             Go::Open(block) => this.open_outside(block, cx),
         })
         .detach();
+        let hint = "A word, a site, or type:image in:stone color:red";
+        let field = cx.new(|cx| Field::new(hint, cx));
+        cx.subscribe(&field, |this, _, _: &Changed, cx| this.ask_search(true, cx))
+            .detach();
         Self {
             engine,
             events,
             open: 0,
             slug: None,
             channel: ChannelState::default(),
+            search: None,
+            field,
             history: Vec::new(),
             thumbs: Thumbs::default(),
             plays,
@@ -218,11 +244,13 @@ impl Browser {
             grid: Grid {
                 columns: 1,
                 cell: 1.0,
+                caption: cell::CAPTION,
                 gap: GAP,
             },
             space: Space {
                 width: 1.0,
                 height: 1.0,
+                caption: cell::CAPTION,
                 items: 0,
             },
             zoom,
@@ -240,6 +268,7 @@ impl Browser {
             sidebar_open: true,
             settings_open: false,
             palette: None,
+            before_palette: None,
             sync: SyncState::Off,
             mark: Mark::default(),
             storage: None,
@@ -254,32 +283,52 @@ impl Browser {
         }
     }
 
-    /// Opens a channel, and keeps the current one in the history.
+    /// Opens a channel, and keeps the current place in the history.
     pub fn open(&mut self, slug: Arc<str>, cx: &mut Context<Self>) {
-        if let Some(old) = self.slug.clone() {
-            if old == slug {
-                return;
-            }
-            self.history.push((old, self.scroll_top()));
+        if self.search.is_none() && self.slug.as_ref() == Some(&slug) {
+            return;
         }
-        self.show(slug, 0.0, cx);
+        if self.search.is_some() || self.slug.is_some() {
+            self.history.push(Visit {
+                scroll: self.scroll_top(),
+                slug: self.slug.clone(),
+                search: self.search.take(),
+            });
+        }
+        let visit = Visit {
+            slug: Some(slug),
+            search: None,
+            scroll: 0.0,
+        };
+        self.show(visit, cx);
     }
 
-    fn show(&mut self, slug: Arc<str>, scroll: f32, cx: &mut Context<Self>) {
-        self.open = self.engine.open(slug.clone());
-        self.slug = Some(slug);
+    fn show(&mut self, visit: Visit, cx: &mut Context<Self>) {
+        let slug = visit.slug.clone();
+        self.open = slug.map_or(0, |slug| self.engine.open(slug));
+        (self.slug, self.search) = (visit.slug, visit.search);
         self.sign_in = SignInPanel::Closed;
         self.settings_open = false;
         self.leave_block(cx);
         self.select_in_sidebar(cx);
         self.channel = ChannelState::default();
         self.message = None;
+        self.start_list(visit.scroll);
+        if let Some(search) = &self.search {
+            let text = &search.query.text;
+            self.field.update(cx, |field, _| field.put(text));
+            self.ask_search(false, cx);
+        }
+        cx.notify();
+    }
+
+    /// The grid gets other blocks.
+    fn start_list(&mut self, scroll: f32) {
         self.visible = 0..0;
         self.asked = None;
         self.zoom.stop();
         self.set_scroll_top(0.0);
         self.restore = (scroll > 0.0).then_some(scroll);
-        cx.notify();
     }
 
     /// Shows data that is not on the server, for the measurements.
@@ -300,12 +349,13 @@ impl Browser {
     fn signed_in(&mut self, account: Account, cx: &mut Context<Self>) {
         self.guest = false;
         if self.sidebar.is_none() {
-            let sidebar = cx.new(|_| Sidebar::new(account, self.slug.clone()));
+            let sidebar = cx.new(|_| Sidebar::new(account));
             cx.subscribe(&sidebar, |this, _, OpenChannel(slug), cx| {
                 this.open(slug.clone(), cx);
             })
             .detach();
             self.sidebar = Some(sidebar);
+            self.select_in_sidebar(cx);
             self.set_sync(self.sync.clone(), cx);
         }
     }
@@ -324,7 +374,12 @@ impl Browser {
         if self.originals.is_none() && sync == SyncState::On {
             self.engine.measure_originals();
         }
+        // The copy can have more blocks for the search now.
+        let is_new = self.sync != sync && matches!(sync, SyncState::Done(_));
         self.sync = sync;
+        if is_new {
+            self.ask_search(false, cx);
+        }
     }
 
     fn set_channels(&mut self, channels: Vec<Item>, cx: &mut Context<Self>) {
@@ -334,8 +389,12 @@ impl Browser {
     }
 
     fn select_in_sidebar(&self, cx: &mut Context<Self>) {
+        let slug = match &self.search {
+            Some(search) => search.query.channel.clone(),
+            None => self.slug.clone(),
+        };
         if let Some(sidebar) = &self.sidebar {
-            sidebar.update(cx, |sidebar, cx| sidebar.select(self.slug.clone(), cx));
+            sidebar.update(cx, |sidebar, cx| sidebar.select(slug, cx));
         }
     }
 
@@ -425,7 +484,10 @@ impl Browser {
                 self.sign_in = SignInPanel::Closed;
                 self.signed_in(account, cx);
             }
-            Event::Guest => self.guest = true,
+            Event::Guest => {
+                self.guest = true;
+                self.close_search(cx);
+            }
             Event::SignInFailed(error) if self.sign_in == SignInPanel::Checking => {
                 self.sign_in = SignInPanel::Open(Some(error.to_string().into()));
             }
@@ -436,7 +498,11 @@ impl Browser {
             Event::SignInFailed(error) | Event::ChannelsFailed(error) => {
                 self.message = Some(error.to_string().into());
             }
-            Event::Channels(channels) => self.set_channels(channels, cx),
+            Event::Channels(channels) => {
+                self.set_channels(channels, cx);
+                self.ask_search(false, cx);
+            }
+            Event::Results { number, results } => self.take_results(number, results, cx),
             Event::Sync(sync) => self.set_sync(sync, cx),
             Event::Storage(bytes) => self.storage = Some(bytes),
             Event::Originals(originals) => self.originals = Some(originals),
@@ -446,6 +512,7 @@ impl Browser {
                 self.sidebar = None;
                 self.guest = true;
                 self.slug = None;
+                self.search = None;
                 self.channel = ChannelState::default();
                 self.history.clear();
                 self.thumbs.clear(window);
@@ -488,13 +555,31 @@ impl Browser {
         if viewer.is_visible() {
             return viewer.is_filled();
         }
+        let search = self.search.as_ref();
+        if search.is_some_and(|search| search.answered && search.results.places.is_empty()) {
+            return true;
+        }
         self.sign_in != SignInPanel::Closed
             || self.settings_open && self.storage.is_some() && self.sync != SyncState::On
-            || self.channel.is_loaded() && self.missing == 0 && !self.visible.is_empty()
+            || self.list().is_loaded() && self.missing == 0 && !self.visible.is_empty()
     }
 
     fn row_height(&self) -> f32 {
-        row_height(self.grid)
+        self.grid.row_height()
+    }
+
+    /// The space above the grid.
+    fn above(&self) -> f32 {
+        HEADER + if self.search.is_some() { BARS } else { 0.0 }
+    }
+
+    /// The left side of the header, without the window buttons.
+    fn header_left(&self) -> f32 {
+        if self.sidebar_width() > 0.0 {
+            MARGIN
+        } else {
+            WINDOW_BUTTONS
+        }
     }
 
     pub fn scroll_top(&self) -> f32 {
@@ -510,7 +595,7 @@ impl Browser {
     }
 
     pub fn max_scroll_top(&self) -> f32 {
-        let rows = self.grid.rows(self.channel.len());
+        let rows = self.grid.rows(self.list().len());
         (rows as f32 * self.row_height() - self.space.height).max(0.0)
     }
 
@@ -520,8 +605,12 @@ impl Browser {
         let size = window.viewport_size();
         self.space = Space {
             width: size.width.as_f32() - self.sidebar_width() - 2.0 * MARGIN,
-            height: size.height.as_f32() - HEADER,
-            items: self.channel.len(),
+            height: size.height.as_f32() - self.above(),
+            caption: match self.search {
+                Some(_) => search::CAPTION,
+                None => cell::CAPTION,
+            },
+            items: self.list().len(),
         };
         if let Some(layout) = self.zoom.frame(self.space, Instant::now()) {
             self.put(layout);
@@ -542,13 +631,13 @@ impl Browser {
                 self.set_scroll_top(row * self.row_height());
             }
         }
-        if let Some(top) = self.restore.take_if(|_| !self.channel.is_empty()) {
+        if let Some(top) = self.restore.take_if(|_| self.space.items > 0) {
             self.set_scroll_top(top);
         }
         let row = self.row_height();
         let top = self.scroll_top().max(0.0);
         let rows = (top / row) as usize..((top + self.space.height) / row).ceil() as usize;
-        let visible = self.grid.items(rows, self.channel.len());
+        let visible = self.grid.items(rows, self.space.items);
         if visible.start != self.visible.start {
             self.down = visible.start > self.visible.start;
         }
@@ -668,14 +757,15 @@ impl Browser {
         self.asked = ask;
         if let Some(slug) = &self.slug {
             let pages = match rests {
-                true => self.channel.wanted_pages(self.visible.clone()),
-                false => Vec::new(),
+                true if self.search.is_none() => self.channel.wanted_pages(self.visible.clone()),
+                _ => Vec::new(),
             };
             self.engine.want_pages(self.open, slug, &pages);
         }
-        let jobs = load_order(self.visible.clone(), self.channel.len(), self.down)
+        let list = self.list();
+        let jobs = load_order(self.visible.clone(), list.len(), self.down)
             .filter_map(|index| {
-                let thumb = self.channel.item(index)?.thumb.as_ref()?;
+                let thumb = list.item(index)?.thumb.as_ref()?;
                 let key = ThumbKey::new(&thumb.url);
                 self.thumbs.needs(key).then(|| ThumbJob {
                     key,
@@ -697,7 +787,7 @@ impl Browser {
         let mut moving = Vec::new();
         if self.plays && moves {
             let visible = self.visible.clone();
-            let items = visible.filter_map(|index| self.channel.item(index));
+            let items = visible.filter_map(|index| self.list().item(index));
             let jobs = items.filter_map(|item| {
                 let url = item.thumb.as_ref()?.url.clone();
                 let (key, px) = (ThumbKey::new(&url), self.px);
@@ -750,7 +840,7 @@ impl Browser {
 
     /// The item with the right shape of its image.
     fn item(&self, index: usize) -> Option<Arc<Item>> {
-        let mut item = self.channel.item(index)?.clone();
+        let mut item = self.list().item(index)?.clone();
         let key = item.thumb.as_ref().map(|thumb| ThumbKey::new(&thumb.url));
         if let Some((width, height)) = key.and_then(|key| self.thumbs.moving_size(key))
             && let Some(thumb) = &mut Arc::make_mut(&mut item).thumb
@@ -763,7 +853,7 @@ impl Browser {
     /// A click opens a block here. With ⌘ or Ctrl, it opens the page or the
     /// file of the block.
     fn click(&mut self, index: usize, outside: bool, cx: &mut Context<Self>) {
-        let Some(item) = self.channel.item(index).cloned() else {
+        let Some(item) = self.list().item(index).cloned() else {
             return;
         };
         match (&item.slug, item.kind) {
@@ -772,11 +862,17 @@ impl Browser {
                 self.outside = Some(item.id);
                 self.engine.want_blocks(vec![self.job(index, &item)]);
             }
-            _ => self.open_block(index, cx),
+            _ => {
+                self.click_result();
+                self.open_block(index, cx);
+            }
         }
     }
 
     fn job(&self, index: usize, item: &Item) -> BlockJob {
+        if let Some(search) = &self.search {
+            return search.job(index, item.id);
+        }
         BlockJob {
             slug: self.slug.clone().unwrap_or_default(),
             page: (index / PER_PAGE) as u32 + 1,
@@ -792,6 +888,7 @@ impl Browser {
     pub fn open_block(&mut self, index: usize, cx: &mut Context<Self>) {
         self.at = index;
         self.outside = None;
+        self.set_cursor(index);
         let smooth = moves(cx);
         self.viewer.update(cx, |viewer, cx| viewer.show(smooth, cx));
         cx.notify();
@@ -823,10 +920,10 @@ impl Browser {
         let mut index = index;
         loop {
             index = index.checked_add_signed(step)?;
-            if index >= self.channel.len() {
+            if index >= self.list().len() {
                 return None;
             }
-            let item = self.channel.item(index);
+            let item = self.list().item(index);
             if item.is_none_or(|item| item.kind != Kind::Channel) {
                 return Some(index);
             }
@@ -844,6 +941,7 @@ impl Browser {
         };
         self.forget_file(cx);
         (self.at, self.step) = (index, step);
+        self.set_cursor(index);
         self.reveal(index);
         cx.notify();
     }
@@ -867,7 +965,7 @@ impl Browser {
     /// After a change of the channel, the open block can have a new place.
     fn find_block(&mut self, cx: &mut Context<Self>) {
         let id = self.viewer.read(cx).id();
-        if let Some(index) = id.and_then(|id| self.channel.moved(id, self.at)) {
+        if let Some(index) = id.and_then(|id| self.list().moved(id, self.at)) {
             self.at = index;
             self.reveal(index);
         }
@@ -938,7 +1036,7 @@ impl Browser {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
         // The page of the block came, and the block is a channel.
-        let item = self.channel.item(self.at);
+        let item = self.list().item(self.at);
         if item.is_some_and(|item| item.kind == Kind::Channel) {
             let next = self.neighbor(self.at, self.step);
             match next.or_else(|| self.neighbor(self.at, -self.step)) {
@@ -951,14 +1049,14 @@ impl Browser {
         let (next, previous) = (self.neighbor(at, 1), self.neighbor(at, -1));
         let near = [Some(at), next, previous].into_iter().flatten();
         let near = near.filter_map(|index| {
-            let item = self.channel.item(index)?;
+            let item = self.list().item(index)?;
             Some((item.clone(), self.job(index, item)))
         });
         let near = near.collect();
         let (row, column) = (self.grid.row_of(at), at % self.grid.columns);
         let cell = Rect {
             left: self.sidebar_width() + MARGIN + column as f32 * (side + GAP),
-            top: HEADER + row as f32 * self.row_height() - self.scroll_top(),
+            top: self.above() + row as f32 * self.row_height() - self.scroll_top(),
             width: side,
             height: side,
         };
@@ -973,13 +1071,16 @@ impl Browser {
         });
         let key = thumb.map(|thumb| ThumbKey::new(&thumb.url));
         let info = self.channel.info.as_ref();
+        let title = info.map(|info| info.title.clone().into());
         let scene = Scene {
-            channel: info
-                .map(|info| info.title.clone().into())
-                .unwrap_or_default(),
-            slug: self.slug.clone(),
+            channel: match self.search {
+                Some(_) => "Search".into(),
+                None => title.unwrap_or_default(),
+            },
+            // A result shows all its channels.
+            slug: self.slug.clone().filter(|_| self.search.is_none()),
             index: at,
-            total: self.channel.len(),
+            total: self.space.items,
             item,
             has_next: next.is_some(),
             has_previous: previous.is_some(),
@@ -998,9 +1099,6 @@ impl Browser {
             .read_from_clipboard()
             .and_then(|clipboard| clipboard.text());
         let text = text.as_deref().unwrap_or_default().trim();
-        if let Some(palette) = &self.palette {
-            return palette.update(cx, |palette, cx| palette.insert(text, cx));
-        }
         match (&self.sign_in, links::channel_slug(text)) {
             (SignInPanel::Checking, _) => {}
             (SignInPanel::Open(_), _) if links::is_token(text) => {
@@ -1115,8 +1213,11 @@ impl Browser {
             ("Settings", Box::new(OpenSettings)),
             ("Show the Data Folder", Box::new(ShowDataFolder)),
         ];
+        if signed_in {
+            commands.insert(0, ("Search in Your Channels", Box::new(OpenSearch)));
+        }
         let block = self.block_is_open(cx);
-        if block || !self.history.is_empty() {
+        if block || self.search.is_some() || !self.history.is_empty() {
             commands.insert(0, ("Back", Box::new(Back)));
         }
         if block {
@@ -1170,23 +1271,49 @@ impl Browser {
         if self.palette.is_some() {
             return self.close_palette(window, cx);
         }
-        let channels = self.sidebar.as_ref();
-        let channels = channels.map_or_else(Vec::new, |s| s.read(cx).channels().to_vec());
         let commands = self.commands(cx);
+        let channels = self.my_channels(cx);
         let palette = cx.new(|cx| Palette::new(commands, &channels, cx));
+        self.show_palette(palette, false, window, cx);
+    }
+
+    /// The channel for the filter of the search.
+    fn pick_channel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let channels = self.my_channels(cx);
+        let palette = cx.new(|cx| Palette::of_channels(&channels, cx));
+        self.show_palette(palette, true, window, cx);
+    }
+
+    fn my_channels(&self, cx: &gpui::App) -> Vec<Item> {
+        let sidebar = self.sidebar.as_ref();
+        sidebar.map_or_else(Vec::new, |sidebar| sidebar.read(cx).channels().to_vec())
+    }
+
+    fn show_palette(
+        &mut self,
+        palette: Entity<Palette>,
+        filters: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         cx.subscribe_in(
             &palette,
             window,
-            |this, _, closed: &palette::Closed, window, cx| {
+            move |this, _, closed: &palette::Closed, window, cx| {
                 this.close_palette(window, cx);
                 match closed.0.clone() {
                     Some(Choice::Command(action)) => window.dispatch_action(action, cx),
+                    Some(Choice::Channel(slug)) if filters => {
+                        this.filter(|query| query.channel = Some(slug), cx);
+                    }
                     Some(Choice::Channel(slug)) => this.open(slug, cx),
+                    Some(Choice::AllChannels) => this.filter(|query| query.channel = None, cx),
                     None => {}
                 }
             },
         )
         .detach();
+        self.before_palette = window.focused(cx);
         window.focus(&palette.focus_handle(cx), cx);
         self.palette = Some(palette);
         cx.notify();
@@ -1194,7 +1321,10 @@ impl Browser {
 
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette = None;
-        window.focus(&self.focus, cx);
+        let field = self.field.focus_handle(cx);
+        let before = self.before_palette.take();
+        let focus = before.filter(|before| *before == field);
+        window.focus(focus.as_ref().unwrap_or(&self.focus), cx);
         cx.notify();
     }
 
@@ -1213,8 +1343,11 @@ impl Browser {
         if self.block_is_open(cx) {
             return self.close_block(cx);
         }
-        if let Some((slug, scroll)) = self.history.pop() {
-            self.show(slug, scroll, cx);
+        if self.search.is_some() {
+            return self.close_search(cx);
+        }
+        if let Some(visit) = self.history.pop() {
+            self.show(visit, cx);
         }
     }
 
@@ -1224,6 +1357,7 @@ impl Browser {
         self.engine.refresh_channels();
         self.message = None;
         self.asked = None;
+        self.ask_search(false, cx);
         cx.notify();
     }
 
@@ -1232,7 +1366,8 @@ impl Browser {
             let viewer = self.viewer.clone();
             return viewer.update(cx, |viewer, cx| viewer.scroll(screens, cx));
         }
-        let screen = window.viewport_size().height.as_f32() - HEADER - self.row_height() / 2.0;
+        let screen =
+            window.viewport_size().height.as_f32() - self.above() - self.row_height() / 2.0;
         self.scroll_to(self.scroll_top() + screens * screen, cx);
     }
 
@@ -1285,11 +1420,7 @@ impl Browser {
         div()
             .h(px(HEADER))
             .flex_none()
-            .pl(px(if self.sidebar_width() > 0.0 {
-                MARGIN
-            } else {
-                WINDOW_BUTTONS
-            }))
+            .pl(px(self.header_left()))
             .pr(px(MARGIN))
             .flex()
             .items_center()
@@ -1462,9 +1593,10 @@ impl Browser {
         &mut self,
         row: usize,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let items = self.grid.items(row..row + 1, self.channel.len());
+        let items = self.grid.items(row..row + 1, self.list().len());
         let sides = Sides {
             cell: self.grid.cell,
             text: self.grid.cell,
@@ -1474,7 +1606,7 @@ impl Browser {
             .px(px(MARGIN))
             .flex()
             .gap(px(GAP))
-            .children(items.map(|index| self.block(index, sides, theme, cx)))
+            .children(items.map(|index| self.block(index, sides, theme, window, cx)))
     }
 
     /// One block with its caption.
@@ -1483,6 +1615,7 @@ impl Browser {
         index: usize,
         sides: Sides,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let cell = div().id(index).w(px(sides.cell)).flex_none();
@@ -1493,18 +1626,30 @@ impl Browser {
         let key = item.thumb.as_ref().map(|thumb| ThumbKey::new(&thumb.url));
         let image = key.and_then(|key| self.thumbs.draw(key));
         self.missing += usize::from(key.is_some() && image.is_none());
+        let thumb = item.thumb.as_ref();
+        let place = thumb.map(|thumb| cell::image_place(sides.cell, thumb.aspect));
         let line = theme.line_hover;
         cell.cursor_pointer()
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 let outside = event.modifiers().secondary(cx);
                 this.click(index, outside, cx);
             }))
+            .relative()
             .child(cell::square(&item, image, sides, theme).hover(|style| style.border_color(line)))
-            .child(cell::caption(&item, sides, theme))
+            .children(self.over_result(index, place, theme, window))
+            .child(
+                cell::caption(&item, self.grid.caption, sides, theme)
+                    .children(self.result_channel(index, sides, theme, cx)),
+            )
     }
 
     /// The blocks in a zoom: each one has its own place.
-    fn moving_blocks(&mut self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn moving_blocks(
+        &mut self,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         self.missing = 0;
         let sides = Sides {
             cell: self.grid.cell,
@@ -1512,7 +1657,7 @@ impl Browser {
         };
         let blocks = self.zoom.blocks(Instant::now()).into_iter();
         let blocks = blocks.map(|(index, x, y)| {
-            self.block(index, sides, theme, cx)
+            self.block(index, sides, theme, window, cx)
                 .absolute()
                 .left(px(MARGIN + x))
                 .top(px(y))
@@ -1525,7 +1670,7 @@ impl Browser {
             .children(blocks)
     }
 
-    fn body(&mut self, theme: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn body(&mut self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         if self.sign_in != SignInPanel::Closed {
             return self.sign_in_panel(theme, cx);
         }
@@ -1542,7 +1687,12 @@ impl Browser {
             };
             return page.show(theme);
         }
-        if self.channel.is_empty() {
+        let center = || div().flex_1().flex().items_center().justify_center();
+        if self.search.is_some() && self.list().is_empty() {
+            let text = self.no_results(theme, cx);
+            return center().children(text).into_any_element();
+        }
+        if self.list().is_empty() {
             let key = if cfg!(target_os = "macos") {
                 "⌘V"
             } else {
@@ -1555,13 +1705,12 @@ impl Browser {
                 (None, Some(_)) if self.channel.is_loaded() => "This channel is empty".into(),
                 (None, Some(_)) => "".into(),
             };
-            let center = div().flex_1().flex().items_center().justify_center();
-            return center
+            return center()
                 .text_color(theme.text_muted)
                 .child(text)
                 .into_any_element();
         }
-        let rows = self.grid.rows(self.channel.len());
+        let rows = self.grid.rows(self.list().len());
         let theme = *theme;
         let max = self.max_scroll_top();
         let scrollbar = self.scrollbar.show(
@@ -1572,7 +1721,7 @@ impl Browser {
         );
         let body = div().relative().flex_1().min_h_0();
         if self.zoom.is_moving() {
-            let blocks = self.moving_blocks(&theme, cx).into_any_element();
+            let blocks = self.moving_blocks(&theme, window, cx).into_any_element();
             return body
                 .child(blocks)
                 .child(self.sensor(cx))
@@ -1584,7 +1733,8 @@ impl Browser {
             rows,
             cx.processor(move |this, rows: Range<usize>, window, cx| {
                 this.missing = 0;
-                let rows = rows.map(|row| this.row(row, &theme, cx)).collect();
+                let rows = rows.map(|row| this.row(row, &theme, window, cx));
+                let rows = rows.collect();
                 if this.thumbs.is_waiting() {
                     cx.on_next_frame(window, |_, _, cx| cx.notify());
                 }
@@ -1656,6 +1806,12 @@ impl Render for Browser {
                 .h(px(HEADER))
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::press_title))
         });
+        let searches = self.searches();
+        // Only a field on the screen can have the keys.
+        let field = self.field.focus_handle(cx);
+        if field.is_focused(window) && (!searches || block) {
+            window.focus(&self.focus, cx);
+        }
         // The scroll keys must not take the space key from the palette.
         let covered =
             self.palette.is_some() || self.settings_open || self.sign_in != SignInPanel::Closed;
@@ -1663,17 +1819,27 @@ impl Render for Browser {
         keys.add(match (covered, block) {
             (true, _) => "Page",
             (false, true) => "Block",
+            (false, false) if field.is_focused(window) => "Search",
             (false, false) => "Grid",
         });
+        if searches && !covered && !block {
+            keys.add("Results");
+        }
         let main = (!covers).then(|| {
+            let header = match searches {
+                true => self.search_header(&theme, cx).into_any_element(),
+                false => self.header(&theme, cx).into_any_element(),
+            };
+            let bars = searches.then(|| self.search_bars(&theme, cx)).flatten();
             div()
                 .flex_1()
                 .min_w_0()
                 .h_full()
                 .flex()
                 .flex_col()
-                .child(self.header(&theme, cx))
-                .child(self.body(&theme, cx))
+                .child(header)
+                .children(bars)
+                .child(self.body(&theme, window, cx))
         });
         div()
             .size_full()
@@ -1694,6 +1860,7 @@ impl Render for Browser {
             .on_action(cx.listener(Self::toggle_play))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::open_palette))
+            .on_action(cx.listener(Self::open_search))
             .on_action(cx.listener(|this, _: &ShowDataFolder, _, cx| {
                 cx.reveal_path(this.engine.data());
             }))
@@ -1716,6 +1883,21 @@ impl Render for Browser {
             .children(main)
             .children(viewer)
             .children(self.palette.clone())
+            .when(searches && !block, |root| {
+                root.on_action(cx.listener(|this, _: &Left, window, cx| {
+                    this.move_cursor(-1, 0, window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &Right, window, cx| {
+                    this.move_cursor(1, 0, window, cx);
+                }))
+                .on_action(
+                    cx.listener(|this, _: &Up, window, cx| this.move_cursor(0, -1, window, cx)),
+                )
+                .on_action(
+                    cx.listener(|this, _: &Down, window, cx| this.move_cursor(0, 1, window, cx)),
+                )
+                .on_action(cx.listener(|this, _: &Open, _, cx| this.open_result(cx)))
+            })
             .when(block, |root| {
                 root.on_action(cx.listener(|this, _: &NextBlock, _, cx| this.step_block(1, cx)))
                     .on_action(
@@ -1759,6 +1941,7 @@ pub fn keep_keys(view: &gpui::NativeView) {
     view.reserve_action::<ToggleSound>();
     view.reserve_action::<ToggleInfo>();
     view.reserve_action::<OpenPalette>();
+    view.reserve_action::<OpenSearch>();
 }
 
 /// A part of the title bar that does not move the window.
@@ -1821,7 +2004,7 @@ mod tests {
         }
     }
 
-    fn window(cx: &mut TestAppContext) -> (Entity<Browser>, &mut VisualTestContext) {
+    pub(super) fn window(cx: &mut TestAppContext) -> (Entity<Browser>, &mut VisualTestContext) {
         let dir = tempfile::tempdir().unwrap();
         // No server: the tests give the events themselves.
         let config = Config {
@@ -1839,7 +2022,7 @@ mod tests {
         (browser, cx)
     }
 
-    fn give(browser: &Entity<Browser>, event: Event, cx: &mut VisualTestContext) {
+    pub(super) fn give(browser: &Entity<Browser>, event: Event, cx: &mut VisualTestContext) {
         browser.update_in(cx, |browser, window, cx| {
             browser.apply(event, window, cx);
             cx.notify();
@@ -1847,7 +2030,7 @@ mod tests {
         cx.run_until_parked();
     }
 
-    fn sign_in(browser: &Entity<Browser>, cx: &mut VisualTestContext) {
+    pub(super) fn sign_in(browser: &Entity<Browser>, cx: &mut VisualTestContext) {
         let account = Account {
             id: 1,
             name: "Ana".into(),
@@ -1863,7 +2046,7 @@ mod tests {
         give(browser, Event::Channels((0..40).map(channel).collect()), cx);
     }
 
-    fn fill(browser: &Entity<Browser>, total: usize, cx: &mut VisualTestContext) {
+    pub(super) fn fill(browser: &Entity<Browser>, total: usize, cx: &mut VisualTestContext) {
         let open = browser.read_with(cx, |browser, _| browser.open);
         let items = (100..100 + total as u64).map(channel).collect();
         let info = ChannelInfo {
@@ -1895,7 +2078,7 @@ mod tests {
         );
     }
 
-    fn slug(browser: &Entity<Browser>, cx: &mut VisualTestContext) -> Option<String> {
+    pub(super) fn slug(browser: &Entity<Browser>, cx: &mut VisualTestContext) -> Option<String> {
         browser.read_with(cx, |browser, _| browser.slug.as_deref().map(str::to_owned))
     }
 
@@ -1903,7 +2086,7 @@ mod tests {
         cx.simulate_click(point(px(x), px(y)), Modifiers::default());
     }
 
-    fn paste(text: &str, cx: &mut VisualTestContext) {
+    pub(super) fn paste(text: &str, cx: &mut VisualTestContext) {
         cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
         cx.dispatch_action(Paste);
     }
@@ -2070,6 +2253,18 @@ mod tests {
         // A block, and the first channel of the sidebar.
         assert!(!press(point(px(700.0), px(HEADER + 20.0))));
         assert!(!press(point(px(150.0), px(HEADER + 10.0))));
+        // The search: its field, and the border of the title bar.
+        cx.dispatch_action(OpenSearch);
+        let mut press = |at: Point<Pixels>| {
+            cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+            let press = browser.read_with(cx, |browser, _| browser.title_press);
+            cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+            press
+        };
+        assert!(!press(point(px(700.0), px(24.0))));
+        assert_eq!(press(point(px(700.0), px(4.0))), macos);
+        cx.simulate_mouse_move(point(px(700.0), px(4.0)), None, Modifiers::default());
+        cx.dispatch_action(Back);
         fill(&browser, 500, cx);
         let (smaller, larger) = (
             cx.debug_bounds("smaller").unwrap(),
@@ -2187,7 +2382,8 @@ mod tests {
     fn query(browser: &Entity<Browser>, cx: &mut VisualTestContext) -> Option<String> {
         browser.read_with(cx, |browser, cx| {
             let palette = browser.palette.as_ref()?;
-            Some(palette.read(cx).query().to_owned())
+            let field = palette.read(cx).field();
+            Some(field.read(cx).text().to_owned())
         })
     }
 
@@ -2246,11 +2442,12 @@ mod tests {
         cx.dispatch_action(OpenPalette);
         cx.simulate_input("a");
         let palette = browser.read_with(cx, |browser, _| browser.palette.clone().unwrap());
-        palette.update_in(cx, |palette, window, cx| {
-            palette.replace_and_mark_text_in_range(None, "ˇ", None, window, cx);
-            assert_eq!(palette.marked_text_range(window, cx), Some(1..2));
-            palette.replace_text_in_range(None, "č", window, cx);
-            assert_eq!(palette.marked_text_range(window, cx), None);
+        let field = palette.read_with(cx, |palette, _| palette.field());
+        field.update_in(cx, |field, window, cx| {
+            field.replace_and_mark_text_in_range(None, "ˇ", None, window, cx);
+            assert_eq!(field.marked_text_range(window, cx), Some(1..2));
+            field.replace_text_in_range(None, "č", window, cx);
+            assert_eq!(field.marked_text_range(window, cx), None);
         });
         assert_eq!(query(&browser, cx).as_deref(), Some("ač"));
     }
@@ -2471,6 +2668,18 @@ mod tests {
     }
 
     /// A channel with these kinds of blocks; the first one has the number 100.
+    pub(super) fn item(id: u64, kind: Kind) -> Item {
+        Item {
+            kind,
+            thumb: (kind == Kind::Image).then(|| ashlar_core::Thumb {
+                url: format!("small-{id}").into(),
+                tint: None,
+                aspect: 1.5,
+            }),
+            ..channel(id)
+        }
+    }
+
     fn fill_kinds(
         browser: &Entity<Browser>,
         kinds: &[Kind],
@@ -2480,15 +2689,7 @@ mod tests {
     ) {
         let open = browser.read_with(cx, |browser, _| browser.open);
         let first = 100 + u64::from(page - 1) * PER_PAGE as u64;
-        let items = (first..).zip(kinds).map(|(id, &kind)| Item {
-            kind,
-            thumb: (kind == Kind::Image).then(|| ashlar_core::Thumb {
-                url: format!("small-{id}").into(),
-                tint: None,
-                aspect: 1.5,
-            }),
-            ..channel(id)
-        });
+        let items = (first..).zip(kinds).map(|(id, &kind)| item(id, kind));
         let event = Event::Page {
             open,
             page,
@@ -2516,7 +2717,7 @@ mod tests {
     }
 
     /// The number of the open block.
-    fn shown(browser: &Entity<Browser>, cx: &mut VisualTestContext) -> Option<u64> {
+    pub(super) fn shown(browser: &Entity<Browser>, cx: &mut VisualTestContext) -> Option<u64> {
         browser.read_with(cx, |browser, cx| browser.viewer.read(cx).id())
     }
 

@@ -6,16 +6,16 @@ use std::sync::Arc;
 
 use ashlar_core::{Item, links};
 use gpui::{
-    Action, App, Bounds, Context, ElementInputHandler, EntityInputHandler, EventEmitter,
-    FocusHandle, Focusable, IntoElement, MouseButton, ParentElement, Pixels, Point, Render,
-    ScrollStrategy, SharedString, Styled, UTF16Selection, UniformListScrollHandle, Window, actions,
-    canvas, div, prelude::*, px, uniform_list,
+    Action, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, MouseButton,
+    ParentElement, Render, ScrollStrategy, SharedString, Styled, UniformListScrollHandle, Window,
+    actions, div, prelude::*, px, uniform_list,
 };
 
+use crate::field::{Changed, Field};
 use crate::scrollbar::Scrollbar;
 use crate::theme::Theme;
 
-actions!(palette, [Up, Down, Run, DeleteBack, DeleteWord, DeleteAll]);
+actions!(palette, [Up, Down, Run]);
 
 const WIDTH: f32 = 560.0;
 const ROW: f32 = 32.0;
@@ -24,6 +24,7 @@ const MAX_ROWS: usize = 12;
 pub enum Choice {
     Command(Box<dyn Action>),
     Channel(Arc<str>),
+    AllChannels,
 }
 
 impl Clone for Choice {
@@ -31,6 +32,7 @@ impl Clone for Choice {
         match self {
             Self::Command(action) => Self::Command(action.boxed_clone()),
             Self::Channel(slug) => Self::Channel(slug.clone()),
+            Self::AllChannels => Self::AllChannels,
         }
     }
 }
@@ -66,17 +68,16 @@ impl Entry {
 pub struct Palette {
     /// The commands, then the channels.
     entries: Vec<Entry>,
+    /// The user can paste a link to a channel.
+    links: bool,
     /// The query is a link to this channel.
     link: Option<Entry>,
     /// The positions of the entries that match the query, the best one first.
     found: Vec<usize>,
-    query: String,
-    /// The part of the query that an input method can still change, in UTF-16.
-    marked: Option<Range<usize>>,
+    field: Entity<Field>,
     selected: usize,
     scroll: UniformListScrollHandle,
     scrollbar: Scrollbar,
-    focus: FocusHandle,
 }
 
 impl EventEmitter<Closed> for Palette {}
@@ -109,6 +110,12 @@ fn shortcut(action: &dyn Action, cx: &App) -> String {
     strokes.map(|key| key.display(os).to_string()).collect()
 }
 
+fn channel(item: &Item) -> Option<Entry> {
+    let slug = item.slug.clone()?;
+    let title = item.title.clone().unwrap_or_else(|| slug.clone());
+    Some(Entry::new(title, "Channel", Choice::Channel(slug)))
+}
+
 impl Palette {
     pub fn new(
         commands: Vec<(&'static str, Box<dyn Action>)>,
@@ -119,33 +126,50 @@ impl Palette {
             let keys = shortcut(&*action, cx);
             Entry::new(name, keys, Choice::Command(action))
         });
-        let channels = channels.iter().filter_map(|item| {
-            let slug = item.slug.clone()?;
-            let title = item.title.clone().unwrap_or_else(|| slug.clone());
-            Some(Entry::new(title, "Channel", Choice::Channel(slug)))
-        });
+        let entries = commands.chain(channels.iter().filter_map(channel));
+        let entries = entries.collect();
+        let mut palette = Self::with("Type a command, a channel, or paste a link", entries, cx);
+        palette.links = true;
+        palette
+    }
+
+    /// Only the channels, for a filter.
+    pub fn of_channels(channels: &[Item], cx: &mut Context<Self>) -> Self {
+        let all = Entry::new("All channels", "", Choice::AllChannels);
+        let entries = [all].into_iter();
+        let entries = entries.chain(channels.iter().filter_map(channel));
+        Self::with("Search only in this channel", entries.collect(), cx)
+    }
+
+    fn with(hint: &'static str, entries: Vec<Entry>, cx: &mut Context<Self>) -> Self {
+        let field = cx.new(|cx| Field::new(hint, cx));
+        cx.subscribe(&field, |this, _, _: &Changed, cx| {
+            this.find(cx);
+            cx.notify();
+        })
+        .detach();
         let mut palette = Self {
-            entries: commands.chain(channels).collect(),
+            entries,
+            links: false,
             link: None,
             found: Vec::new(),
-            query: String::new(),
-            marked: None,
+            field,
             selected: 0,
             scroll: UniformListScrollHandle::new(),
             scrollbar: Scrollbar::default(),
-            focus: cx.focus_handle(),
         };
-        palette.find();
+        palette.find(cx);
         palette
     }
 
     #[cfg(all(test, feature = "shots"))]
-    pub fn query(&self) -> &str {
-        &self.query
+    pub fn field(&self) -> Entity<Field> {
+        self.field.clone()
     }
 
-    fn find(&mut self) {
-        let query = self.query.trim().to_lowercase();
+    fn find(&mut self, cx: &App) {
+        let text = self.field.read(cx).text().trim();
+        let query = text.to_lowercase();
         let ranks = self.entries.iter().enumerate();
         let mut found: Vec<_> = ranks
             .filter_map(|(index, entry)| Some((rank(&entry.text, &query)?, index)))
@@ -153,7 +177,8 @@ impl Palette {
         found.sort_unstable();
         self.found = found.into_iter().map(|(_, index)| index).collect();
         // Any word can be a slug, so only a full link counts here.
-        let slug = links::channel_slug(self.query.trim()).filter(|_| query.contains("are.na/"));
+        let is_link = self.links && query.contains("are.na/");
+        let slug = links::channel_slug(text).filter(|_| is_link);
         self.link = slug
             .map(|slug| Entry::new(format!("Open {slug}"), "Link", Choice::Channel(slug.into())));
         self.selected = 0;
@@ -188,35 +213,6 @@ impl Palette {
         self.scroll
             .scroll_to_item(self.selected, ScrollStrategy::Nearest);
         cx.notify();
-    }
-
-    /// Replaces `range`, or the marked text, or adds `text` at the end.
-    fn replace(&mut self, range: Option<Range<usize>>, text: &str, cx: &mut Context<Self>) {
-        let mut units: Vec<u16> = self.query.encode_utf16().collect();
-        let end = units.len();
-        let range = range.or(self.marked.take()).unwrap_or(end..end);
-        let start = range.start.min(end);
-        let range = start..range.end.clamp(start, end);
-        let text = text.replace(['\n', '\r', '\t'], " ");
-        units.splice(range, text.encode_utf16());
-        self.set_query(String::from_utf16_lossy(&units), cx);
-    }
-
-    /// Adds text at the end, for example from the clipboard.
-    pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.replace(None, text, cx);
-    }
-
-    fn set_query(&mut self, query: String, cx: &mut Context<Self>) {
-        self.query = query;
-        self.marked = None;
-        self.find();
-        cx.notify();
-    }
-
-    fn delete(&mut self, keep: impl Fn(&str) -> usize, cx: &mut Context<Self>) {
-        let end = keep(&self.query);
-        self.set_query(self.query[..end].to_owned(), cx);
     }
 
     fn row(&self, row: usize, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
@@ -254,122 +250,11 @@ impl Palette {
             );
         Some(line.into_any_element())
     }
-
-    fn input(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (focus, palette) = (self.focus.clone(), cx.entity());
-        // This gives the text of the keyboard to `EntityInputHandler`.
-        let keyboard = canvas(
-            |_, _, _| (),
-            move |bounds, (), window, cx| {
-                window.handle_input(&focus, ElementInputHandler::new(bounds, palette), cx);
-            },
-        );
-        let cursor = div().flex_none().w(px(1.5)).h(px(18.0)).bg(theme.text);
-        let hint = div()
-            .text_color(theme.text_muted)
-            .child("Type a command, a channel, or paste a link");
-        let empty = self.query.is_empty();
-        div()
-            .relative()
-            .h(px(46.0))
-            .flex_none()
-            .px_4()
-            .flex()
-            .items_center()
-            .overflow_hidden()
-            .border_b_1()
-            .border_color(theme.line)
-            .text_size(px(15.0))
-            .when(!empty, |line| line.child(self.query.clone()))
-            .child(cursor)
-            .when(empty, |line| line.child(hint))
-            .child(keyboard.absolute().size_full())
-    }
-}
-
-impl EntityInputHandler for Palette {
-    fn text_for_range(
-        &mut self,
-        range: Range<usize>,
-        _: &mut Option<Range<usize>>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<String> {
-        let units: Vec<u16> = self.query.encode_utf16().collect();
-        units.get(range).map(String::from_utf16_lossy)
-    }
-
-    /// The cursor is always at the end.
-    fn selected_text_range(
-        &mut self,
-        _: bool,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<UTF16Selection> {
-        let end = self.query.encode_utf16().count();
-        Some(UTF16Selection {
-            range: end..end,
-            reversed: false,
-        })
-    }
-
-    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        self.marked.clone()
-    }
-
-    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
-        self.marked = None;
-    }
-
-    fn replace_text_in_range(
-        &mut self,
-        range: Option<Range<usize>>,
-        text: &str,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.replace(range, text, cx);
-    }
-
-    fn replace_and_mark_text_in_range(
-        &mut self,
-        range: Option<Range<usize>>,
-        text: &str,
-        _: Option<Range<usize>>,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let end = self.query.encode_utf16().count();
-        let place = range.clone().or(self.marked.clone());
-        let start = place.map_or(end, |place| place.start.min(end));
-        self.replace(range, text, cx);
-        let length = text.encode_utf16().count();
-        self.marked = (length > 0).then_some(start..start + length);
-    }
-
-    fn bounds_for_range(
-        &mut self,
-        _: Range<usize>,
-        element: Bounds<Pixels>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<Bounds<Pixels>> {
-        Some(element)
-    }
-
-    fn character_index_for_point(
-        &mut self,
-        _: Point<Pixels>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<usize> {
-        None
-    }
 }
 
 impl Focusable for Palette {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.field.focus_handle(cx)
     }
 }
 
@@ -416,12 +301,19 @@ impl Render for Palette {
             .text_size(px(13.0))
             .text_color(theme.text)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(self.input(&theme, cx))
+            .child(
+                div()
+                    .h(px(46.0))
+                    .flex_none()
+                    .px_4()
+                    .flex()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(theme.line)
+                    .text_size(px(15.0))
+                    .child(self.field.clone()),
+            )
             .child(if count > 0 { results } else { nothing });
-        let last_word = |text: &str| {
-            let text = text.trim_end();
-            text.rfind(char::is_whitespace).map_or(0, |at| at + 1)
-        };
         div()
             .absolute()
             .top_0()
@@ -429,16 +321,9 @@ impl Render for Palette {
             .size_full()
             .occlude()
             .key_context("Palette")
-            .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Up, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &Down, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &Run, _, cx| this.run(this.selected, cx)))
-            .on_action(cx.listener(|this, _: &DeleteBack, _, cx| {
-                let last = |text: &str| text.char_indices().next_back().map_or(0, |(at, _)| at);
-                this.delete(last, cx);
-            }))
-            .on_action(cx.listener(move |this, _: &DeleteWord, _, cx| this.delete(last_word, cx)))
-            .on_action(cx.listener(|this, _: &DeleteAll, _, cx| this.delete(|_| 0, cx)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|_, _, _, cx| cx.emit(Closed(None))),

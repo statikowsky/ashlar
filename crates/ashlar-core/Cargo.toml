@@ -15,6 +15,8 @@ flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 fast_image_resize = "5"
 fs4 = "1.1.1"
+# gpui has it too. It takes the accents from letters.
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 pulldown-cmark = { version = "0.13.6", default-features = false }
 
 [dev-dependencies]

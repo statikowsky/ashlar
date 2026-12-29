@@ -5,7 +5,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 ## Structure
 - `crates/ashlar-core`: API, SQLite cache, image pipeline, grid math. No UI code, so its tests run in one second. Put logic here when you can.
 - `crates/ashlar-media`: the player for videos and sound files. It uses AVFoundation on macOS and Media Foundation on Windows, and has no UI code. On macOS, `web.rs` plays WebM files and the pages of YouTube and Vimeo in the web view of the system.
-- `crates/ashlar-app`: the GPUI interface. `browser.rs` is the main view, `viewer.rs` is one block in the full window, and `player.rs` is its player.
+- `crates/ashlar-app`: the GPUI interface. `browser.rs` is the main view, `browser/search.rs` is the search in it, `viewer.rs` is one block in the full window, and `player.rs` is its player.
 
 ## How data moves
 1. Each frame, `Browser` tells the `Engine` which pages and images it wants, the most important ones first. The new list replaces the old one, so work that scrolled away stops.
@@ -38,6 +38,14 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - Other people write titles, texts, links and files. Open only addresses that pass `links::is_web`, and start only files that pass `Original::is_document`.
 - The view covers the root, so the root gets no mouse events then.
 
+## Rules for the search
+- It searches only in the local pages of the user's own channels, and sends no request. Do not add one: the user types faster than the limit of the API.
+- `search.rs` in the core keeps the texts of all blocks in memory. Before each search it reads only the pages with another `Version`, and a sign-out deletes it.
+- The core also makes the list for the grid, so that the UI thread only shows it.
+- In the grid code, use `Browser::list`, not `channel`: it gives the results during a search. `Browser::above` is the space above the grid.
+- `field.rs` is the only text field. Its keys have the context `Field`.
+- `color.rs` finds the colors in the `blurhash` of an image, so it needs no image file. After a change to its rules, look at real images: a test with single colors is not sufficient.
+
 ## Rules for moving images
 - `moving.rs` decodes the GIFs of the grid and of an open block on worker threads, a few frames ahead. Do not keep all frames of a GIF in memory: a long one needs hundreds of megabytes.
 - `Browser::play` gives the next frames to the grid or to the open block, and a timer draws the window again only when a frame is due. Do not draw at each frame of the screen for this.
@@ -56,7 +64,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - `AVPlayer` works only on the main thread, and the UI tests do not run there. They have a made-up player, and `cargo test -p ashlar-media` tests the real one.
 
 ## Rules for keys
-- The scroll keys have the context `Grid`, the keys of an open block have `Block`, and the keys of the palette have `Palette`. A key without a modifier must have a context, or the palette cannot receive it as text.
+- The scroll keys have the context `Grid`, the keys of an open block have `Block`, the keys of the palette have `Palette`, and the keys between the results have `Results`. While the field of the search has the keys, the context is `Search`, and not `Grid`. A key without a modifier must have a context, or the palette cannot receive it as text.
 
 ## Rules for tests
 - Never test the offline copy with the real API: that downloads the channels of other people. Use a local server with made-up data.
@@ -65,7 +73,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - In a debug build, `ASHLAR_API` is the address of another server. A release build ignores it and uses the real Are.na.
 - Do not open a normal window in a test: it takes the owner's focus. Use `--ghost`, `--measure` or `--shot`.
 - A picture of the UI: `cargo run --features shots --target-dir target/shots -- <slug> --shot out.png`.
-- `--block 3` opens the third block, for a picture of the block view. `--play` also plays its file, without sound.
+- `--block 3` opens the third block, for a picture of the block view. `--search "text"` opens the search; it needs a token and local pages. `--play` also plays its file, without sound.
 - A guest can send 30 API requests in a minute. Do not send requests in a loop.
 
 ## Rules for commits

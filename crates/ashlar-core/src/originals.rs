@@ -72,10 +72,10 @@ struct WireBlock {
 }
 
 #[derive(Deserialize)]
-struct WireFile {
+pub(crate) struct WireFile {
     #[serde(alias = "src")]
     url: Option<String>,
-    filename: Option<String>,
+    pub(crate) filename: Option<String>,
     content_type: Option<String>,
     file_extension: Option<String>,
     file_size: Option<u64>,
@@ -124,13 +124,7 @@ impl Original {
 
     /// A file that Ashlar can play.
     pub fn media(&self) -> Option<Media> {
-        match &*self.extension {
-            "mp4" | "m4v" | "mov" | "webm" => Some(Media::Video),
-            "mp3" | "m4a" | "aac" | "wav" | "aif" | "aiff" | "flac" | "ogg" | "oga" | "opus" => {
-                Some(Media::Sound)
-            }
-            _ => None,
-        }
+        media_of(&self.extension)
     }
 
     /// True for a document that an app only shows. Anybody can add a file to
@@ -142,7 +136,17 @@ impl Original {
     }
 }
 
-fn extension(file: &WireFile) -> String {
+pub(crate) fn media_of(extension: &str) -> Option<Media> {
+    match extension {
+        "mp4" | "m4v" | "mov" | "webm" => Some(Media::Video),
+        "mp3" | "m4a" | "aac" | "wav" | "aif" | "aiff" | "flac" | "ogg" | "oga" | "opus" => {
+            Some(Media::Sound)
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn extension(file: &WireFile) -> String {
     let filename = file.filename.as_deref().map(Path::new);
     let from_name = filename.and_then(|name| name.extension()?.to_str());
     let from_type = file.content_type.as_deref();

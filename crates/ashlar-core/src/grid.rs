@@ -17,10 +17,16 @@ pub struct Grid {
     pub columns: usize,
     /// The side of a cell, in points.
     pub cell: f32,
+    /// The height of the text below a cell.
+    pub caption: f32,
     pub gap: f32,
 }
 
 impl Grid {
+    pub fn row_height(&self) -> f32 {
+        self.cell + self.caption + self.gap
+    }
+
     pub fn rows(&self, items: usize) -> usize {
         items.div_ceil(self.columns)
     }
@@ -78,12 +84,14 @@ mod tests {
         let grid = Grid {
             columns: 4,
             cell: 200.0,
+            caption: 30.0,
             gap: 16.0,
         };
         assert_eq!((grid.rows(0), grid.rows(4), grid.rows(5)), (0, 1, 2));
         assert_eq!(grid.items(1..3, 10), 4..10);
         assert_eq!(grid.items(5..9, 10), 10..10);
         assert_eq!(grid.row_of(7), 1);
+        assert_eq!(grid.row_height(), 246.0);
     }
 
     #[test]
@@ -91,6 +99,7 @@ mod tests {
         let grid = |cell| Grid {
             columns: 1,
             cell,
+            caption: 0.0,
             gap: 0.0,
         };
         assert_eq!(grid(200.0).thumb_px(1.0), 256);

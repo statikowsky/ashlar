@@ -3,8 +3,8 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -18,6 +18,7 @@ use crate::model::{Account, ChannelInfo, Item};
 use crate::moving::Reels;
 use crate::originals::{Folder, Originals};
 use crate::queue::{Job, Queue};
+use crate::search::{Index, Results, SearchJob};
 use crate::store::{CachedPage, MY_CHANNELS, Store};
 use crate::sync::{self, Switch, SyncState};
 use crate::thumbs::{
@@ -141,6 +142,11 @@ pub enum Event {
         block: u64,
         state: FileState,
     },
+    /// The blocks that match, after [`Engine::search`].
+    Results {
+        number: u64,
+        results: Results,
+    },
 }
 
 #[derive(Clone)]
@@ -172,6 +178,8 @@ pub(crate) struct Shared {
     pub(crate) blocks: Queue<BlockJob, 1>,
     pub(crate) pictures: Queue<PictureJob, 1>,
     pub(crate) reels: Reels,
+    pub(crate) searches: Queue<SearchJob, 1>,
+    index: Mutex<Index>,
     /// The number of the last request for a file. A download with another
     /// number stops.
     pub(crate) file: AtomicU64,
@@ -182,6 +190,7 @@ pub struct Engine {
     pub(crate) shared: Arc<Shared>,
     data: PathBuf,
     opens: AtomicU64,
+    pub(crate) searches: AtomicU64,
 }
 
 impl Engine {
@@ -218,6 +227,8 @@ impl Engine {
             blocks: Queue::default(),
             pictures: Queue::default(),
             reels: Reels::new(players),
+            searches: Queue::default(),
+            index: Mutex::default(),
             file: AtomicU64::new(0),
             sink: Box::new(sink),
         });
@@ -231,6 +242,7 @@ impl Engine {
         );
         spawn(&shared, "sync", 1, Shared::work_on_sync);
         spawn(&shared, "blocks", 1, Shared::work_on_blocks);
+        spawn(&shared, "search", 1, Shared::work_on_searches);
         spawn(
             &shared,
             "pictures",
@@ -246,6 +258,7 @@ impl Engine {
             shared,
             data: config.data,
             opens: AtomicU64::new(0),
+            searches: AtomicU64::new(0),
         })
     }
 
@@ -446,6 +459,13 @@ fn spawn(
 }
 
 impl Shared {
+    /// The search uses it, and a sign-out deletes it.
+    pub(crate) fn index(&self) -> MutexGuard<'_, Index> {
+        self.index
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
     pub(crate) fn wait_for_budget(&self) {
         if let Some(wait) = self.client.wait_time(0) {
             (self.sink)(Event::Waiting(wait));
@@ -489,6 +509,7 @@ impl Shared {
             Ok(files) => self.originals.delete(&files),
             Err(error) => eprintln!("ashlar: the database is not deleted: {error}"),
         }
+        *self.index() = Index::default();
         self.opened.wipe();
         if let Err(error) = self.disk.wipe() {
             eprintln!("ashlar: the images are not deleted: {error}");
