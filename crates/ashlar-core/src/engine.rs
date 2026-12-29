@@ -19,11 +19,12 @@ use crate::block::Block;
 use crate::channel::INFO_PAGE;
 use crate::connect::{self, Linking, Refusal};
 use crate::describe::{Describer, Home, Reader};
-use crate::model::{self, Account, ChannelInfo, Item};
+use crate::model::{self, Account, ChannelInfo, Item, Key};
 use crate::moving::Reels;
 use crate::order::{BlockOrder, ChannelOrder};
 use crate::originals::{Folder, Originals};
 use crate::queue::{Job, Queue};
+use crate::revise::Texts;
 use crate::search::{Index, Results, SearchJob};
 use crate::sight::{Eyes, Gaze, Sights};
 use crate::store::{CachedPage, MY_CHANNELS, Store};
@@ -188,6 +189,26 @@ pub enum Event {
     /// The first page of this channel, or another one, came again: the search
     /// can find more, and a new block can be complete.
     Refreshed(Arc<str>),
+    /// The answer to [`Engine::revise`]: the new state of the item.
+    Revised {
+        number: u64,
+        result: Result<Item, Refusal>,
+    },
+    /// The answer to [`Engine::create`].
+    Created {
+        number: u64,
+        result: Result<Item, Refusal>,
+    },
+    /// The answer to [`Engine::delete`].
+    Deleted {
+        number: u64,
+        result: Result<(), Refusal>,
+    },
+    /// The answer to [`Engine::find_texts`].
+    Texts {
+        item: Key,
+        texts: Result<Texts, Refusal>,
+    },
     /// The answer to [`Engine::add`].
     Added {
         number: u64,

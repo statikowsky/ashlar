@@ -326,6 +326,68 @@ impl Store {
         Ok(place)
     }
 
+    /// Puts the new state of an item into all local pages that have it. They
+    /// lose their ETag, so the server gives them again.
+    pub(crate) fn revise(&self, session: u64, item: &Item, new: &[u8]) -> Result<()> {
+        let key = item.key();
+        // The number is in the items as text. The next step looks at them.
+        let places: Vec<(String, u32, String)> = self
+            .db()
+            .prepare("SELECT slug, page, items FROM pages WHERE instr(items, ?1)")?
+            .query_map([format!("\"id\":{}", item.id)], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?
+            .collect::<Result<_>>()?;
+        for (slug, page, items) in places {
+            let mut items: Vec<Item> = serde_json::from_str(&items).unwrap_or_default();
+            if items.iter().all(|old| old.key() != key) {
+                continue;
+            }
+            let same = items.iter_mut().filter(|old| old.key() == key);
+            same.for_each(|old| *old = item.clone());
+            let raw = self.raw_page(&slug, page)?;
+            let raw = raw.and_then(|raw| model::with(&raw, key, new));
+            let (items, raw) = (json(&items)?, raw.map(|raw| pack(&raw)).transpose()?);
+            if let Some(db) = self.db_in(session) {
+                // The new row number is another version for the search.
+                db.execute(
+                    "UPDATE pages SET items = ?3, raw = ?4, etag = NULL,
+                     rowid = (SELECT max(rowid) + 1 FROM pages)
+                     WHERE slug = ?1 AND page = ?2",
+                    params![slug, page, items, raw],
+                )?;
+                self.changes.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+        if let (Some(slug), Some(title)) = (&item.slug, &item.title)
+            && let Some(mut info) = self.info(slug)?
+        {
+            info.title = title.clone();
+            self.save_info(session, &info)?;
+        }
+        Ok(())
+    }
+
+    /// Deletes all pages and settings of a channel that is not on Are.na now.
+    /// The original files stay: they belong to the user.
+    pub(crate) fn forget_channel(&self, session: u64, slug: &str, channel: Key) -> Result<()> {
+        self.take_out(session, MY_CHANNELS, channel)?;
+        let Some(mut db) = self.db_in(session) else {
+            return Ok(());
+        };
+        let step = db.transaction()?;
+        for order in BlockOrder::ALL {
+            step.execute("DELETE FROM pages WHERE slug = ?1", [order.key(slug)])?;
+        }
+        step.execute("DELETE FROM channels WHERE slug = ?1", [slug])?;
+        step.execute("DELETE FROM copied WHERE slug = ?1", [slug])?;
+        let order = format!("{BLOCK_ORDER}{slug}");
+        step.execute("DELETE FROM settings WHERE name = ?1", [order])?;
+        step.commit()?;
+        self.changes.fetch_add(1, Ordering::AcqRel);
+        Ok(())
+    }
+
     /// The cached list of the user's channels.
     pub fn my_channels(&self) -> Result<Vec<Item>> {
         let pages = pages(&self.db(), MY_CHANNELS)?;

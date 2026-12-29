@@ -6,9 +6,11 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use serde_json::value::RawValue;
 
 use crate::color;
+use crate::revise::Texts;
 
 /// The longest text that a grid cell can show, in characters.
 const MAX_TEXT: usize = 600;
@@ -439,6 +441,39 @@ pub(crate) fn without(page: &[u8], item: Key) -> Option<Vec<u8>> {
     let items: Vec<_> = page.data.iter().map(|json| json.get()).collect();
     let (items, meta) = (items.join(","), page.meta);
     Some(format!(r#"{{"data":[{items}],"meta":{meta}}}"#).into_bytes())
+}
+
+/// The page with the new state of one of its items. The connection of the item
+/// is only in the page.
+pub(crate) fn with(page: &[u8], item: Key, new: &[u8]) -> Option<Vec<u8>> {
+    let mut page: Value = serde_json::from_slice(page).ok()?;
+    let new: serde_json::Map<String, Value> = serde_json::from_slice(new).ok()?;
+    for json in page.get_mut("data")?.as_array_mut()? {
+        let is_channel = json["type"] == "Channel";
+        if json["id"] == item.id && is_channel == item.is_channel {
+            let fields = new.iter().filter(|(name, _)| *name != "connection");
+            let old = json.as_object_mut()?;
+            old.extend(fields.map(|(name, value)| (name.clone(), value.clone())));
+        }
+    }
+    serde_json::to_vec(&page).ok()
+}
+
+/// The texts of an item, as its owner wrote them.
+pub(crate) fn parse_texts(json: &[u8]) -> Result<Texts, serde_json::Error> {
+    let json: Value = serde_json::from_slice(json)?;
+    let text = |path: &str| json.pointer(path).and_then(Value::as_str);
+    let can = |what: &str| json["can"][what].as_bool();
+    let is_text = json["type"] == "Text";
+    Ok(Texts {
+        title: text("/title").unwrap_or_default().into(),
+        description: text("/description/markdown").unwrap_or_default().into(),
+        text: text("/content/markdown")
+            .filter(|_| is_text)
+            .map(str::to_owned),
+        // Without an answer to this, the server says it after the change.
+        is_own: can("manage").or(can("update")).unwrap_or(true),
+    })
 }
 
 /// Why the server refused a change, in its own words.

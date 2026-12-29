@@ -9,6 +9,7 @@ mod cell;
 mod describer;
 mod eyes;
 mod field;
+mod form;
 mod ghost;
 mod look;
 mod measure;
@@ -41,11 +42,11 @@ use gpui::{
 };
 
 use crate::browser::{
-    Back, Bottom, Browser, Connect, CopyImage, FilterChannel, JumpBack, JumpForward, MoreLikeThis,
-    NextBlock, OpenPalette, OpenSearch, OpenSettings, OrderBlocks, OrderChannels, PageDown, PageUp,
-    Paste, PlayOrScroll, PreviousBlock, Quit, Refresh, RemoveBlock, ShowDataFolder, SignIn,
-    SignOut, ToggleInfo, TogglePlay, ToggleSidebar, ToggleSound, ToggleSync, Top, Undo, ZoomIn,
-    ZoomOut, ZoomReset, order_blocks, order_channels,
+    Back, Bottom, Browser, Connect, CopyImage, DeleteChannel, EditChannel, FilterChannel, JumpBack,
+    JumpForward, MoreLikeThis, NewChannel, NextBlock, OpenPalette, OpenSearch, OpenSettings,
+    OrderBlocks, OrderChannels, PageDown, PageUp, Paste, PlayOrScroll, PreviousBlock, Quit,
+    Refresh, RemoveBlock, ShowDataFolder, SignIn, SignOut, ToggleInfo, TogglePlay, ToggleSidebar,
+    ToggleSound, ToggleSync, Top, Undo, ZoomIn, ZoomOut, ZoomReset, order_blocks, order_channels,
 };
 
 use measure::Step;
@@ -312,6 +313,10 @@ fn commands(cx: &mut App) {
             MenuItem::action("Quit Ashlar", Quit),
         ]),
         Menu::new("Channel").items([
+            MenuItem::action("New Channel…", NewChannel),
+            MenuItem::action("Edit This Channel…", EditChannel),
+            MenuItem::action("Delete This Channel…", DeleteChannel),
+            MenuItem::separator(),
             MenuItem::action("Paste a Block, or Open the Copied Link", Paste),
             MenuItem::action("Back", Back),
             MenuItem::action("Refresh", Refresh),
@@ -380,13 +385,21 @@ const REMOVE: &str = if cfg!(target_os = "macos") {
     "delete"
 };
 
+/// To the start and to the end of a text, and the same with a selection.
+#[cfg(target_os = "macos")]
+const TEXT_KEYS: [&str; 4] = ["cmd-up", "cmd-down", "cmd-shift-up", "cmd-shift-down"];
+#[cfg(not(target_os = "macos"))]
+const TEXT_KEYS: [&str; 4] = ["ctrl-home", "ctrl-end", "ctrl-shift-home", "ctrl-shift-end"];
+
 const FIELD: Option<&str> = Some("Field");
+const LINES: Option<&str> = Some("Lines");
 /// The grid has the keys, and not the field of the search.
 const RESULTS: Option<&str> = Some("Results && Grid");
 
 fn shortcuts() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new(main_key!("q"), Quit, None),
+        KeyBinding::new(main_key!("n"), NewChannel, None),
         KeyBinding::new(main_key!("v"), Paste, None),
         KeyBinding::new(main_key!("["), Back, None),
         KeyBinding::new(main_key!("left"), Back, None),
@@ -445,6 +458,22 @@ fn shortcuts() -> Vec<KeyBinding> {
         KeyBinding::new(main_key!("z"), Undo, Some("Block")),
         KeyBinding::new(main_key!("z"), Undo, Some("Picker")),
         KeyBinding::new(main_key!("z"), Undo, Some("Undo")),
+        KeyBinding::new(main_key!("enter"), form::Save, Some("Form")),
+        KeyBinding::new("tab", form::NextField, Some("Form")),
+        KeyBinding::new("shift-tab", form::PreviousField, Some("Form")),
+        KeyBinding::new("right", picker::NextVisibility, Some("Choice")),
+        KeyBinding::new("left", picker::PreviousVisibility, Some("Choice")),
+        KeyBinding::new(main_key!("z"), field::Undo, Some("Form > Field")),
+        KeyBinding::new(main_key!("shift-z"), field::Redo, Some("Form > Field")),
+        KeyBinding::new("enter", field::NewLine, LINES),
+        KeyBinding::new("up", field::Up, LINES),
+        KeyBinding::new("down", field::Down, LINES),
+        KeyBinding::new("shift-up", field::SelectUp, LINES),
+        KeyBinding::new("shift-down", field::SelectDown, LINES),
+        KeyBinding::new(TEXT_KEYS[0], field::Top, LINES),
+        KeyBinding::new(TEXT_KEYS[1], field::Bottom, LINES),
+        KeyBinding::new(TEXT_KEYS[2], field::SelectTop, LINES),
+        KeyBinding::new(TEXT_KEYS[3], field::SelectBottom, LINES),
         KeyBinding::new("left", field::Left, FIELD),
         KeyBinding::new("right", field::Right, FIELD),
         KeyBinding::new("shift-left", field::SelectLeft, FIELD),

@@ -12,7 +12,8 @@ use gpui::{
 };
 
 use super::{
-    Browser, Connect, CopyImage, OrderBlocks, OrderChannels, RemoveBlock, SignInPanel, Undo,
+    Browser, Connect, CopyImage, DeleteChannel, EditChannel, OrderBlocks, OrderChannels,
+    RemoveBlock, SignInPanel, Undo,
 };
 use crate::theme::Theme;
 use crate::tools::key_for;
@@ -32,6 +33,8 @@ pub enum Menu {
         home: Option<Item>,
         at: Point<Pixels>,
     },
+    /// After a right click on a channel in the sidebar.
+    Channel { channel: Item, at: Point<Pixels> },
     /// The order of the user's channels, below this button.
     Channels(Bounds<Pixels>),
     /// The order of the blocks.
@@ -122,7 +125,7 @@ impl Browser {
         if let Some(menu) = &self.menu {
             return match menu {
                 Menu::Block { image, .. } => image.clone(),
-                Menu::Channels(_) | Menu::Blocks(_) => None,
+                Menu::Channel { .. } | Menu::Channels(_) | Menu::Blocks(_) => None,
             };
         }
         if self.settings_open || self.sign_in != SignInPanel::Closed {
@@ -261,6 +264,16 @@ impl Browser {
                 });
                 let lines = connect.into_iter().chain(copy).chain(remove);
                 (anchored().position(*at), lines.collect())
+            }
+            Menu::Channel { at, .. } => {
+                let edit = line("edit-channel", "Edit…".into()).on_click(
+                    cx.listener(|this, _, window, cx| this.edit_channel(&EditChannel, window, cx)),
+                );
+                let delete = line("delete-channel", "Delete…".into()).on_click(cx.listener(
+                    |this, _, window, cx| this.delete_channel(&DeleteChannel, window, cx),
+                ));
+                let lines = [edit, delete].map(IntoElement::into_any_element);
+                (anchored().position(*at), lines.into())
             }
             Menu::Channels(button) => {
                 let lines = ChannelOrder::ALL.map(|it| {

@@ -2,7 +2,7 @@
 
 A fast native [Are.na](https://www.are.na) client for macOS and Windows, in Rust with [GPUI](https://gpui.rs).
 
-Status: it shows your channels in a sidebar, each channel as a grid of blocks, and each block in the full window. It plays uploaded videos and sound files, and on macOS also videos from YouTube and Vimeo. It searches in all your channels, connects blocks to them, adds new blocks and removes blocks.
+Status: it shows your channels in a sidebar, each channel as a grid of blocks, and each block in the full window. It plays uploaded videos and sound files, and on macOS also videos from YouTube and Vimeo. It searches in all your channels, connects blocks to them, adds new blocks and removes blocks. It makes, changes and deletes channels.
 
 ## Run
 
@@ -24,7 +24,7 @@ For development, `ARENA_TOKEN` replaces the saved token.
 
 ## Buttons
 
-The buttons are above the sidebar: hide the sidebar, the order of the channels, the search and the commands. When the sidebar is hidden, they are at the left of the title. Keep the mouse on a button to see what it does and its key.
+The buttons are above the sidebar: hide the sidebar, a new channel, the order of the channels, the search and the commands. When the sidebar is hidden, they are at the left of the title. Keep the mouse on a button to see what it does and its key.
 
 The channels have three orders: last changed first, by name, or most blocks first. Ashlar keeps your choice.
 
@@ -44,6 +44,16 @@ A click on a block opens it in Ashlar, with its information at the right.
 `Also in` shows the other channels of the block. It needs one API request, so it comes only when you stay at a block.
 
 A right click on an image, in the grid or in an open block, copies the original image for other apps. The copy is a PNG, and a GIF gives its first picture.
+
+### Make and change channels
+
+⌘N, or the `+` button above the sidebar, makes a channel. Give it a title, a description, and who can see it: private (the start value), closed or public. Then it opens, and you can add blocks.
+
+Right-click a channel in the sidebar to change it or to delete it. For the open channel, the commands (⇧⌘P) do the same.
+
+- Before a channel is deleted, you must type its name: Are.na cannot bring it back. Its blocks stay on Are.na, and its original files stay on your computer.
+- The panel stays open until Are.na has the change. If Are.na does not accept it, your text is still there.
+- Tab goes to the next field, and ⌘Enter saves.
 
 ### Add blocks
 
@@ -132,6 +142,7 @@ The terms of Are.na restrict automated downloads, so do not make this faster or 
 | --- | --- |
 | ⌘V | Add the clipboard to your open channel, or open the channel link in it |
 | ⌘←, ⌘[ or Esc | Back |
+| ⌘N | New channel |
 | ⌘B | Show or hide the sidebar |
 | ⇧⌘P | Command palette: commands, your channels, and links |
 | ⌘F | Search in your channels |

@@ -7,7 +7,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - `crates/ashlar-media`: the player for videos and sound files. It uses AVFoundation on macOS and Media Foundation on Windows, and has no UI code. On macOS, `web.rs` plays WebM files and the pages of YouTube and Vimeo in the web view of the system.
 - `crates/ashlar-vision`: finds similar images and the words in images, with the Vision framework of macOS, and runs an AI model with Core ML. On Windows it does nothing.
 - `model/make.py`: makes the files of the AI model from the model of Google. The app does not need it.
-- `crates/ashlar-app`: the GPUI interface. `browser.rs` is the main view, `browser/search.rs` is the search in it, `browser/connect.rs` connects blocks to channels, `picker.rs` is the panel for that, `browser/add.rs` adds new blocks, `adder.rs` is the panel for that, `browser/menu.rs` has the menus, the copy of an image and the notes, `tools.rs` has the buttons with an icon and the notes with their keys, `viewer.rs` is one block in the full window, and `player.rs` is its player.
+- `crates/ashlar-app`: the GPUI interface. `browser.rs` is the main view, `browser/search.rs` is the search in it, `browser/connect.rs` connects blocks to channels, `picker.rs` is the panel for that, `browser/add.rs` adds new blocks, `adder.rs` is the panel for that, `browser/revise.rs` makes, changes and deletes channels, `form.rs` is the panel with the fields for that, `browser/menu.rs` has the menus, the copy of an image and the notes, `tools.rs` has the buttons with an icon and the notes with their keys, `viewer.rs` is one block in the full window, and `player.rs` is its player.
 
 ## How data moves
 1. Each frame, `Browser` tells the `Engine` which pages and images it wants, the most important ones first. The new list replaces the old one, so work that scrolled away stops.
@@ -45,6 +45,10 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - An undo of an addition is a `Removal` with its number. The engine finds the real block (`Made::added`), or stops the upload (`Shared::uploads`). It cannot delete the block on Are.na: that is why a paste asks first.
 - After a lost answer, `find_added` looks for the new block at the top of the channel, without the blocks that were there before (`Made::known`).
 - An item that the server does not have is a draft (`Item::draft`): it does not open, and nothing connects it. `Shared::watch` gets the first page again until no block is `Kind::Pending`.
+- `revise.rs` in the core changes the texts of an item, makes an empty channel and deletes a channel. These changes do not show before the answer: the panel (`Form`) waits, and keeps the text of the user after an error. Only changed fields go to the server, and a field stays closed until its newest text is here (`Engine::find_texts`), so that an old text never replaces a new one.
+- `Store::revise` puts the new state of an item into all local pages, and `Store::forget_channel` removes a deleted channel. The original files stay: they belong to the user.
+- Nobody can bring back a deleted channel. The user must type its name first. Do not add a faster way.
+- `Revisions::correct` keeps new names and hides deleted channels, because the list of the server is late.
 - Never send a change that the user did not make in this moment: no retry in the background, and no change from before a sign-out.
 - `Links` in `browser/connect.rs` has what the user sees (`there`) and what the server said (`on_server`). The number of blocks of a channel in the sidebar is the number of the server plus this difference.
 - Writes have their own limit, separate from the reads (`Budget`).
@@ -71,7 +75,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - The core also makes the list for the grid, so that the UI thread only shows it.
 - With descriptions on, the list has up to three groups (`Groups`): the words, the images that show it, and the less certain ones. `Bands` in `grid.rs` is the space for their titles. A grid without groups is a `uniform_list`; with groups, `Browser::groups` places the visible rows.
 - In the grid code, use `Browser::list`, not `channel`: it gives the results during a search. `Browser::above` is the space above the grid.
-- `field.rs` is the only text field. Its keys have the context `Field`.
+- `field.rs` is the only text field. Its keys have the context `Field`, and a field with more lines also has `Lines`. In a panel with fields (`Form`), ⌘Z changes the text, and not the last connection.
 - `color.rs` finds the colors in the `blurhash` of an image, so it needs no image file. After a change to its rules, look at real images: a test with single colors is not sufficient.
 
 ## Rules for the search in images
@@ -111,7 +115,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - `AVPlayer` works only on the main thread, and the UI tests do not run there. They have a made-up player, and `cargo test -p ashlar-media` tests the real one.
 
 ## Rules for keys
-- The scroll keys have the context `Grid`, the keys of an open block have `Block`, the keys of the palette have `Palette`, the panel for the channels has `Palette` and `Picker`, and the keys between the results have `Results`. While the field of the search has the keys, the context is `Search`, and not `Grid`. A key without a modifier must have a context, or the palette cannot receive it as text. While a note offers `Undo`, the root has the context `Undo`: then ⌘Z also works in a field.
+- The scroll keys have the context `Grid`, the keys of an open block have `Block`, the keys of the palette have `Palette`, the panel for the channels has `Palette` and `Picker`, a panel with fields has `Palette` and `Form`, and the keys between the results have `Results`. While the field of the search has the keys, the context is `Search`, and not `Grid`. A key without a modifier must have a context, or the palette cannot receive it as text. While a note offers `Undo`, the root has the context `Undo`: then ⌘Z also works in a field.
 - `tools::key_for` reads the name of a key from `shortcuts` in `main.rs`. Do not write a key into a text by hand.
 - The icons are our own drawings in `tools.rs`. Do not copy the symbols of Apple: their license does not permit them on Windows.
 

@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use ashlar_core::{Item, Visibility};
@@ -44,12 +45,55 @@ const SHIFT_ENTER: &str = if cfg!(target_os = "macos") {
     "Shift+Enter"
 };
 
+/// The next one of [`VISIBILITIES`], or the previous one.
+pub fn next_visibility(now: Visibility, step: isize) -> Visibility {
+    let place = VISIBILITIES.iter().position(|(it, _)| *it == now);
+    let next = (place.unwrap_or(0) as isize + step).rem_euclid(VISIBILITIES.len() as isize);
+    VISIBILITIES[next as usize].0
+}
+
+type Choose = Rc<dyn Fn(Visibility, &mut App)>;
+
+/// The buttons for who can see a channel.
+pub fn visibilities(now: Visibility, theme: &Theme, choose: Choose) -> gpui::Div {
+    let buttons = VISIBILITIES.map(|(visibility, name)| {
+        let (on, choose) = (visibility == now, choose.clone());
+        div()
+            .id(name)
+            .debug_selector(|| format!("see-{name}"))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .px_2()
+            .border_1()
+            .border_color(if on {
+                theme.line_hover.into()
+            } else {
+                transparent_black()
+            })
+            .text_color(if on { theme.text } else { theme.text_muted })
+            .cursor_pointer()
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                choose(visibility, cx);
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(7.0))
+                    .bg(theme.channel(visibility)),
+            )
+            .child(name)
+    });
+    div().flex_none().flex().gap_1().children(buttons)
+}
+
 /// A key, and what it does.
-pub fn key(name: &'static str, text: &'static str, theme: &Theme) -> gpui::Div {
+pub fn key(name: impl Into<SharedString>, text: &'static str, theme: &Theme) -> gpui::Div {
     div()
         .flex()
         .gap(px(5.0))
-        .child(div().text_color(theme.text).child(name))
+        .child(div().text_color(theme.text).child(name.into()))
         .child(text)
 }
 
@@ -276,48 +320,22 @@ impl Picker {
         self.rows.get(self.selected) == Some(&Row::New)
     }
 
-    /// The next one of [`VISIBILITIES`], or the previous one.
     fn step_visibility(&mut self, step: isize, cx: &mut Context<Self>) {
         if self.makes_channel() {
-            let is = |(visibility, _): &(Visibility, _)| *visibility == self.visibility;
-            let now = VISIBILITIES.iter().position(is).unwrap_or(0) as isize;
-            let next = (now + step).rem_euclid(VISIBILITIES.len() as isize);
-            self.visibility = VISIBILITIES[next as usize].0;
+            self.visibility = next_visibility(self.visibility, step);
             cx.notify();
         }
     }
 
-    fn visibilities(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let buttons = VISIBILITIES.map(|(visibility, name)| {
-            let on = visibility == self.visibility;
-            div()
-                .id(name)
-                .debug_selector(|| format!("see-{name}"))
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .px_2()
-                .border_1()
-                .border_color(if on {
-                    theme.line_hover.into()
-                } else {
-                    transparent_black()
-                })
-                .text_color(if on { theme.text } else { theme.text_muted })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.visibility = visibility;
-                    cx.stop_propagation();
-                    cx.notify();
-                }))
-                .child(
-                    div()
-                        .flex_none()
-                        .size(px(7.0))
-                        .bg(theme.channel(visibility)),
-                )
-                .child(name)
-        });
-        div().flex_none().flex().gap_1().children(buttons)
+    fn visibilities(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let this = cx.weak_entity();
+        let choose = move |visibility, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| {
+                this.visibility = visibility;
+                cx.notify();
+            });
+        };
+        visibilities(self.visibility, theme, Rc::new(choose))
     }
 
     fn row(&self, index: usize, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {

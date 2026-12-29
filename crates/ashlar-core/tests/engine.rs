@@ -10,11 +10,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ashlar_core::api::Error;
+use ashlar_core::store::Store;
 use ashlar_core::{
-    Addition, Block, BlockJob, BlockOrder, Config, Describer, Engine, Event, Eyes, FileState,
-    Groups, Item, Key, Kind, Link, Linking, Missing, Model, ModelFile, Part, PictureJob, Piece,
-    Progress, Query, Refusal, Removal, Sight, Sights, Step, SyncState, Target, ThumbJob, ThumbKey,
-    Visibility,
+    Addition, Block, BlockJob, BlockOrder, Config, Deletion, Describer, Engine, Event, Eyes,
+    Fields, FileState, Groups, Item, Key, Kind, Link, Linking, Missing, Model, ModelFile,
+    NewChannel, Part, PictureJob, Piece, Progress, Query, Refusal, Removal, Revision, Sight,
+    Sights, Step, SyncState, Target, ThumbJob, ThumbKey, Visibility,
 };
 
 const TOKEN: &str = "good-token";
@@ -51,6 +52,8 @@ struct World {
     blocks: Vec<New>,
     /// The next request for the channel 30 gets no answer.
     deaf: bool,
+    /// The channel 30 does not exist now.
+    deleted: bool,
 }
 
 struct New {
@@ -353,6 +356,41 @@ fn change(request: &Request, world: &mut World) -> Option<(u16, Vec<u8>)> {
             world.insert(id, None);
             Some((if is_lost { 0 } else { 201 }, answer.into()))
         }
+        ("PUT", _) => {
+            if body["title"] == "refused" {
+                return Some((403, b"{}".into()));
+            }
+            let (kind, id) = path.strip_prefix("/v3/")?.split_once('/')?;
+            let kind = if kind == "channels" {
+                "Channel"
+            } else {
+                "Text"
+            };
+            let id: u64 = id.parse().ok()?;
+            let mut item = serde_json::json!({
+                "id": id, "type": kind, "slug": format!("c{id}"), "title": "old",
+                "content": { "plain": body["content"], "markdown": body["content"] },
+                "visibility": body["visibility"],
+            });
+            if let Some(title) = body.get("title") {
+                item["title"] = title.clone();
+            }
+            Some((200, item.to_string().into()))
+        }
+        ("GET", "/v3/channels/77") => {
+            let texts = r#"{"id":77,"title":"A","description":{"markdown":"**b**","plain":"b"},"can":{"update":false}}"#;
+            Some((200, texts.into()))
+        }
+        ("GET", "/v3/blocks/77") => {
+            let texts = r#"{"id":77,"type":"Text","title":null,"content":{"markdown":"a\n\n_b_","plain":"a b"},"can":{"manage":true}}"#;
+            Some((200, texts.into()))
+        }
+        ("DELETE", "/v3/channels/30") => {
+            let status = if world.deleted { 404 } else { 204 };
+            world.deleted = true;
+            Some((status, Vec::new()))
+        }
+        ("DELETE", "/v3/channels/31") => Some((403, b"{}".into())),
         ("DELETE", _) => {
             let id = path.strip_prefix("/v3/connections/")?;
             let shelf = &mut world.shelf;
@@ -1726,6 +1764,156 @@ fn with_shelf(server: &Server, dir: &Path, items: &[u64]) -> (Engine, Receiver<E
     }
     wait_until(|| server.requests("c30/contents").len() == pages.clone().count());
     (engine, events)
+}
+
+fn revised(events: &Receiver<Event>, wanted: u64) -> Result<Item, Refusal> {
+    wait(events, |event| match event {
+        Event::Revised { number, result } if number == wanted => Some(result),
+        _ => None,
+    })
+}
+
+#[test]
+fn an_item_gets_new_texts() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = with_shelf(&server, dir.path(), &[1500, 500, 1501]);
+    let revision = |number, id, fields| Revision {
+        number,
+        item: Key {
+            id,
+            is_channel: id < 1000,
+        },
+        fields,
+    };
+    let fields = Fields {
+        title: Some("New".into()),
+        text: Some("other\nwords".into()),
+        ..Fields::default()
+    };
+    engine.revise(revision(1, 1500, fields));
+    let item = revised(&events, 1).unwrap();
+    assert_eq!(item.title.as_deref(), Some("New"));
+    // Only the changed fields go to the server.
+    let sent = serde_json::json!({ "title": "New", "content": "other\nwords" });
+    let changes = server.changes();
+    assert_eq!((&*changes[0].method, &changes[0].body), ("PUT", &sent));
+    assert_eq!(changes[0].path, "/v3/blocks/1500");
+
+    // The local pages and the search have it without the server.
+    let open = engine.open("c30".into(), BlockOrder::Channel);
+    let items = wait(&events, |event| match event {
+        Event::Page {
+            open: it, items, ..
+        } if it == open => Some(items),
+        _ => None,
+    });
+    assert_eq!(items[0], item);
+    assert_eq!(items[2].title, None);
+
+    // An empty description of a channel is none, and its name is in the list.
+    let fields = Fields {
+        title: Some("Rooms".into()),
+        description: Some(String::new()),
+        visibility: Some(Visibility::Closed),
+        ..Fields::default()
+    };
+    engine.revise(revision(2, 30, fields));
+    let item = revised(&events, 2).unwrap();
+    assert_eq!(item.visibility, Visibility::Closed);
+    let body = &server.changes()[1].body;
+    assert!(body["description"].is_null() && body.get("description").is_some());
+    let open = engine.open("c30".into(), BlockOrder::Channel);
+    let title = wait(&events, |event| match event {
+        Event::Info { open: it, info, .. } if it == open => Some(info.title),
+        _ => None,
+    });
+    assert_eq!(&*title, "Rooms");
+
+    let fields = Fields {
+        title: Some("refused".into()),
+        ..Fields::default()
+    };
+    engine.revise(revision(3, 1500, fields));
+    assert_eq!(revised(&events, 3), Err(Refusal::NoAccess));
+}
+
+#[test]
+fn the_texts_come_as_the_owner_wrote_them() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = signed_in(&server, dir.path());
+    let texts = |id, is_channel| {
+        let key = Key { id, is_channel };
+        engine.find_texts(key);
+        wait(&events, |event| match event {
+            Event::Texts { item, texts } if item == key => Some(texts.unwrap()),
+            _ => None,
+        })
+    };
+    let channel = texts(77, true);
+    assert_eq!((&*channel.title, &*channel.description), ("A", "**b**"));
+    assert_eq!((channel.text, channel.is_own), (None, false));
+    let block = texts(77, false);
+    assert_eq!(block.text.as_deref(), Some("a\n\n_b_"));
+    assert!(block.is_own && block.title.is_empty());
+}
+
+#[test]
+fn an_empty_channel_is_made_one_time() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = signed_in(&server, dir.path());
+    let create = |number, title: &str, check| {
+        engine.create(NewChannel {
+            number,
+            title: title.into(),
+            description: "Why".into(),
+            visibility: Visibility::Closed,
+            check,
+        });
+        wait(&events, |event| match event {
+            Event::Created { number: it, result } if it == number => Some(result.unwrap()),
+            _ => None,
+        })
+    };
+    assert_eq!(create(1, "Rooms", false).id, 1000);
+    let sent = serde_json::json!({
+        "title": "Rooms", "visibility": "closed", "description": "Why"
+    });
+    assert_eq!(server.changes()[0].body, sent);
+    // The answer is lost, and the channel is there.
+    assert_eq!(create(2, "Lost", false).id, 1001);
+    assert_eq!(create(3, "Lost", true).id, 1001);
+    assert_eq!(server.world.lock().unwrap().channels.len(), 2);
+}
+
+#[test]
+fn a_deleted_channel_goes_out_of_the_local_data() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = with_shelf(&server, dir.path(), &[1500, 1501]);
+    engine.save_block_order("c30".into(), BlockOrder::Newest);
+    wait_until(|| engine.block_orders().len() == 1);
+    let delete = |number, channel| {
+        engine.delete(Deletion {
+            number,
+            channel,
+            slug: format!("c{channel}").into(),
+        });
+        wait(&events, |event| match event {
+            Event::Deleted { number: it, result } if it == number => Some(result),
+            _ => None,
+        })
+    };
+    assert_eq!(delete(1, 31), Err(Refusal::NoAccess));
+    assert_eq!(delete(2, 30), Ok(()));
+    assert_eq!(engine.block_orders().len(), 0);
+    // A second try after a lost answer finds nothing, which is correct.
+    assert_eq!(delete(3, 30), Ok(()));
+    let paths: Vec<_> = server.changes().into_iter().map(|it| it.path).collect();
+    assert_eq!(paths[1], "/v3/channels/30");
+    let store = Store::open(&dir.path().join("cache.db")).unwrap();
+    assert!(store.pages("c30").unwrap().is_empty());
+    assert!(store.info("c30").unwrap().is_none());
+    let mut mine = store.my_channels().unwrap().into_iter();
+    assert!(mine.all(|channel| channel.id != 30));
 }
 
 fn removal(number: u64, id: u64) -> Removal {

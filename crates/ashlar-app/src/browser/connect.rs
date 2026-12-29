@@ -23,7 +23,7 @@ use crate::zoom::GAP;
 const UNDO_TIME: Duration = Duration::from_secs(6);
 
 /// The list of the server can be without a new channel for this time.
-const LATE: Duration = Duration::from_secs(60);
+pub(super) const LATE: Duration = Duration::from_secs(60);
 
 /// A connection that the user made or removed since the start of the app.
 struct Made {
@@ -103,6 +103,33 @@ impl Links {
     #[cfg(all(test, feature = "shots"))]
     pub(super) fn next_number(&self) -> u64 {
         self.next
+    }
+
+    /// The number of a new change.
+    pub(super) fn next_change(&mut self) -> u64 {
+        self.next += 1;
+        self.next
+    }
+
+    /// The notes have the new name of a channel.
+    pub(super) fn rename(&mut self, new: &Item) {
+        for made in &mut self.made {
+            if let Some(channel) = made.channel.as_mut().filter(|it| it.id == new.id) {
+                let count = channel.count;
+                *channel = new.clone();
+                channel.count = count;
+                made.title = new.title.clone().unwrap_or_default();
+            }
+        }
+    }
+
+    /// The channel does not exist now, so its changes are not important.
+    pub(super) fn forget_channel(&mut self, id: u64) {
+        let is_other = |made: &Made| made.channel.as_ref().is_none_or(|channel| channel.id != id);
+        self.forget(|made| !is_other(made));
+        self.made.retain(is_other);
+        self.old.retain(|channel| *channel != id);
+        self.recent.retain(|channel| *channel != id);
     }
 
     fn find(&mut self, number: u64) -> Option<&mut Made> {
@@ -846,7 +873,8 @@ impl Browser {
     /// The token can possibly only read.
     pub(super) fn ask_for_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.note = None;
-        if self.palette.is_some() || self.links.picker.is_some() {
+        self.park_form();
+        if self.has_panel() {
             self.close_palette(window, cx);
         }
         self.open_sign_in(&SignIn, window, cx);

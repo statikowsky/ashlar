@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 use ashlar_core::{Account, ChannelOrder, Item};
 use gpui::{
-    Context, EventEmitter, IntoElement, ParentElement, Render, ScrollStrategy, SharedString,
-    Styled, UniformListScrollHandle, Window, div, prelude::*, px, relative, uniform_list,
+    Context, EventEmitter, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
+    Render, ScrollStrategy, SharedString, Styled, UniformListScrollHandle, Window, div, prelude::*,
+    px, relative, uniform_list,
 };
 
 use crate::browser::{HEADER, OpenSettings};
@@ -19,6 +20,9 @@ pub const WIDTH: f32 = 248.0;
 const ROW: f32 = 28.0;
 
 pub struct OpenChannel(pub Arc<str>);
+
+/// A right click on a channel.
+pub struct ChannelMenu(pub Item, pub Point<Pixels>);
 
 /// The height of the line with the account name.
 const FOOTER: f32 = 42.0;
@@ -38,6 +42,7 @@ pub struct Sidebar {
 }
 
 impl EventEmitter<OpenChannel> for Sidebar {}
+impl EventEmitter<ChannelMenu> for Sidebar {}
 
 impl Sidebar {
     pub fn new(account: Account, order: ChannelOrder) -> Self {
@@ -92,6 +97,25 @@ impl Sidebar {
         }
     }
 
+    /// Shows the new state of a channel.
+    pub fn revise(&mut self, new: &Item, cx: &mut Context<Self>) {
+        let mut channels = self.channels.iter_mut().flatten();
+        if let Some(item) = channels.find(|item| item.id == new.id) {
+            // The number has the changes that the server does not know.
+            let count = item.count;
+            *item = new.clone();
+            item.count = count;
+            self.arrange(cx);
+        }
+    }
+
+    pub fn remove(&mut self, channel: u64, cx: &mut Context<Self>) {
+        if let Some(channels) = &mut self.channels {
+            channels.retain(|item| item.id != channel);
+            self.arrange(cx);
+        }
+    }
+
     pub fn channels(&self) -> &[Item] {
         self.channels.as_deref().unwrap_or_default()
     }
@@ -139,6 +163,7 @@ impl Sidebar {
         let selected = self.selected.as_ref() == Some(&slug);
         let copies = self.sync.slug.as_ref() == Some(&slug);
         let title = SharedString::from(item.title.clone().unwrap_or_default());
+        let channel = item.clone();
         let row = div()
             .id(index)
             .size_full()
@@ -155,6 +180,13 @@ impl Sidebar {
             .when(selected, |row| row.bg(theme.selected))
             .hover(|style| style.text_color(theme.text))
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenChannel(slug.clone()))))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |_, event: &MouseDownEvent, _, cx| {
+                    cx.emit(ChannelMenu(channel.clone(), event.position));
+                }),
+            )
+            .debug_selector(|| format!("channel-{index}"))
             .child(
                 div()
                     .flex_none()

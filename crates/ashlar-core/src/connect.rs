@@ -14,6 +14,7 @@ use crate::api::{Contents, Error};
 use crate::engine::{Engine, Event, Shared};
 use crate::model::{self, Item, Key, Linked, Visibility};
 use crate::order::BlockOrder;
+use crate::revise::{Deletion, NewChannel, Revision};
 
 /// After the last change, Ashlar waits for this time. Then it gets the list
 /// of channels again: the search and the offline copy need it.
@@ -92,6 +93,9 @@ pub(crate) enum Change {
     /// Takes back the link with this number.
     Unlink(u64),
     Remove(Removal),
+    Revise(Revision),
+    Create(NewChannel),
+    Delete(Deletion),
 }
 
 /// The number of a channel, and an item in it.
@@ -245,6 +249,18 @@ impl Shared {
                 Change::Add(Addition { number, .. }, _) => {
                     add::answer(number, Err(Refusal::NoConnection))
                 }
+                Change::Revise(Revision { number, .. }) => Event::Revised {
+                    number,
+                    result: Err(Refusal::NoConnection),
+                },
+                Change::Create(NewChannel { number, .. }) => Event::Created {
+                    number,
+                    result: Err(Refusal::NoConnection),
+                },
+                Change::Delete(Deletion { number, .. }) => Event::Deleted {
+                    number,
+                    result: Err(Refusal::NoConnection),
+                },
                 Change::Unlink(number) | Change::Remove(Removal { number, .. }) => {
                     Event::Unlinked {
                         number,
@@ -297,6 +313,23 @@ impl Shared {
                 let result = result.map_err(|error| self.refusal(error));
                 (self.sink)(add::answer(number, result));
                 is_new
+            }
+            Change::Revise(revision) => {
+                let result = self.revise(&revision, job.session, &token);
+                let number = revision.number;
+                (self.sink)(Event::Revised { number, result });
+                revision.item.is_channel
+            }
+            Change::Create(channel) => {
+                let (number, result) = (channel.number, self.create(&channel, &token));
+                (self.sink)(Event::Created { number, result });
+                true
+            }
+            Change::Delete(deletion) => {
+                let result = self.delete(&deletion, job.session, &token);
+                let number = deletion.number;
+                (self.sink)(Event::Deleted { number, result });
+                true
             }
             Change::Unlink(number) => {
                 // Without a connection, the link did not work.
@@ -434,7 +467,7 @@ impl Shared {
         let id = match &link.to {
             Target::Channel(id) => *id,
             Target::New { title, visibility } => {
-                let new = self.make_channel(title, *visibility, link.check, token)?;
+                let new = self.make_channel(title, "", *visibility, link.check, token)?;
                 channel.insert(new).id
             }
         };
@@ -476,9 +509,10 @@ impl Shared {
     }
 
     /// Makes a channel. With `check`, it can be there from the first try.
-    fn make_channel(
+    pub(crate) fn make_channel(
         &self,
         title: &str,
+        description: &str,
         visibility: Visibility,
         check: bool,
         token: &str,
@@ -486,7 +520,10 @@ impl Shared {
         if check && let Some(channel) = self.new_channel(title, token)? {
             return Ok(channel);
         }
-        match self.client.create_channel(title, visibility, token) {
+        let new = self
+            .client
+            .create_channel(title, description, visibility, token);
+        match new {
             Err(Error::Network(error)) => match self.late_channel(title, token) {
                 Ok(Some(channel)) => Ok(channel),
                 _ => Err(Error::Network(error)),

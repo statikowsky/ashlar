@@ -259,6 +259,22 @@ impl ChannelState {
         self.edit();
     }
 
+    /// Shows the new state of an item, and of the channel itself.
+    pub fn revise(&mut self, new: &Arc<Item>) {
+        let key = new.key();
+        for item in self.items.iter_mut().flatten() {
+            if item.key() == key {
+                *item = new.clone();
+            }
+        }
+        if let Some(info) = self.info.as_mut().filter(|info| info.id == key.id)
+            && let Some(title) = new.title.clone().filter(|_| key.is_channel)
+        {
+            info.title = title;
+        }
+        self.edit();
+    }
+
     pub fn mark_fresh(&mut self, page: u32) {
         self.page(page).fresh = true;
     }

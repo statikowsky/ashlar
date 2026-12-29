@@ -6,6 +6,7 @@
 mod add;
 mod connect;
 mod menu;
+mod revise;
 mod search;
 
 use std::collections::HashMap;
@@ -38,7 +39,7 @@ use crate::palette::{self, Choice, Palette};
 use crate::scrollbar::Scrollbar;
 use crate::secrets;
 use crate::settings::{Mark, Settings};
-use crate::sidebar::{self, OpenChannel, Sidebar};
+use crate::sidebar::{self, ChannelMenu, OpenChannel, Sidebar};
 use crate::slider::{Slide, Slider};
 use crate::system;
 use crate::theme::Theme;
@@ -50,6 +51,7 @@ use crate::zoom::{At, GAP, Layout, Space, Zoom};
 use connect::Links;
 use menu::{Act, Menu};
 pub use menu::{order_blocks, order_channels};
+use revise::Revisions;
 use search::{BARS, Search};
 pub use search::{Down, Left, Open, Right, Up};
 
@@ -79,6 +81,9 @@ actions!(
         MoreLikeThis,
         CopyImage,
         RemoveBlock,
+        NewChannel,
+        EditChannel,
+        DeleteChannel,
         Connect,
         Undo,
         ToggleSilent,
@@ -212,6 +217,8 @@ pub struct Browser {
     palette: Option<Entity<Palette>>,
     /// The panel for a pasted block.
     adder: Option<Entity<Adder>>,
+    /// The changes to channels and to the texts of blocks.
+    revisions: Revisions,
     /// The user holds files from another app over the window.
     holds_files: bool,
     /// What had the keys before the palette.
@@ -343,6 +350,7 @@ impl Browser {
             settings_open: false,
             palette: None,
             adder: None,
+            revisions: Revisions::default(),
             holds_files: false,
             before_palette: None,
             sync: SyncState::Off,
@@ -445,6 +453,12 @@ impl Browser {
                 this.open(slug.clone(), cx);
             })
             .detach();
+            cx.subscribe(&sidebar, |this, _, menu: &ChannelMenu, cx| {
+                let (channel, at) = (menu.0.clone(), menu.1);
+                this.menu = Some(Menu::Channel { channel, at });
+                cx.notify();
+            })
+            .detach();
             self.sidebar = Some(sidebar);
             self.select_in_sidebar(cx);
             self.set_sync(self.sync.clone(), cx);
@@ -475,6 +489,7 @@ impl Browser {
 
     fn set_channels(&mut self, mut channels: Vec<Item>, cx: &mut Context<Self>) {
         self.links.correct(&mut channels);
+        self.revisions.correct(&mut channels);
         if let Some(sidebar) = &self.sidebar {
             sidebar.update(cx, |sidebar, cx| sidebar.set_channels(channels, cx));
         }
@@ -571,7 +586,9 @@ impl Browser {
                     let old = self.sidebar.take();
                     if old.is_some_and(|old| old.read(cx).account().id != account.id) {
                         self.links.clear();
+                        self.revisions = Revisions::default();
                     }
+                    self.show_parked_form(window, cx);
                     self.offer_failed(cx);
                     self.save_token(token, cx);
                     // A private channel can be available now.
@@ -606,6 +623,10 @@ impl Browser {
                 self.ask_search(false, cx);
             }
             Event::Added { number, result } => self.take_added(number, result, cx),
+            Event::Revised { number, result } => self.take_revised(number, result, window, cx),
+            Event::Created { number, result } => self.take_created(number, result, window, cx),
+            Event::Deleted { number, result } => self.take_deleted(number, result, window, cx),
+            Event::Texts { item, texts } => self.take_texts(item, texts, cx),
             Event::Results { number, results } => self.take_results(number, results, cx),
             Event::Sync(sync) => self.set_sync(sync, cx),
             Event::Sights(sights) => self.set_sights(sights, cx),
@@ -630,10 +651,11 @@ impl Browser {
                 self.leave_block(cx);
                 self.viewer.update(cx, |viewer, _| viewer.clear());
                 (self.message, self.menu, self.note) = (None, None, None);
-                if self.links.picker.is_some() || self.adder.is_some() {
+                if self.has_panel() {
                     self.close_palette(window, cx);
                 }
                 self.links.clear();
+                self.revisions = Revisions::default();
                 window.set_window_title("Ashlar");
             }
             Event::Thumb {
@@ -1341,7 +1363,12 @@ impl Browser {
         if self.search.is_none() && self.own_channel(cx).is_some() {
             commands.insert(0, ("Filter This Channel", Box::new(FilterChannel)));
         }
+        if self.own_channel(cx).is_some() {
+            commands.push(("Edit This Channel…", Box::new(EditChannel)));
+            commands.push(("Delete This Channel…", Box::new(DeleteChannel)));
+        }
         if signed_in {
+            commands.insert(0, ("New Channel…", Box::new(NewChannel)));
             commands.insert(0, ("Search in Your Channels", Box::new(OpenSearch)));
         }
         let block = self.block_is_open(cx);
@@ -1476,12 +1503,16 @@ impl Browser {
 
     /// A panel lies over the window, and has the keys.
     fn has_panel(&self) -> bool {
-        self.palette.is_some() || self.links.picker.is_some() || self.adder.is_some()
+        self.palette.is_some()
+            || self.links.picker.is_some()
+            || self.adder.is_some()
+            || self.revisions.panel.is_some()
     }
 
     /// Closes the panel over the window.
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         (self.palette, self.links.picker, self.adder) = (None, None, None);
+        self.revisions.panel = None;
         let field = self.field.focus_handle(cx);
         let before = self.before_palette.take();
         let focus = before.filter(|before| *before == field);
@@ -1494,7 +1525,10 @@ impl Browser {
             return cx.notify();
         }
         if self.has_panel() {
-            return self.close_palette(window, cx);
+            if self.can_leave_form(cx) {
+                self.close_palette(window, cx);
+            }
+            return;
         }
         // This note stays until the user saw it.
         let fails = |note: &mut menu::Note| matches!(note.act, Some(Act::TryAgain | Act::NewToken));
@@ -1649,6 +1683,13 @@ impl Browser {
             .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPalette), cx))
     }
 
+    fn new_channel_button(&self, theme: &Theme) -> impl IntoElement + use<> {
+        tool("tool-new", tools::ADD, false, theme)
+            .debug_selector(|| "tool-new".into())
+            .tooltip(tip_for("New channel", NewChannel))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(NewChannel), cx))
+    }
+
     fn channel_order_button(
         &self,
         theme: &Theme,
@@ -1724,6 +1765,7 @@ impl Browser {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press_title))
             .child(control(self.sidebar_button(theme)))
             .child(div().flex_1())
+            .child(control(self.new_channel_button(theme)))
             .child(control(self.channel_order_button(theme, cx)))
             .child(control(self.search_button(theme)))
             .child(control(self.commands_button(theme)))
@@ -2248,6 +2290,9 @@ impl Render for Browser {
             .on_action(cx.listener(Self::copy_image))
             .on_action(cx.listener(Self::connect))
             .on_action(cx.listener(Self::remove_block))
+            .on_action(cx.listener(Self::new_channel))
+            .on_action(cx.listener(Self::edit_channel))
+            .on_action(cx.listener(Self::delete_channel))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::order_channels))
             .on_action(cx.listener(Self::order_blocks))
@@ -2299,6 +2344,7 @@ impl Render for Browser {
             .children(viewer)
             .children(self.palette.clone())
             .children(self.adder.clone())
+            .children(self.revisions.form())
             .children(self.links.picker.as_ref().map(|(picker, _)| picker.clone()))
             .children(self.note(&theme, cx))
             .children(self.menu(&theme, cx))
@@ -2828,7 +2874,8 @@ mod tests {
         };
         let macos = cfg!(target_os = "macos");
         assert_eq!(press(point(px(700.0), px(24.0))), macos);
-        assert_eq!(press(point(px(150.0), px(24.0))), macos);
+        // Between the buttons of the sidebar.
+        assert_eq!(press(point(px(117.0), px(24.0))), macos);
         // A block, and the first channel of the sidebar.
         assert!(!press(point(px(700.0), px(HEADER + 20.0))));
         assert!(!press(point(px(150.0), px(HEADER + 10.0))));

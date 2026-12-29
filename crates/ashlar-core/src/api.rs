@@ -7,12 +7,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use ureq::http::{HeaderMap, Response};
-use ureq::{Agent, Body, SendBody};
+use ureq::typestate::WithBody;
+use ureq::{Agent, Body, RequestBuilder, SendBody};
 
 use crate::PER_PAGE;
 use crate::block::{self, Block};
 use crate::model::{self, Account, ChannelInfo, Item, Key, Linked, Visibility};
 use crate::order::BlockOrder;
+use crate::revise::{Fields, Texts};
 
 pub const BASE: &str = "https://api.are.na/v3";
 const USER_AGENT: &str = concat!("Ashlar/", env!("CARGO_PKG_VERSION"));
@@ -291,15 +293,66 @@ impl Client {
         Ok(channels)
     }
 
+    /// An empty description is none.
     pub fn create_channel(
         &self,
         title: &str,
+        description: &str,
         visibility: Visibility,
         token: &str,
     ) -> Result<Item, Error> {
-        let body = json!({ "title": title, "visibility": visibility.name() });
+        let mut body = json!({ "title": title, "visibility": visibility.name() });
+        if !description.is_empty() {
+            body["description"] = description.into();
+        }
         let answer = self.write("/channels", &body, token)?;
         model::parse_new_channel(&answer).map_err(bad_json)
+    }
+
+    /// Changes the fields of a channel or a block, and gives its new state,
+    /// also as the server wrote it.
+    pub fn revise(
+        &self,
+        item: Key,
+        fields: &Fields,
+        token: &str,
+    ) -> Result<(Item, Vec<u8>), Error> {
+        let mut body = json!({});
+        let texts = [
+            ("title", &fields.title),
+            ("description", &fields.description),
+            ("content", &fields.text),
+        ];
+        for (name, text) in texts {
+            if let Some(text) = text {
+                // A channel has no empty description: it has none.
+                body[name] = match text.is_empty() && item.is_channel {
+                    true => Value::Null,
+                    false => text.as_str().into(),
+                };
+            }
+        }
+        if let Some(visibility) = fields.visibility {
+            body["visibility"] = visibility.name().into();
+        }
+        let path = format!("{}{}", self.base, path_of(item));
+        let answer = self.send(self.agent.put(path), &body, token)?;
+        let new = match item.is_channel {
+            true => model::parse_new_channel(&answer),
+            false => model::parse_new_block(&answer),
+        };
+        Ok((new.map_err(bad_json)?, answer))
+    }
+
+    /// The texts of a channel or a block, as its owner wrote them.
+    pub fn texts(&self, item: Key) -> Result<Texts, Error> {
+        let answer = self.get(&path_of(item), None, self.token().as_deref())?;
+        model::parse_texts(&answer.body).map_err(bad_json)
+    }
+
+    /// Nobody can take this back.
+    pub fn delete_channel(&self, channel: u64, token: &str) -> Result<(), Error> {
+        self.delete(&format!("/channels/{channel}"), token)
     }
 
     /// Connects an item to a channel, and gives the number of the connection.
@@ -387,10 +440,12 @@ impl Client {
 
     /// Removes a connection. The block stays on Are.na.
     pub fn disconnect(&self, connection: u64, token: &str) -> Result<(), Error> {
+        self.delete(&format!("/connections/{connection}"), token)
+    }
+
+    fn delete(&self, path: &str, token: &str) -> Result<(), Error> {
         self.take_write()?;
-        let request = self
-            .agent
-            .delete(format!("{}/connections/{connection}", self.base));
+        let request = self.agent.delete(format!("{}{path}", self.base));
         let answer = request
             .header("Authorization", format!("Bearer {token}"))
             .call()?;
@@ -398,8 +453,16 @@ impl Client {
     }
 
     fn write(&self, path: &str, body: &Value, token: &str) -> Result<Vec<u8>, Error> {
+        self.send(self.agent.post(format!("{}{path}", self.base)), body, token)
+    }
+
+    fn send(
+        &self,
+        request: RequestBuilder<WithBody>,
+        body: &Value,
+        token: &str,
+    ) -> Result<Vec<u8>, Error> {
         self.take_write()?;
-        let request = self.agent.post(format!("{}{path}", self.base));
         let answer = request
             .header("Authorization", format!("Bearer {token}"))
             .content_type("application/json")
@@ -600,6 +663,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn number(headers: &HeaderMap, name: &str) -> Option<u64> {
     headers.get(name)?.to_str().ok()?.parse().ok()
+}
+
+fn path_of(item: Key) -> String {
+    let kind = if item.is_channel {
+        "channels"
+    } else {
+        "blocks"
+    };
+    format!("/{kind}/{}", item.id)
 }
 
 fn bad_json(error: serde_json::Error) -> Error {
