@@ -7,6 +7,7 @@ mod connect;
 mod menu;
 mod search;
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -15,8 +16,9 @@ use ashlar_core::api::Error;
 use ashlar_core::channel::INFO_PAGE;
 use ashlar_core::grid::{Bands, Grid, load_order};
 use ashlar_core::{
-    Account, Block, BlockJob, ChannelOrder, ChannelState, Engine, Event, FileState, Item, Kind,
-    Original, Originals, PER_PAGE, Sight, Sights, SyncState, ThumbJob, ThumbKey, links, sync::Part,
+    Account, Block, BlockJob, BlockOrder, ChannelOrder, ChannelState, Engine, Event, FileState,
+    Item, Kind, Original, Originals, PER_PAGE, Sight, Sights, SyncState, ThumbJob, ThumbKey, links,
+    sync::Part,
 };
 use async_channel::Receiver;
 use gpui::{
@@ -44,8 +46,8 @@ use crate::viewer::{Go, Scene, Viewer};
 use crate::zoom::{At, GAP, Layout, Space, Zoom};
 
 use connect::Links;
-pub use menu::order_channels;
 use menu::{Act, Menu};
+pub use menu::{order_blocks, order_channels};
 use search::{BARS, Search};
 pub use search::{Down, Left, Open, Right, Up};
 
@@ -98,6 +100,11 @@ actions!(
 #[action(namespace = ashlar, no_json)]
 pub struct OrderChannels(pub ChannelOrder);
 
+/// Changes the order of the blocks in the open channel.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = ashlar, no_json)]
+pub struct OrderBlocks(pub BlockOrder);
+
 const MARGIN: f32 = 24.0;
 pub const HEADER: f32 = 48.0;
 /// The space for the window buttons of macOS, which are inside the header.
@@ -108,7 +115,7 @@ pub const WINDOW_BUTTONS: f32 = if cfg!(target_os = "macos") {
 };
 const SLIDER: f32 = 112.0;
 /// A narrower header has no space for the slider.
-const SLIDER_SPACE: f32 = 460.0;
+const SLIDER_SPACE: f32 = 500.0;
 /// How fast the mouse wheel changes the size.
 pub const WHEEL_SPEED: f32 = 0.004;
 /// The trackpad sends scroll events after the fingers left it. Those of a
@@ -192,8 +199,11 @@ pub struct Browser {
     sidebar: Option<Entity<Sidebar>>,
     sidebar_open: bool,
     channel_order: ChannelOrder,
-    /// The button for that order.
+    /// The channels whose blocks have another order than the normal one.
+    block_orders: HashMap<Arc<str>, BlockOrder>,
+    /// The buttons for the two orders.
     channel_order_spot: Spot,
+    block_order_spot: Spot,
     settings_open: bool,
     palette: Option<Entity<Palette>>,
     /// What had the keys before the palette.
@@ -252,7 +262,7 @@ impl Browser {
         .detach();
         let zoom = Zoom::new(engine.block_size());
         let (plays, declined) = (engine.plays_grid(), engine.declined_scenes());
-        let channel_order = engine.channel_order();
+        let (channel_order, block_orders) = (engine.channel_order(), engine.block_orders());
         let links = Links::new(engine.recent_channels(), engine.is_silent());
         let focus = cx.focus_handle();
         let viewer = cx.new(|_| Viewer::new(engine.clone(), focus.clone()));
@@ -319,7 +329,9 @@ impl Browser {
             sidebar: None,
             sidebar_open: true,
             channel_order,
+            block_orders,
             channel_order_spot: Spot::default(),
+            block_order_spot: Spot::default(),
             settings_open: false,
             palette: None,
             before_palette: None,
@@ -360,9 +372,8 @@ impl Browser {
     }
 
     fn show(&mut self, visit: Visit, cx: &mut Context<Self>) {
-        let slug = visit.slug.clone();
-        self.open = slug.map_or(0, |slug| self.engine.open(slug));
         (self.slug, self.search) = (visit.slug, visit.search);
+        self.open_slug();
         self.sign_in = SignInPanel::Closed;
         self.settings_open = false;
         self.leave_block(cx);
@@ -376,6 +387,19 @@ impl Browser {
             self.ask_search(false, cx);
         }
         cx.notify();
+    }
+
+    /// Asks the engine for the blocks of the channel.
+    fn open_slug(&mut self) {
+        let order = self.block_order();
+        let slug = self.slug.clone();
+        self.open = slug.map_or(0, |slug| self.engine.open(slug, order));
+    }
+
+    fn block_order(&self) -> BlockOrder {
+        let order = self.slug.as_ref();
+        let order = order.and_then(|slug| self.block_orders.get(slug));
+        order.copied().unwrap_or_default()
     }
 
     /// The grid gets other blocks.
@@ -583,6 +607,7 @@ impl Browser {
                 self.plays = false;
                 self.declined = false;
                 self.channel_order = ChannelOrder::default();
+                self.block_orders.clear();
                 self.sights = Sights::default();
                 self.leave_block(cx);
                 self.viewer.update(cx, |viewer, _| viewer.clear());
@@ -852,7 +877,8 @@ impl Browser {
                 true if self.search.is_none() => self.channel.wanted_pages(self.visible.clone()),
                 _ => Vec::new(),
             };
-            self.engine.want_pages(self.open, slug, &pages);
+            let order = self.block_order();
+            self.engine.want_pages(self.open, slug, order, &pages);
         }
         let list = self.list();
         let jobs = load_order(self.visible.clone(), list.len(), self.down)
@@ -968,6 +994,7 @@ impl Browser {
         }
         BlockJob {
             slug: self.slug.clone().unwrap_or_default(),
+            order: self.block_order(),
             page: (index / PER_PAGE) as u32 + 1,
             id: item.id,
         }
@@ -1322,6 +1349,13 @@ impl Browser {
         if self.image_to_copy(cx).is_some() {
             commands.insert(0, ("Copy the Image", Box::new(CopyImage)));
         }
+        if self.has_block_order(cx) {
+            for order in BlockOrder::ALL {
+                if order != self.block_order() {
+                    commands.push((order_blocks(order), Box::new(OrderBlocks(order))));
+                }
+            }
+        }
         if block || self.search.is_some() || !self.history.is_empty() {
             commands.insert(0, ("Back", Box::new(Back)));
         }
@@ -1566,6 +1600,7 @@ impl Browser {
                     .text_color(theme.text_muted)
                     .child(text)
             }))
+            .children(self.block_order_button(theme, cx).map(control))
             .children(self.zoom_control(theme, cx).map(control))
             .children(self.sign_in_button(theme, cx).map(control))
     }
@@ -1608,6 +1643,36 @@ impl Browser {
                 this.menu = Some(Menu::Channels(this.channel_order_spot.get()));
                 cx.notify();
             }))
+    }
+
+    /// The grid shows the blocks of a channel.
+    fn shows_channel(&self) -> bool {
+        self.sign_in == SignInPanel::Closed
+            && !self.settings_open
+            && self.search.is_none()
+            && !self.channel.is_empty()
+    }
+
+    /// The order can change. An open block would lose its neighbors.
+    fn has_block_order(&self, cx: &gpui::App) -> bool {
+        self.shows_channel() && !self.block_is_open(cx)
+    }
+
+    fn block_order_button(
+        &self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let is_open = matches!(self.menu, Some(Menu::Blocks(_)));
+        let on = is_open || self.block_order() != BlockOrder::Channel;
+        let button = tool("tool-blocks", tools::ORDER, on, theme)
+            .tooltip(tip("Order of the blocks"))
+            .child(self.block_order_spot.mark())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.menu = Some(Menu::Blocks(this.block_order_spot.get()));
+                cx.notify();
+            }));
+        self.shows_channel().then_some(button)
     }
 
     /// The top of the sidebar.
@@ -1659,10 +1724,7 @@ impl Browser {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
-        let grid = self.sign_in == SignInPanel::Closed
-            && !self.settings_open
-            && !self.channel.is_empty()
-            && self.header_width() >= SLIDER_SPACE;
+        let grid = self.shows_channel() && self.header_width() >= SLIDER_SPACE;
         let part = self.zoom.part(self.space).filter(|_| grid)?;
         let (muted, text) = (theme.text_muted, theme.text);
         let square = |id: &'static str, side: f32, step: isize| {
@@ -2131,6 +2193,7 @@ impl Render for Browser {
             .on_action(cx.listener(Self::connect))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::order_channels))
+            .on_action(cx.listener(Self::order_blocks))
             .on_action(cx.listener(|this, _: &ToggleSilent, _, cx| {
                 this.links.silent = !this.links.silent;
                 this.engine.set_silent(this.links.silent);
@@ -2516,6 +2579,59 @@ mod tests {
         give(&browser, Event::SignedOut, cx);
         let order = browser.read_with(cx, |b, _| b.channel_order);
         assert_eq!(order, ChannelOrder::Changed);
+    }
+
+    #[gpui::test]
+    fn the_blocks_of_a_channel_have_an_order(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        sign_in(&browser, cx);
+        paste("some-channel", cx);
+        fill(&browser, 50, cx);
+        cx.simulate_keystrokes("end");
+        let state = |cx: &mut VisualTestContext| {
+            browser.read_with(cx, |b, _| (b.block_order(), b.open, b.scroll_top()))
+        };
+        let (order, open, _) = state(cx);
+        assert_eq!(order, BlockOrder::Channel);
+        press("tool-blocks", cx);
+        press("blocks-newest", cx);
+        // The title and the size stay, and the blocks load again from the top.
+        assert_eq!(state(cx), (BlockOrder::Newest, open + 1, 0.0));
+        browser.read_with(cx, |b, _| {
+            assert_eq!((b.channel.len(), b.channel.item(0)), (50, None));
+            assert_eq!(b.channel.info.as_ref().unwrap().title.as_ref(), "X");
+            assert_eq!(b.channel.wanted_pages(0..10), [1]);
+        });
+        fill(&browser, 50, cx);
+        let job = |cx: &mut VisualTestContext| {
+            browser.read_with(cx, |b, _| b.job(0, b.channel.item(0).unwrap()).order)
+        };
+        assert_eq!(job(cx), BlockOrder::Newest);
+        // The same order again does nothing.
+        press("tool-blocks", cx);
+        press("blocks-newest", cx);
+        assert_eq!(state(cx).1, open + 1);
+
+        // Each channel has its own order.
+        paste("other-channel", cx);
+        fill(&browser, 50, cx);
+        assert_eq!(state(cx).0, BlockOrder::Channel);
+        cx.simulate_keystrokes(PALETTE);
+        cx.simulate_input("oldest blocks");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(state(cx).0, BlockOrder::Oldest);
+        cx.dispatch_action(Back);
+        assert_eq!(state(cx).0, BlockOrder::Newest);
+
+        // The results of a search have their own order.
+        fill(&browser, 50, cx);
+        assert!(cx.debug_bounds("tool-blocks").is_some());
+        cx.dispatch_action(OpenSearch);
+        assert!(cx.debug_bounds("tool-blocks").is_none());
+        cx.dispatch_action(OrderBlocks(BlockOrder::Oldest));
+        assert_eq!(state(cx).0, BlockOrder::Newest);
+        give(&browser, Event::SignedOut, cx);
+        assert!(browser.read_with(cx, |b, _| b.block_orders.is_empty()));
     }
 
     #[gpui::test]

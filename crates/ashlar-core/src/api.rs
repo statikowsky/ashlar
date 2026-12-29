@@ -12,6 +12,7 @@ use ureq::{Agent, Body};
 use crate::PER_PAGE;
 use crate::block::{self, Block};
 use crate::model::{self, Account, ChannelInfo, Item, Linked, Visibility};
+use crate::order::BlockOrder;
 
 pub const BASE: &str = "https://api.are.na/v3";
 const USER_AGENT: &str = concat!("Ashlar/", env!("CARGO_PKG_VERSION"));
@@ -237,8 +238,16 @@ impl Client {
     }
 
     /// `page` starts at 1.
-    pub fn contents(&self, slug: &str, page: u32, etag: Option<&str>) -> Result<Contents, Error> {
-        self.page(&format!("/channels/{slug}/contents?"), page, etag)
+    pub fn contents(
+        &self,
+        slug: &str,
+        order: BlockOrder,
+        page: u32,
+        etag: Option<&str>,
+    ) -> Result<Contents, Error> {
+        let sort = order.sort().map(|sort| format!("sort={sort}&"));
+        let sort = sort.unwrap_or_default();
+        self.page(&format!("/channels/{slug}/contents?{sort}"), page, etag)
     }
 
     /// The channels of a user, the last changed ones on the first page. With

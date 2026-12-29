@@ -105,7 +105,7 @@ impl Render for Tip {
                 .text_color(theme.text_muted)
                 .child(key)
         });
-        div()
+        let note = div()
             .px_2()
             .py_1()
             .flex()
@@ -117,7 +117,9 @@ impl Render for Tip {
             .text_size(px(12.0))
             .text_color(theme.text)
             .child(self.text.clone())
-            .children(key)
+            .children(key);
+        // The note starts at the mouse, and must not cover the button.
+        div().pt(px(TOOL / 2.0)).child(note)
     }
 }
 

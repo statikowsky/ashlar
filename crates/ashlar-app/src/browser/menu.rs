@@ -4,14 +4,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ashlar_core::{BlockJob, ChannelOrder, Item};
+use ashlar_core::{BlockJob, BlockOrder, ChannelOrder, Item};
 use gpui::prelude::*;
 use gpui::{
     Action, Anchor, AnyElement, Bounds, ClipboardEntry, ClipboardItem, Context, Image, ImageFormat,
     MouseButton, Pixels, Point, SharedString, Task, Window, anchored, div, point, px,
 };
 
-use super::{Browser, Connect, CopyImage, OrderChannels, SignInPanel, Undo};
+use super::{Browser, Connect, CopyImage, OrderBlocks, OrderChannels, SignInPanel, Undo};
 use crate::theme::Theme;
 use crate::tools::key_for;
 
@@ -30,6 +30,8 @@ pub enum Menu {
     },
     /// The order of the user's channels, below this button.
     Channels(Bounds<Pixels>),
+    /// The order of the blocks.
+    Blocks(Bounds<Pixels>),
 }
 
 /// The name of an order as a command.
@@ -38,6 +40,22 @@ pub fn order_channels(order: ChannelOrder) -> &'static str {
         ChannelOrder::Changed => "Last Changed Channels First",
         ChannelOrder::Name => "Channels by Name",
         ChannelOrder::Size => "Channels with the Most Blocks First",
+    }
+}
+
+pub fn order_blocks(order: BlockOrder) -> &'static str {
+    match order {
+        BlockOrder::Channel => "Blocks in the Order of the Channel",
+        BlockOrder::Newest => "Newest Blocks First",
+        BlockOrder::Oldest => "Oldest Blocks First",
+    }
+}
+
+fn block_order(order: BlockOrder) -> &'static str {
+    match order {
+        BlockOrder::Channel => "Order of the channel",
+        BlockOrder::Newest => "Newest first",
+        BlockOrder::Oldest => "Oldest first",
     }
 }
 
@@ -93,7 +111,7 @@ impl Browser {
         if let Some(menu) = &self.menu {
             return match menu {
                 Menu::Block { image, .. } => image.clone(),
-                Menu::Channels(_) => None,
+                Menu::Channels(_) | Menu::Blocks(_) => None,
             };
         }
         if self.settings_open || self.sign_in != SignInPanel::Closed {
@@ -233,6 +251,18 @@ impl Browser {
                 });
                 (below(*button), lines.into())
             }
+            Menu::Blocks(button) => {
+                let lines = BlockOrder::ALL.map(|it| {
+                    let id = match it {
+                        BlockOrder::Channel => "blocks-channel",
+                        BlockOrder::Newest => "blocks-newest",
+                        BlockOrder::Oldest => "blocks-oldest",
+                    };
+                    let on = it == self.block_order();
+                    order(id, block_order(it), on, Box::new(OrderBlocks(it)))
+                });
+                (below(*button), lines.into())
+            }
         };
         let list = div()
             .py_1()
@@ -276,6 +306,27 @@ impl Browser {
         if let Some(sidebar) = &self.sidebar {
             sidebar.update(cx, |sidebar, cx| sidebar.set_order(order.0, cx));
         }
+        cx.notify();
+    }
+
+    pub(super) fn order_blocks(
+        &mut self,
+        order: &OrderBlocks,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(slug) = self.slug.clone().filter(|_| self.has_block_order(cx)) else {
+            return self.tell("Open a channel first, to order its blocks", cx);
+        };
+        if self.block_order() == order.0 {
+            return;
+        }
+        self.engine.save_block_order(slug.clone(), order.0);
+        self.block_orders.insert(slug, order.0);
+        self.channel = self.channel.emptied();
+        self.message = None;
+        self.open_slug();
+        self.start_list(0.0);
         cx.notify();
     }
 

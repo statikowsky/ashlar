@@ -11,6 +11,7 @@ use crate::PER_PAGE;
 use crate::api::{Contents, Error};
 use crate::engine::{Event, Shared, now};
 use crate::model::{ChannelInfo, Item, Thumb};
+use crate::order::BlockOrder;
 use crate::store::CachedPage;
 use crate::thumbs::ThumbKey;
 
@@ -265,7 +266,10 @@ impl Shared {
             self.sync.check(run)?;
             let cached = self.store.page(slug, page).ok().flatten();
             let etag = cached.as_ref().and_then(|cached| cached.etag.as_deref());
-            return match (self.client.contents(slug, page, etag), cached) {
+            return match (
+                self.client.contents(slug, BlockOrder::Channel, page, etag),
+                cached,
+            ) {
                 (
                     Ok(Contents::New {
                         items,

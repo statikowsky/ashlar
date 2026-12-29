@@ -34,7 +34,7 @@ pub use engine::{Config, Engine, Event};
 pub use film::Film;
 pub use model::{Account, ChannelInfo, Item, Kind, Thumb, Visibility};
 pub use moving::Next;
-pub use order::ChannelOrder;
+pub use order::{BlockOrder, ChannelOrder};
 pub use originals::{Media, Original, Originals};
 pub use search::{Groups, Place, Query, Results, Shape, Type};
 pub use sight::{Eyes, Progress, Sight, Sights};

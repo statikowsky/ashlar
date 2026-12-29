@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use flate2::Compression;
 use flate2::read::GzDecoder;
@@ -15,7 +15,7 @@ use rusqlite::{Connection, OptionalExtension, Result, params};
 
 use crate::PER_PAGE;
 use crate::model::{self, Account, ChannelInfo, Item};
-use crate::order::ChannelOrder;
+use crate::order::{BlockOrder, ChannelOrder};
 use crate::sight::Sight;
 use crate::thumbs::ThumbKey;
 
@@ -80,6 +80,9 @@ const FULL_CHECK: u64 = 7 * 24 * 60 * 60;
 /// contain "@".
 pub const MY_CHANNELS: &str = "@channels";
 
+/// The name of the setting for the blocks of a channel, before its slug.
+const BLOCK_ORDER: &str = "block order ";
+
 /// The setting and the table of a part of the search in images.
 fn names(sight: Sight) -> (&'static str, &'static str) {
     match sight {
@@ -108,11 +111,6 @@ pub struct Version {
 
 /// The items of a page, and its full JSON.
 type Contents = (Vec<Item>, Option<Vec<u8>>);
-
-pub struct CachedChannel {
-    pub info: ChannelInfo,
-    pub pages: Vec<(u32, Vec<Item>)>,
-}
 
 /// One API page.
 #[derive(Debug, PartialEq)]
@@ -194,17 +192,90 @@ impl Store {
         Ok(files)
     }
 
-    pub fn load(&self, slug: &str) -> Result<Option<CachedChannel>> {
-        let db = self.db();
-        let info: Option<String> = db
+    pub fn info(&self, slug: &str) -> Result<Option<ChannelInfo>> {
+        let info: Option<String> = self
+            .db()
             .prepare_cached("SELECT info FROM channels WHERE slug = ?1")?
             .query_row([slug], |row| row.get(0))
             .optional()?;
-        let Some(info) = info.and_then(|json| serde_json::from_str(&json).ok()) else {
+        Ok(info.and_then(|json| serde_json::from_str(&json).ok()))
+    }
+
+    /// The items of all local pages of a channel. For the pages in another
+    /// order, `slug` is [`BlockOrder::key`], also in the next functions.
+    pub fn pages(&self, slug: &str) -> Result<Vec<(u32, Vec<Item>)>> {
+        pages(&self.db(), slug)
+    }
+
+    /// The full JSON of all pages of a channel, and the number of the newest
+    /// one. There is nothing if a page is missing, or if no page of `arranged`
+    /// is older.
+    pub(crate) fn pages_to_arrange(
+        &self,
+        slug: &str,
+        arranged: &str,
+    ) -> Result<Option<(Vec<Vec<u8>>, i64)>> {
+        let db = self.db();
+        let mut query = db
+            .prepare_cached("SELECT page, rowid, total FROM pages WHERE slug = ?1 ORDER BY page")?;
+        let mut rows = |slug: &str| -> Result<Vec<(u32, i64, i64)>> {
+            query
+                .query_map([slug], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect()
+        };
+        let (pages, arranged) = (rows(slug)?, rows(arranged)?);
+        let Some(&(.., total)) = pages.first() else {
             return Ok(None);
         };
-        let pages = pages(&db, slug)?;
-        Ok(Some(CachedChannel { info, pages }))
+        let last = (total as usize).div_ceil(PER_PAGE).max(1) as u32;
+        let complete = pages.iter().map(|page| page.0).eq(1..=last)
+            && pages.iter().all(|page| page.2 == total);
+        let newest = pages.iter().map(|page| page.1).max().unwrap_or_default();
+        let newer = arranged.iter().filter(|page| page.1 > newest);
+        if !complete || newer.map(|page| page.0).eq(1..=last) {
+            return Ok(None);
+        }
+        let raw: Vec<Option<Vec<u8>>> = db
+            .prepare_cached("SELECT raw FROM pages WHERE slug = ?1 ORDER BY page")?
+            .query_map([slug], |row| row.get(0))?
+            .collect::<Result<_>>()?;
+        drop(query);
+        drop(db);
+        let raw = raw.iter().map(|raw| raw.as_deref().and_then(unpack));
+        let raw: Option<Vec<_>> = raw.collect();
+        Ok(raw.map(|raw| (raw, newest)))
+    }
+
+    /// Saves all pages of a channel in another order. A page that came from
+    /// the server after the page with the number `newest` stays.
+    pub(crate) fn save_arranged(
+        &self,
+        session: u64,
+        slug: &str,
+        newest: i64,
+        pages: &[(CachedPage, Vec<u8>)],
+    ) -> Result<()> {
+        let pages = pages.iter().map(|(page, raw)| {
+            let (items, total) = (json(&page.items)?, page.total as i64);
+            Ok((items, total, pack(raw)?))
+        });
+        let pages = pages.collect::<Result<Vec<_>>>()?;
+        let Some(mut db) = self.db_in(session) else {
+            return Ok(());
+        };
+        let change = db.transaction()?;
+        change.execute(
+            "DELETE FROM pages WHERE slug = ?1 AND rowid <= ?2",
+            params![slug, newest],
+        )?;
+        for ((items, total, raw), page) in pages.into_iter().zip(1..) {
+            change.execute(
+                "INSERT OR IGNORE INTO pages (slug, page, items, total, raw)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![slug, page, items, total, raw],
+            )?;
+        }
+        change.commit()
     }
 
     /// The cached list of the user's channels.
@@ -380,6 +451,36 @@ impl Store {
 
     pub fn set_channel_order(&self, order: ChannelOrder) -> Result<()> {
         self.set_number("channel order", order.number().into())
+    }
+
+    /// The channels whose blocks have another order than the normal one.
+    pub fn block_orders(&self) -> Result<HashMap<Arc<str>, BlockOrder>> {
+        let db = self.db();
+        let mut query =
+            db.prepare("SELECT name, value FROM settings WHERE name LIKE 'block order %'")?;
+        let rows = query.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))?;
+        rows.map(|row| {
+            let (name, number) = row?;
+            let slug = name.strip_prefix(BLOCK_ORDER).unwrap_or(&name);
+            Ok((slug.into(), BlockOrder::of_number(number)))
+        })
+        .collect()
+    }
+
+    pub fn set_block_order(&self, session: u64, slug: &str, order: BlockOrder) -> Result<()> {
+        let Some(db) = self.db_in(session) else {
+            return Ok(());
+        };
+        let name = format!("{BLOCK_ORDER}{slug}");
+        if order == BlockOrder::Channel {
+            db.execute("DELETE FROM settings WHERE name = ?1", [name])?;
+        } else {
+            db.execute(
+                "REPLACE INTO settings (name, value) VALUES (?1, ?2)",
+                params![name, order.number()],
+            )?;
+        }
+        Ok(())
     }
 
     /// True when the user wants an offline copy of the channels.
@@ -800,7 +901,7 @@ mod tests {
         let path = dir.path().join("cache.db");
         {
             let store = Store::open(&path).unwrap();
-            assert!(store.load("a").unwrap().is_none());
+            assert!(store.info("a").unwrap().is_none());
             store.save_info(0, &info("a")).unwrap();
             store.save_info(0, &info("b")).unwrap();
             store
@@ -815,10 +916,9 @@ mod tests {
             store.save_info(0, &info("a")).unwrap();
         }
         let store = Store::open(&path).unwrap();
-        let channel = store.load("a").unwrap().unwrap();
-        assert_eq!(channel.info, info("a"));
+        assert_eq!(store.info("a").unwrap(), Some(info("a")));
         assert_eq!(
-            channel.pages,
+            store.pages("a").unwrap(),
             [(1, vec![item(1), item(2)]), (2, vec![item(9)])]
         );
         assert_eq!(
@@ -831,6 +931,55 @@ mod tests {
     }
 
     #[test]
+    fn the_blocks_of_a_channel_have_an_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cache.db");
+        let store = Store::open(&path).unwrap();
+        store.set_block_order(0, "a", BlockOrder::Newest).unwrap();
+        store.set_block_order(0, "b", BlockOrder::Oldest).unwrap();
+        store.set_block_order(0, "b", BlockOrder::Channel).unwrap();
+        let store = Store::open(&path).unwrap();
+        let orders = store.block_orders().unwrap();
+        assert_eq!(orders, HashMap::from([("a".into(), BlockOrder::Newest)]));
+        // The name of a private channel must not come back after a sign-out.
+        store.wipe().unwrap();
+        store.set_block_order(0, "a", BlockOrder::Newest).unwrap();
+        assert!(store.block_orders().unwrap().is_empty());
+    }
+
+    #[test]
+    fn arranged_pages_are_as_new_as_the_channel() {
+        let store = Store::in_memory().unwrap();
+        let save = |slug: &str, number: u32, id: u64| {
+            let data = page(&[id], Some("tag"), 60);
+            store.save_page(0, slug, number, &data, b"{}").unwrap();
+        };
+        let newest = || store.pages_to_arrange("a", "a@x").unwrap().map(|it| it.1);
+        let arrange = |newest: i64, ids: [u64; 2]| {
+            let pages = ids.map(|id| (page(&[id], None, 60), b"{}".to_vec()));
+            store.save_arranged(0, "a@x", newest, &pages).unwrap();
+        };
+        let ids = || -> Vec<u64> {
+            let pages = store.pages("a@x").unwrap();
+            pages.iter().map(|(_, items)| items[0].id).collect()
+        };
+        save("a", 1, 1);
+        assert_eq!(newest(), None, "a page is missing");
+        save("a", 2, 2);
+        arrange(newest().unwrap(), [2, 1]);
+        assert_eq!((ids(), newest()), (vec![2, 1], None));
+        // The channel changed. In the same moment, the server gives a page.
+        save("a", 1, 3);
+        let change = newest().unwrap();
+        save("a@x", 2, 7);
+        arrange(change, [3, 2]);
+        assert_eq!((ids(), newest()), (vec![3, 7], None));
+        assert_eq!(store.etag("a@x", 1).unwrap(), None);
+        assert_eq!(store.etag("a@x", 2).unwrap().as_deref(), Some("tag"));
+        assert_eq!(store.pages("a").unwrap().len(), 2);
+    }
+
+    #[test]
     fn a_smaller_channel_loses_its_last_pages() {
         let store = Store::in_memory().unwrap();
         store.save_info(0, &info("a")).unwrap();
@@ -840,7 +989,7 @@ mod tests {
         store
             .save_page(0, "a", 1, &page(&[1], None, 1), b"{}")
             .unwrap();
-        assert_eq!(store.load("a").unwrap().unwrap().pages.len(), 1);
+        assert_eq!(store.pages("a").unwrap().len(), 1);
     }
 
     #[test]
@@ -867,7 +1016,7 @@ mod tests {
             .save_page(session, MY_CHANNELS, 1, &page(&[1], None, 1), b"{}")
             .unwrap();
         assert_eq!(store.account().unwrap(), None);
-        assert!(store.load("a").unwrap().is_none());
+        assert!(store.info("a").unwrap().is_none());
         assert!(store.my_channels().unwrap().is_empty());
         for file in std::fs::read_dir(dir.path()).unwrap() {
             let bytes = std::fs::read(file.unwrap().path()).unwrap();

@@ -110,6 +110,7 @@ impl Search {
         let place = self.place(index);
         BlockJob {
             slug: place.map(|place| place.slug.clone()).unwrap_or_default(),
+            order: BlockOrder::Channel,
             page: place.map_or(1, |place| place.page),
             id,
         }

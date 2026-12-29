@@ -1,6 +1,7 @@
 //! The threads of the app. The UI says what it wants to see
 //! ([`Engine::want_pages`], [`Engine::want_thumbs`]) and gets [`Event`]s.
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,7 +20,7 @@ use crate::connect::{self, Linking, Refusal};
 use crate::describe::{Describer, Home, Reader};
 use crate::model::{self, Account, ChannelInfo, Item};
 use crate::moving::Reels;
-use crate::order::ChannelOrder;
+use crate::order::{BlockOrder, ChannelOrder};
 use crate::originals::{Folder, Originals};
 use crate::queue::{Job, Queue};
 use crate::search::{Index, Results, SearchJob};
@@ -194,6 +195,7 @@ pub enum Event {
 struct PageJob {
     open: u64,
     slug: Arc<str>,
+    order: BlockOrder,
     page: u32,
 }
 
@@ -465,19 +467,35 @@ impl Engine {
         thread::spawn(move || work(&shared));
     }
 
+    /// The channels whose blocks have another order than the normal one.
+    pub fn block_orders(&self) -> HashMap<Arc<str>, BlockOrder> {
+        self.shared.store.block_orders().unwrap_or_default()
+    }
+
+    pub fn save_block_order(&self, slug: Arc<str>, order: BlockOrder) {
+        let session = self.shared.store.session();
+        self.in_background(move |shared| {
+            if let Err(error) = shared.store.set_block_order(session, &slug, order) {
+                eprintln!("ashlar: the order of the blocks is not saved: {error}");
+            }
+        });
+    }
+
     /// Opens a channel: its cached contents come as events at once. Gives
     /// the number of this opening.
-    pub fn open(&self, slug: Arc<str>) -> u64 {
+    pub fn open(&self, slug: Arc<str>, order: BlockOrder) -> u64 {
         let open = self.opens.fetch_add(1, Ordering::Relaxed) + 1;
         self.in_background(move |shared| {
-            if let Ok(Some(channel)) = shared.store.load(&slug) {
-                let total = channel.info.total;
+            if let Ok(Some(info)) = shared.store.info(&slug) {
+                let total = info.total;
                 (shared.sink)(Event::Info {
                     open,
-                    info: channel.info,
+                    info,
                     fresh: false,
                 });
-                for (page, items) in channel.pages {
+                shared.arrange(&slug, order);
+                let pages = shared.store.pages(&order.key(&slug));
+                for (page, items) in pages.unwrap_or_default() {
                     (shared.sink)(Event::Page {
                         open,
                         page,
@@ -493,10 +511,11 @@ impl Engine {
     }
 
     /// Replaces the list of the pages to ask the server for.
-    pub fn want_pages(&self, open: u64, slug: &Arc<str>, pages: &[u32]) {
+    pub fn want_pages(&self, open: u64, slug: &Arc<str>, order: BlockOrder, pages: &[u32]) {
         let job = |&page| PageJob {
             open,
             slug: slug.clone(),
+            order,
             page,
         };
         self.shared.pages.replace(pages.iter().map(job).collect());
@@ -684,6 +703,7 @@ impl Shared {
         let PageJob {
             open,
             ref slug,
+            order,
             page,
         } = *job;
         let session = self.store.session();
@@ -702,8 +722,9 @@ impl Shared {
                 Err(error) => Event::PageFailed { open, page, error },
             };
         }
-        let etag = self.store.etag(slug, page).ok().flatten();
-        match self.client.contents(slug, page, etag.as_deref()) {
+        let key = order.key(slug);
+        let etag = self.store.etag(&key, page).ok().flatten();
+        match self.client.contents(slug, order, page, etag.as_deref()) {
             Ok(Contents::NotModified) => Event::PageFresh { open, page },
             Ok(Contents::New {
                 items,
@@ -712,7 +733,7 @@ impl Shared {
                 raw,
             }) => {
                 let data = CachedPage { etag, items, total };
-                let _ = self.store.save_page(session, slug, page, &data, &raw);
+                let _ = self.store.save_page(session, &key, page, &data, &raw);
                 Event::Page {
                     open,
                     page,
@@ -722,6 +743,23 @@ impl Shared {
                 }
             }
             Err(error) => Event::PageFailed { open, page, error },
+        }
+    }
+
+    /// Makes the local pages in this order from the pages in the order of the
+    /// channel, if all of these are here and newer.
+    fn arrange(&self, slug: &str, order: BlockOrder) {
+        if order == BlockOrder::Channel {
+            return;
+        }
+        let (session, key) = (self.store.session(), order.key(slug));
+        let Ok(Some((pages, newest))) = self.store.pages_to_arrange(slug, &key) else {
+            return;
+        };
+        if let Some(pages) = order.arrange(&pages)
+            && let Err(error) = self.store.save_arranged(session, &key, newest, &pages)
+        {
+            eprintln!("ashlar: the order of the blocks is not saved: {error}");
         }
     }
 

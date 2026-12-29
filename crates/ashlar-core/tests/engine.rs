@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 
 use ashlar_core::api::Error;
 use ashlar_core::{
-    Block, BlockJob, Config, Describer, Engine, Event, Eyes, FileState, Groups, Item, Link,
-    Linking, Missing, Model, ModelFile, Part, PictureJob, Progress, Query, Refusal, Sight, Sights,
-    Step, SyncState, Target, ThumbJob, ThumbKey, Visibility,
+    Block, BlockJob, BlockOrder, Config, Describer, Engine, Event, Eyes, FileState, Groups, Item,
+    Link, Linking, Missing, Model, ModelFile, Part, PictureJob, Progress, Query, Refusal, Sight,
+    Sights, Step, SyncState, Target, ThumbJob, ThumbKey, Visibility,
 };
 
 const TOKEN: &str = "good-token";
@@ -224,7 +224,7 @@ fn change(request: &Request, world: &mut World) -> Option<(u16, Vec<u8>)> {
             let link = world.links.get_mut(id.parse::<usize>().ok()? - 1)?;
             Some((if link.take().is_some() { 204 } else { 404 }, Vec::new()))
         }
-        (_, _) if path.contains("sort=created_at_desc") => {
+        (_, _) if path.contains("type=Channel&sort=created_at_desc") => {
             let is_late = world.late > 0;
             world.late = world.late.saturating_sub(1);
             let known = world.channels.len() - usize::from(is_late);
@@ -313,6 +313,15 @@ fn route(request: &Request) -> (u16, Vec<u8>) {
             .into(),
         );
     }
+    if let Some(query) = path.strip_prefix("/v3/channels/dates/contents?") {
+        return (200, dated_page(query).into());
+    }
+    if path == "/v3/channels/dates" {
+        return (
+            200,
+            br#"{"id":5,"slug":"dates","title":"Dates","counts":{"contents":60}}"#.into(),
+        );
+    }
     if path.starts_with("/v3/channels/view/contents") {
         return (200, VIEW.replace("HOST", &request.host).into());
     }
@@ -343,6 +352,27 @@ fn route(request: &Request) -> (u16, Vec<u8>) {
         );
     }
     (404, b"{}".into())
+}
+
+/// A channel with 60 blocks: the block 60 is at the top, and the block 7 came
+/// last.
+fn dated_page(query: &str) -> String {
+    let mut ids: Vec<usize> = (1..=60).rev().collect();
+    let day = |id: &usize| id * 17 % 60;
+    if query.contains("sort=created_at_desc") {
+        ids.sort_by_key(|id| std::cmp::Reverse(day(id)));
+    }
+    let start = if query.ends_with("page=2") { 50 } else { 0 };
+    let blocks = ids[start..].iter().take(50).map(|id| {
+        let day = day(id);
+        format!(
+            r#"{{"id":{id},"type":"Text","content":{{"plain":"text {id}"}},"created_at":"1999",
+            "connection":{{"connected_at":"2026-01-01T00:{day:02}:00Z"}}}}"#
+        )
+    });
+    let blocks: Vec<_> = blocks.collect();
+    let blocks = blocks.join(",");
+    format!(r#"{{"data":[{blocks}],"meta":{{"total_count":60}}}}"#)
 }
 
 /// One block of each type. The original of 2 has an unknown format, and the
@@ -455,8 +485,8 @@ fn a_sign_out_deletes_the_private_data() {
     engine.sign_in(TOKEN.into());
     wait_for_channels(&events, 120);
     let slug: Arc<str> = "c1".into();
-    let open = engine.open(slug.clone());
-    engine.want_pages(open, &slug, &[1, 0]);
+    let open = engine.open(slug.clone(), BlockOrder::Channel);
+    engine.want_pages(open, &slug, BlockOrder::Channel, &[1, 0]);
     let mut left = 2;
     wait(&events, |event| {
         left -= u32::from(matches!(event, Event::Page { .. } | Event::Info { .. }));
@@ -479,8 +509,8 @@ fn a_sign_out_deletes_the_private_data() {
         }
     }
     // The next request has no token.
-    let open = engine.open(slug.clone());
-    engine.want_pages(open, &slug, &[1]);
+    let open = engine.open(slug.clone(), BlockOrder::Channel);
+    engine.want_pages(open, &slug, BlockOrder::Channel, &[1]);
     wait(&events, |event| {
         matches!(event, Event::PageFailed { .. }).then_some(())
     });
@@ -492,8 +522,8 @@ fn requests_wait_until_the_token_is_known() {
     let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
     let (engine, events) = server.engine(dir.path());
     let slug: Arc<str> = "c1".into();
-    let open = engine.open(slug.clone());
-    engine.want_pages(open, &slug, &[1]);
+    let open = engine.open(slug.clone(), BlockOrder::Channel);
+    engine.want_pages(open, &slug, BlockOrder::Channel, &[1]);
     thread::sleep(Duration::from_millis(100));
     assert!(server.requests("/channels/").is_empty());
     engine.set_token(Some(TOKEN.into()));
@@ -518,6 +548,63 @@ fn the_token_does_not_go_to_the_image_server() {
         matches!(event, Event::Thumb { .. }).then_some(())
     });
     assert_eq!(server.requests("/image")[0].token, None);
+}
+
+#[test]
+fn a_local_channel_gets_another_order_without_the_server() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = server.engine(dir.path());
+    engine.sign_in(TOKEN.into());
+    wait_for_channels(&events, 120);
+    let slug: Arc<str> = "dates".into();
+    // Two pages, from the server or from the disk.
+    let pages = |open: u64, is_fresh: bool| -> Vec<u64> {
+        let mut pages = std::collections::BTreeMap::new();
+        wait(&events, |event| {
+            match event {
+                Event::Page {
+                    open: number,
+                    page,
+                    items,
+                    fresh,
+                    ..
+                } if number == open && fresh == is_fresh => {
+                    let ids: Vec<_> = items.iter().map(|item| item.id).collect();
+                    pages.insert(page, ids);
+                }
+                _ => {}
+            }
+            (pages.len() == 2).then_some(())
+        });
+        pages.into_values().flatten().collect()
+    };
+    let open = engine.open(slug.clone(), BlockOrder::Channel);
+    engine.want_pages(open, &slug, BlockOrder::Channel, &[0, 1, 2]);
+    assert_eq!(pages(open, true)[..3], [60, 59, 58]);
+    wait_until(|| server.requests("/channels/dates").len() == 3);
+
+    let open = engine.open(slug.clone(), BlockOrder::Newest);
+    let local = pages(open, false);
+    assert_eq!((local.len(), local[0], local[59]), (60, 7, 60));
+    // The full data of a block is there too.
+    engine.want_blocks(vec![BlockJob {
+        slug: slug.clone(),
+        order: BlockOrder::Newest,
+        page: 2,
+        id: 60,
+    }]);
+    wait(&events, |event| {
+        matches!(event, Event::Block(block) if block.id == 60).then_some(())
+    });
+    assert_eq!(server.requests("/v3/").len(), 1 + 3 + 3);
+
+    // The server has the same order.
+    engine.want_pages(open, &slug, BlockOrder::Newest, &[1, 2]);
+    assert_eq!(pages(open, true), local);
+    assert_eq!(server.requests("sort=created_at_desc").len(), 2);
+    // The normal order did not change.
+    let open = engine.open(slug, BlockOrder::Channel);
+    assert_eq!(pages(open, false)[..3], [60, 59, 58]);
 }
 
 fn wait_for_sync(events: &Receiver<Event>, mut pick: impl FnMut(&SyncState) -> bool) {
@@ -585,7 +672,7 @@ fn the_offline_copy_works_without_a_server() {
     let (engine, events) = offline.engine(dir.path());
     engine.set_token(Some(TOKEN.into()));
     wait_for_channels(&events, 120);
-    engine.open("c119".into());
+    engine.open("c119".into(), BlockOrder::Channel);
     let thumb = wait(&events, |event| match event {
         Event::Page { items, .. } => items[0].thumb.clone(),
         _ => None,
@@ -737,8 +824,8 @@ fn open_view(server: &Server, dir: &Path) -> (Engine, Receiver<Event>) {
     engine.set_token(Some(TOKEN.into()));
     wait_for_channels(&events, 120);
     let slug = "view".into();
-    let open = engine.open(Arc::clone(&slug));
-    engine.want_pages(open, &slug, &[1]);
+    let open = engine.open(Arc::clone(&slug), BlockOrder::Channel);
+    engine.want_pages(open, &slug, BlockOrder::Channel, &[1]);
     wait(&events, |event| {
         matches!(event, Event::Page { fresh: true, .. }).then_some(())
     });
@@ -748,6 +835,7 @@ fn open_view(server: &Server, dir: &Path) -> (Engine, Receiver<Event>) {
 fn block(engine: &Engine, events: &Receiver<Event>, id: u64) -> Block {
     engine.want_blocks(vec![BlockJob {
         slug: "view".into(),
+        order: BlockOrder::Channel,
         page: 1,
         id,
     }]);
@@ -821,6 +909,7 @@ fn an_image_is_ready_for_another_app() {
     let copy = |id| {
         engine.copy_image(BlockJob {
             slug: "view".into(),
+            order: BlockOrder::Channel,
             page: 1,
             id,
         });

@@ -32,7 +32,7 @@ use std::process;
 use std::sync::Arc;
 use std::time::Instant;
 
-use ashlar_core::{ChannelOrder, Config, Engine, Event, links};
+use ashlar_core::{BlockOrder, ChannelOrder, Config, Engine, Event, links};
 use gpui::{
     Action, App, AppContext as _, Bounds, Focusable as _, KeyBinding, Menu, MenuItem, Pixels,
     Point, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
@@ -40,9 +40,10 @@ use gpui::{
 
 use crate::browser::{
     Back, Bottom, Browser, Connect, CopyImage, JumpBack, JumpForward, MoreLikeThis, NextBlock,
-    OpenPalette, OpenSearch, OpenSettings, OrderChannels, PageDown, PageUp, Paste, PlayOrScroll,
-    PreviousBlock, Quit, Refresh, ShowDataFolder, SignIn, SignOut, ToggleInfo, TogglePlay,
-    ToggleSidebar, ToggleSound, ToggleSync, Top, Undo, ZoomIn, ZoomOut, ZoomReset, order_channels,
+    OpenPalette, OpenSearch, OpenSettings, OrderBlocks, OrderChannels, PageDown, PageUp, Paste,
+    PlayOrScroll, PreviousBlock, Quit, Refresh, ShowDataFolder, SignIn, SignOut, ToggleInfo,
+    TogglePlay, ToggleSidebar, ToggleSound, ToggleSync, Top, Undo, ZoomIn, ZoomOut, ZoomReset,
+    order_blocks, order_channels,
 };
 
 use measure::Step;
@@ -272,6 +273,12 @@ fn commands(cx: &mut App) {
         Menu::new("View").items([
             MenuItem::action("Commands…", OpenPalette),
             MenuItem::action("Show or Hide the Sidebar", ToggleSidebar),
+            MenuItem::submenu(
+                Menu::new("Order of the Blocks").items(
+                    BlockOrder::ALL
+                        .map(|order| MenuItem::action(order_blocks(order), OrderBlocks(order))),
+                ),
+            ),
             MenuItem::submenu(
                 Menu::new("Order of the Channels")
                     .items(ChannelOrder::ALL.map(|order| {

@@ -28,6 +28,8 @@ The buttons are above the sidebar: hide the sidebar, the order of the channels, 
 
 The channels have three orders: last changed first, by name, or most blocks first. Ashlar keeps your choice.
 
+The button above the grid changes the order of the blocks: the order of the channel, newest first, or oldest first. The time is when somebody connected the block to this channel. Each channel keeps its own order, and nothing changes on Are.na. A new order needs the network, except for a channel that is complete on your computer.
+
 ## Blocks
 
 A click on a block opens it in Ashlar, with its information at the right.

@@ -43,6 +43,12 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - Writes have their own limit, separate from the reads (`Budget`).
 - Never test a change with the real API or the owner's account. Use a local server with made-up data.
 
+## Rules for the order
+- `order.rs` in the core has the orders. The sidebar sorts its list itself. The palette and the panel for the channels always have the last changed channel first.
+- Are.na sorts the blocks (`sort`), because only the visible pages are here. Each order has its own local pages with their own ETags: `BlockOrder::key` is their name in the table `pages`. Give a `BlockJob` the order of its grid, or its full data is not found.
+- When all pages in the order of the channel are here, `Shared::arrange` makes the pages in the other orders from them. It must give the same order as the server: `created_at` in the API is the time of the connection (`connected_at`).
+- `updated_at` in the API is the time when a connection changed, and not its block. Do not show it as "last changed".
+
 ## Rules for the block view
 - `browser.rs` says in each frame which block is open (`prepare_block`), and `viewer.rs` loads and draws it. The grid follows the open block, so its pages and small images load as usual.
 - `look.rs` is only math: the place of the image, its size and its movement.

@@ -13,6 +13,7 @@ use fast_image_resize::Resizer;
 use crate::api::{Error, FileError};
 use crate::block::{self, Block};
 use crate::engine::{Engine, Event, Shared};
+use crate::order::BlockOrder;
 use crate::originals::{Original, mark_as_download, size_of};
 use crate::queue::Job;
 use crate::thumbs::{Decoded, ThumbKey, decode_original, to_png};
@@ -27,6 +28,7 @@ const REPORT_PAUSE: Duration = Duration::from_millis(100);
 #[derive(Clone, Debug, PartialEq)]
 pub struct BlockJob {
     pub slug: Arc<str>,
+    pub order: BlockOrder,
     pub page: u32,
     pub id: u64,
 }
@@ -158,7 +160,10 @@ impl Shared {
     }
 
     fn local_block(&self, job: &BlockJob) -> Option<Block> {
-        let page = self.store.raw_page(&job.slug, job.page).ok()??;
+        let page = self
+            .store
+            .raw_page(&job.order.key(&job.slug), job.page)
+            .ok()??;
         block::find(&page, job.id)
     }
 

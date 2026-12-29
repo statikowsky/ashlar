@@ -42,6 +42,15 @@ impl ChannelState {
         }
     }
 
+    /// The same channel without its blocks, because they get another order.
+    pub fn emptied(&self) -> Self {
+        Self {
+            info: self.info.clone(),
+            items: vec![None; self.items.len()],
+            pages: self.pages.first().copied().into_iter().collect(),
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.items.len()
     }
@@ -193,6 +202,16 @@ mod tests {
         assert_eq!(channel.moved(3, 3), None);
         assert_eq!(channel.moved(3, 7), Some(3));
         assert_eq!(channel.moved(99, 3), None);
+    }
+
+    #[test]
+    fn a_channel_with_another_order_keeps_its_data() {
+        let mut channel = ChannelState::default();
+        channel.put_page(1, items(0..50), 128, true);
+        channel.mark_fresh(INFO_PAGE);
+        let channel = channel.emptied();
+        assert_eq!((channel.len(), channel.item(0)), (128, None));
+        assert_eq!(channel.wanted_pages(0..10), [1, 2]);
     }
 
     #[test]
