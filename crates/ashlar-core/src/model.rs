@@ -2,9 +2,11 @@
 //! The API sends about 10 KB for each block; an [`Item`] keeps what a grid
 //! cell needs.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 
 use crate::color;
 
@@ -92,6 +94,31 @@ pub struct Item {
     /// When a channel changed last, as the server writes it.
     #[serde(default)]
     pub updated: Option<Arc<str>>,
+}
+
+/// Which item this is. A block and a channel can have the same number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Key {
+    pub id: u64,
+    pub is_channel: bool,
+}
+
+impl Key {
+    pub fn block(id: u64) -> Self {
+        Self {
+            id,
+            is_channel: false,
+        }
+    }
+}
+
+impl Item {
+    pub fn key(&self) -> Key {
+        Key {
+            id: self.id,
+            is_channel: self.kind == Kind::Channel,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -265,6 +292,60 @@ pub fn parse_connection(json: &[u8]) -> Result<u64, serde_json::Error> {
     first
         .map(|connection| connection.id)
         .ok_or_else(|| serde::de::Error::custom("there is no connection"))
+}
+
+/// The place of a connection in its channel. The one at the top has the
+/// highest number.
+pub fn parse_position(json: &[u8]) -> Result<u64, serde_json::Error> {
+    #[derive(Deserialize)]
+    struct Wire {
+        position: u64,
+    }
+    serde_json::from_slice(json).map(|wire: Wire| wire.position)
+}
+
+/// A page whose items stay as the server wrote them.
+#[derive(Deserialize)]
+struct RawPage<'a> {
+    #[serde(borrow)]
+    data: Vec<&'a RawValue>,
+    #[serde(borrow)]
+    meta: &'a RawValue,
+}
+
+#[derive(Deserialize)]
+struct WireKey<'a> {
+    id: u64,
+    #[serde(rename = "type", borrow)]
+    kind: Cow<'a, str>,
+    connection: Option<WireId>,
+}
+
+impl WireKey<'_> {
+    fn is(&self, item: Key) -> bool {
+        self.id == item.id && (self.kind == "Channel") == item.is_channel
+    }
+}
+
+/// The number of the connection of an item, from the JSON of its page.
+pub(crate) fn find_connection(page: &[u8], item: Key) -> Option<u64> {
+    let page: RawPage = serde_json::from_slice(page).ok()?;
+    let items = page.data.iter();
+    let mut items = items.filter_map(|json| serde_json::from_str::<WireKey>(json.get()).ok());
+    Some(items.find(|other| other.is(item))?.connection?.id)
+}
+
+/// The JSON of a page without one of its items.
+pub(crate) fn without(page: &[u8], item: Key) -> Option<Vec<u8>> {
+    let mut page: RawPage = serde_json::from_slice(page).ok()?;
+    let stays = |json: &&RawValue| {
+        let other = serde_json::from_str::<WireKey>(json.get());
+        other.map_or(true, |other| !other.is(item))
+    };
+    page.data.retain(stays);
+    let items: Vec<_> = page.data.iter().map(|json| json.get()).collect();
+    let (items, meta) = (items.join(","), page.meta);
+    Some(format!(r#"{{"data":[{items}],"meta":{meta}}}"#).into_bytes())
 }
 
 /// Why the server refused a change, in its own words.

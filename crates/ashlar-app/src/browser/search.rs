@@ -173,9 +173,15 @@ impl Browser {
 
     /// The open channel, if it is one of the user: the search has no others.
     pub(super) fn own_channel(&self, cx: &App) -> Option<Arc<str>> {
+        self.own(self.slug.as_ref()?, cx)?.slug.clone()
+    }
+
+    /// The channel with this slug, if it is one of the user.
+    pub(super) fn own<'a>(&self, slug: &Arc<str>, cx: &'a App) -> Option<&'a Item> {
         let channels = self.sidebar.as_ref()?.read(cx).channels();
-        let mine = channels.iter().any(|channel| channel.slug == self.slug);
-        self.slug.clone().filter(|_| mine)
+        channels
+            .iter()
+            .find(|channel| channel.slug.as_ref() == Some(slug))
     }
 
     /// Opens the search with only the blocks of the open channel.
@@ -271,6 +277,11 @@ impl Browser {
         }
         self.find_block(cx);
         let open = self.viewer.read(cx).id();
+        // After a removal, the block view goes on with the next result.
+        if open.is_some_and(|open| self.links.is_removed(open)) && count > 0 {
+            self.at = self.at.min(count - 1);
+            return cx.notify();
+        }
         let here = self.list().item(self.at).map(|item| item.id);
         if open.is_some() && open != here {
             self.leave_block(cx);
@@ -1563,6 +1574,49 @@ mod tests {
         let results = Results::default();
         give(&browser, Event::Results { number, results }, cx);
         assert_eq!(query(&browser, cx), None);
+    }
+
+    #[gpui::test]
+    fn a_result_goes_out_of_its_channel(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        let (remove, undo) = if cfg!(target_os = "macos") {
+            ("cmd-backspace", "cmd-z")
+        } else {
+            ("delete", "ctrl-z")
+        };
+        sign_in(&browser, cx);
+        cx.simulate_keystrokes(SEARCH);
+        answer(&browser, 100..104, cx);
+        cx.simulate_keystrokes("down right");
+        let last = |cx: &mut VisualTestContext| {
+            browser.read_with(cx, |b, _| {
+                let note = b.note.as_ref().map(|note| note.text());
+                (note.unwrap_or_default(), b.search.as_ref().unwrap().number)
+            })
+        };
+        let (_, before) = last(cx);
+        cx.simulate_keystrokes(remove);
+        let (text, number) = last(cx);
+        assert_eq!(text, "Removed from Channel 2");
+        // The engine gives new results, without the block.
+        assert!(number > before);
+        let result = Ok(());
+        give(&browser, Event::Unlinked { number: 1, result }, cx);
+        assert!(last(cx).1 > number);
+        cx.simulate_keystrokes(undo);
+        assert_eq!(last(cx).0, "Put back into Channel 2");
+        // An open block goes on with the next result.
+        cx.simulate_keystrokes("enter");
+        assert_eq!(shown(&browser, cx), Some(101));
+        cx.simulate_keystrokes(remove);
+        answer(&browser, 102..104, cx);
+        assert_eq!(shown(&browser, cx), Some(103));
+        cx.simulate_keystrokes(remove);
+        answer(&browser, 102..103, cx);
+        assert_eq!(shown(&browser, cx), Some(102));
+        cx.simulate_keystrokes(remove);
+        answer(&browser, 0..0, cx);
+        assert!(!browser.read_with(cx, |b, cx| b.block_is_open(cx)));
     }
 
     #[gpui::test]

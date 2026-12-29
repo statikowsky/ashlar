@@ -26,13 +26,13 @@ pub mod thumbs;
 pub mod view;
 
 pub use block::Block;
-pub use channel::ChannelState;
+pub use channel::{ChannelState, Edit, Where};
 pub use color::Color;
-pub use connect::{Link, Linking, Refusal, Target};
+pub use connect::{Link, Linking, Refusal, Removal, Target};
 pub use describe::{Describer, Model, ModelFile, Step};
 pub use engine::{Config, Engine, Event};
 pub use film::Film;
-pub use model::{Account, ChannelInfo, Item, Kind, Thumb, Visibility};
+pub use model::{Account, ChannelInfo, Item, Key, Kind, Thumb, Visibility};
 pub use moving::Next;
 pub use order::{BlockOrder, ChannelOrder};
 pub use originals::{Media, Original, Originals};

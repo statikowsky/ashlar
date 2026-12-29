@@ -11,7 +11,7 @@ use ureq::{Agent, Body};
 
 use crate::PER_PAGE;
 use crate::block::{self, Block};
-use crate::model::{self, Account, ChannelInfo, Item, Linked, Visibility};
+use crate::model::{self, Account, ChannelInfo, Item, Key, Linked, Visibility};
 use crate::order::BlockOrder;
 
 pub const BASE: &str = "https://api.are.na/v3";
@@ -300,23 +300,35 @@ impl Client {
         model::parse_new_channel(&answer).map_err(bad_json)
     }
 
-    /// Connects a block to a channel, and gives the number of the connection.
-    /// `silent` keeps it out of the feed.
+    /// Connects an item to a channel, and gives the number of the connection.
+    /// Without a position, it goes to the top. `silent` keeps it out of the
+    /// feed.
     pub fn connect(
         &self,
-        block: u64,
+        item: Key,
         channel: u64,
+        position: Option<u64>,
         silent: bool,
         token: &str,
     ) -> Result<u64, Error> {
+        let to = match position {
+            Some(position) => json!({ "id": channel, "position": position }),
+            None => json!({ "id": channel }),
+        };
         let body = json!({
-            "connectable_id": block,
-            "connectable_type": "Block",
-            "channels": [{ "id": channel }],
+            "connectable_id": item.id,
+            "connectable_type": if item.is_channel { "Channel" } else { "Block" },
+            "channels": [to],
             "silent": silent,
         });
         let answer = self.write("/connections", &body, token)?;
         model::parse_connection(&answer).map_err(bad_json)
+    }
+
+    /// The place of a connection in its channel.
+    pub fn position(&self, connection: u64, token: &str) -> Result<u64, Error> {
+        let answer = self.get(&format!("/connections/{connection}"), None, Some(token))?;
+        model::parse_position(&answer.body).map_err(bad_json)
     }
 
     /// Removes a connection. The block stays on Are.na.

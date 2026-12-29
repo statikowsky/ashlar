@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use ashlar_core::api::Error;
 use ashlar_core::{
     Block, BlockJob, BlockOrder, Config, Describer, Engine, Event, Eyes, FileState, Groups, Item,
-    Link, Linking, Missing, Model, ModelFile, Part, PictureJob, Progress, Query, Refusal, Sight,
-    Sights, Step, SyncState, Target, ThumbJob, ThumbKey, Visibility,
+    Key, Link, Linking, Missing, Model, ModelFile, Part, PictureJob, Progress, Query, Refusal,
+    Removal, Sight, Sights, Step, SyncState, Target, ThumbJob, ThumbKey, Visibility,
 };
 
 const TOKEN: &str = "good-token";
@@ -40,6 +40,49 @@ struct World {
     channels: Vec<String>,
     /// The newest channel is not in this number of the next lists.
     late: usize,
+    /// The channel 30, from the top: the connection and the item. The number
+    /// of a channel is less than 1000.
+    shelf: Vec<(u64, u64)>,
+}
+
+/// The number of the channel of [`World::shelf`].
+const SHELF: u64 = 30;
+
+impl World {
+    /// Gives the position of a connection. The top one has the highest number.
+    fn position(&self, connection: u64) -> Option<usize> {
+        let place = self.shelf.iter().position(|(id, _)| *id == connection)?;
+        Some(self.shelf.len() - place)
+    }
+
+    fn insert(&mut self, item: u64, position: Option<usize>) -> u64 {
+        let connection = 1 + self.shelf.iter().map(|(id, _)| *id).max().unwrap_or(500);
+        let place = position.map_or(0, |position| self.shelf.len() + 1 - position);
+        self.shelf.insert(place, (connection, item));
+        connection
+    }
+
+    /// The items of the channel 30, from the top.
+    fn items(&self) -> Vec<u64> {
+        self.shelf.iter().map(|(_, item)| *item).collect()
+    }
+
+    fn shelf_page(&self, query: &str) -> String {
+        let page = query.rsplit('=').next().unwrap().parse::<usize>().unwrap();
+        let start = (page - 1) * 50;
+        let items = self.shelf.iter().enumerate().skip(start).take(50);
+        let items = items.map(|(index, (connection, item))| {
+            let kind = if *item < 1000 { "Channel" } else { "Text" };
+            let position = self.shelf.len() - index;
+            format!(
+                r#"{{"id":{item},"type":"{kind}","slug":"x{item}","content":{{"plain":"text {item}"}},
+                "connection":{{"id":{connection},"position":{position}}}}}"#
+            )
+        });
+        let items = items.collect::<Vec<_>>().join(",");
+        let total = self.shelf.len();
+        format!(r#"{{"data":[{items}],"meta":{{"total_count":{total}}}}}"#)
+    }
 }
 
 struct Server {
@@ -215,14 +258,52 @@ fn change(request: &Request, world: &mut World) -> Option<(u16, Vec<u8>)> {
                 _ => {}
             }
             let to = body["channels"][0]["id"].as_u64().unwrap();
+            if to == SHELF {
+                let position = body["channels"][0]["position"].as_u64();
+                let id = world.insert(block, position.map(|position| position as usize));
+                let answer = format!(r#"{{"data":[{{"id":{id}}}]}}"#);
+                return Some((if block == 1408 { 0 } else { 201 }, answer.into()));
+            }
             world.links.push(Some((block, to)));
             let answer = format!(r#"{{"data":[{{"id":{}}}]}}"#, world.links.len());
             Some((if block == 408 { 0 } else { 201 }, answer.into()))
         }
         ("DELETE", _) => {
             let id = path.strip_prefix("/v3/connections/")?;
+            let shelf = &mut world.shelf;
+            let number = id.parse::<u64>().ok()?;
+            if let Some(place) = shelf.iter().position(|(id, _)| *id == number) {
+                // A block that nobody can remove.
+                if shelf[place].1 == 1403 {
+                    return Some((403, b"{}".into()));
+                }
+                shelf.remove(place);
+                return Some((204, Vec::new()));
+            }
             let link = world.links.get_mut(id.parse::<usize>().ok()? - 1)?;
             Some((if link.take().is_some() { 204 } else { 404 }, Vec::new()))
+        }
+        ("GET", _) if path.starts_with("/v3/connections/") => {
+            let id = path.rsplit('/').next()?.parse().ok()?;
+            let position = world.position(id);
+            let answer = position.map(|it| format!(r#"{{"id":{id},"position":{it}}}"#));
+            let status = if answer.is_some() { 200 } else { 404 };
+            Some((status, answer.unwrap_or_default().into()))
+        }
+        // The other tests have the usual channel 30.
+        (_, "/v3/channels/c30") if !world.shelf.is_empty() => {
+            let total = world.shelf.len();
+            let counts = format!(r#""counts":{{"contents":{total}}}"#);
+            let answer = format!(r#"{{"id":30,"slug":"c30","title":"C 30",{counts}}}"#);
+            Some((200, answer.into()))
+        }
+        (_, _)
+            if !world.shelf.is_empty()
+                && ["c30", "30"]
+                    .iter()
+                    .any(|slug| path.starts_with(&format!("/v3/channels/{slug}/contents?"))) =>
+        {
+            Some((200, world.shelf_page(path).into()))
         }
         (_, _) if path.contains("type=Channel&sort=created_at_desc") => {
             let is_late = world.late > 0;
@@ -1378,7 +1459,7 @@ fn signed_in(server: &Server, dir: &Path) -> (Engine, Receiver<Event>) {
 fn link(number: u64, block: u64, to: Target) -> Link {
     Link {
         number,
-        block,
+        item: Key::block(block),
         to,
         check: false,
         silent: false,
@@ -1532,4 +1613,149 @@ fn a_sign_out_stops_the_changes() {
     let refusal = Linking::Failed(Refusal::NoConnection);
     assert_eq!(linked(&events, 1).1, refusal);
     assert!(server.changes().is_empty());
+}
+
+/// The channel 30 with these items, and all its pages on the disk.
+fn with_shelf(server: &Server, dir: &Path, items: &[u64]) -> (Engine, Receiver<Event>) {
+    let (engine, events) = signed_in(server, dir);
+    for item in items.iter().rev() {
+        server.world.lock().unwrap().insert(*item, None);
+    }
+    let pages = 1..=items.len().div_ceil(50) as u32;
+    let slug: Arc<str> = "c30".into();
+    for (page, count) in pages.clone().zip(1..) {
+        let open = engine.open(slug.clone(), BlockOrder::Channel);
+        engine.want_pages(open, &slug, BlockOrder::Channel, &[0, page]);
+        wait(&events, |event| match event {
+            Event::Page {
+                page: it, fresh, ..
+            } => (it == page && fresh).then_some(()),
+            _ => None,
+        });
+        assert_eq!(count, page);
+    }
+    wait_until(|| server.requests("c30/contents").len() == pages.clone().count());
+    (engine, events)
+}
+
+fn removal(number: u64, id: u64) -> Removal {
+    Removal {
+        number,
+        item: Key {
+            id,
+            is_channel: id < 1000,
+        },
+        channel: SHELF,
+        slug: "c30".into(),
+    }
+}
+
+/// The items that a new start of the channel shows without the server.
+fn local(engine: &Engine, events: &Receiver<Event>, pages: usize) -> Vec<u64> {
+    let open = engine.open("c30".into(), BlockOrder::Channel);
+    let mut items = Vec::new();
+    for _ in 0..pages {
+        items.extend(wait(events, |event| match event {
+            Event::Page {
+                open: it, items, ..
+            } if it == open => Some(items),
+            _ => None,
+        }));
+    }
+    items.iter().map(|item| item.id).collect()
+}
+
+#[test]
+fn an_old_block_goes_out_of_its_channel_and_back() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let items: Vec<u64> = (1001..=1052).collect();
+    let (engine, events) = with_shelf(&server, dir.path(), &items);
+    let on_server = || server.world.lock().unwrap().items();
+    let is_found = || {
+        !slugs(
+            &engine,
+            &events,
+            Query {
+                text: "\"text 1003\"".into(),
+                ..Query::default()
+            },
+        )
+        .is_empty()
+    };
+    assert!(is_found());
+    let lists = server.requests("c30/contents").len();
+    engine.remove(removal(1, 1003));
+    // The search does not show it from now on.
+    assert!(!is_found());
+    assert_eq!(unlinked(&events, 1), Ok(()));
+    assert!(!is_found());
+    assert_eq!(on_server().len(), 51);
+    // The numbers of the connections are on the disk.
+    assert_eq!(server.requests("c30/contents").len(), lists);
+    // A start without the server has no hole.
+    let rest: Vec<u64> = items.iter().copied().filter(|id| *id != 1003).collect();
+    assert_eq!(local(&engine, &events, 2), rest);
+
+    // It goes back to its place, and not to the top.
+    engine.connect(link(1, 1003, Target::Channel(SHELF)));
+    assert_eq!(linked(&events, 1).1, Linking::Done);
+    assert_eq!(on_server(), items);
+    assert_eq!(server.changes()[1].body["channels"][0]["position"], 50);
+    let end = Instant::now() + WAIT;
+    while !is_found() {
+        assert!(Instant::now() < end);
+    }
+    // It has another connection now.
+    engine.remove(removal(2, 1003));
+    assert_eq!(unlinked(&events, 2), Ok(()));
+    assert_eq!(on_server(), rest);
+}
+
+#[test]
+fn a_channel_goes_out_of_a_channel() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = with_shelf(&server, dir.path(), &[1005, 5, 1006]);
+    let on_server = || server.world.lock().unwrap().items();
+    engine.remove(removal(1, 5));
+    assert_eq!(unlinked(&events, 1), Ok(()));
+    assert_eq!(on_server(), [1005, 1006]);
+    let back = Link {
+        item: removal(1, 5).item,
+        ..link(1, 0, Target::Channel(SHELF))
+    };
+    engine.connect(back.clone());
+    assert_eq!(linked(&events, 1).1, Linking::Done);
+    assert_eq!(on_server(), [1005, 5, 1006]);
+    assert_eq!(server.changes()[1].body["connectable_type"], "Channel");
+    // A second try must not make a second connection.
+    engine.connect(Link {
+        check: true,
+        ..back
+    });
+    assert_eq!(linked(&events, 1).1, Linking::WasThere);
+    assert_eq!(on_server(), [1005, 5, 1006]);
+}
+
+#[test]
+fn a_removal_can_fail() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = with_shelf(&server, dir.path(), &[1403, 1001, 1408]);
+    engine.remove(removal(1, 1403));
+    assert_eq!(unlinked(&events, 1), Err(Refusal::NoAccess));
+    assert_eq!(local(&engine, &events, 1), [1403, 1001, 1408]);
+    // Another app removed it.
+    server.world.lock().unwrap().shelf.remove(1);
+    engine.remove(removal(2, 1001));
+    assert_eq!(unlinked(&events, 2), Ok(()));
+    // A new block is not in the local pages, so the server must tell its
+    // connection.
+    let first = server.world.lock().unwrap().insert(1009, None);
+    engine.remove(removal(3, 1009));
+    assert_eq!(unlinked(&events, 3), Ok(()));
+    let path = format!("/v3/connections/{first}");
+    assert_eq!(server.changes().last().unwrap().path, path);
+    // A block that is not there at all.
+    engine.remove(removal(4, 1010));
+    assert_eq!(unlinked(&events, 4), Ok(()));
+    assert_eq!(server.world.lock().unwrap().items(), [1403, 1408]);
 }

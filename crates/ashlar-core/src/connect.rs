@@ -8,9 +8,11 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
-use crate::api::Error;
+use crate::PER_PAGE;
+use crate::api::{Contents, Error};
 use crate::engine::{Engine, Event, Shared};
-use crate::model::{Item, Linked, Visibility};
+use crate::model::{self, Item, Key, Linked, Visibility};
+use crate::order::BlockOrder;
 
 /// After the last change, Ashlar waits for this time. Then it gets the list
 /// of channels again: the search and the offline copy need it.
@@ -30,18 +32,32 @@ pub enum Target {
     },
 }
 
-/// A block for a channel.
+/// Ashlar looks for a connection in this number of pages of a channel.
+const MOST_PAGES: u32 = 20;
+
+/// A block or a channel for a channel.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Link {
     /// The UI knows the change by this number. A second try has the same one.
+    /// With the number of a [`Removal`], the item goes back to its place.
     pub number: u64,
-    pub block: u64,
+    pub item: Key,
     pub to: Target,
     /// The block is possibly in this channel now. The server has no other
     /// safe way for a second try: without this, a block can be there twice.
     pub check: bool,
     /// The connection does not show in the feed.
     pub silent: bool,
+}
+
+/// An item that goes out of a channel. It can be there for years.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Removal {
+    /// See [`Link::number`].
+    pub number: u64,
+    pub item: Key,
+    pub channel: u64,
+    pub slug: Arc<str>,
 }
 
 /// What the server did with a [`Link`].
@@ -72,10 +88,29 @@ enum Change {
     Link(Link),
     /// Takes back the link with this number.
     Unlink(u64),
+    Remove(Removal),
 }
 
-/// The connections that Ashlar made since its start.
-type Made = HashMap<u64, u64>;
+/// The number of a channel, and an item in it.
+type Spot = (u64, Key);
+
+/// What Ashlar changed since its start.
+#[derive(Default)]
+struct Made {
+    /// The links that worked, by their number.
+    links: HashMap<u64, Spot>,
+    /// The connections that the server has now for them.
+    connections: HashMap<Spot, u64>,
+    /// Where the item of a removal was.
+    places: HashMap<u64, Place>,
+}
+
+struct Place {
+    position: Option<u64>,
+    slug: Arc<str>,
+    /// The local page that had it.
+    page: Option<u32>,
+}
 
 impl Engine {
     /// Connects a block to a channel; [`Event::Linked`] has the answer.
@@ -86,6 +121,16 @@ impl Engine {
     /// Takes back a link; [`Event::Unlinked`] has the answer.
     pub fn disconnect(&self, number: u64) {
         self.send(Change::Unlink(number));
+    }
+
+    /// Removes an item from a channel; [`Event::Unlinked`] has the answer. A
+    /// [`Link`] with the same number puts it back.
+    pub fn remove(&self, removal: Removal) {
+        if !removal.item.is_channel {
+            let (slug, block) = (&removal.slug, removal.item.id);
+            self.shared.hide(slug, block, true);
+        }
+        self.send(Change::Remove(removal));
     }
 
     fn send(&self, change: Change) {
@@ -135,7 +180,7 @@ impl Engine {
 }
 
 pub(crate) fn work(shared: &Arc<Shared>, jobs: &Receiver<Job>) {
-    let mut made = Made::new();
+    let mut made = Made::default();
     // The list of the channels can be late on the server, so it comes two
     // times after the last change.
     let mut lists = 0;
@@ -166,7 +211,7 @@ pub(crate) fn work(shared: &Arc<Shared>, jobs: &Receiver<Job>) {
 
 impl Shared {
     /// Gives true when something is new on Are.na.
-    fn change(&self, job: Job, made: &mut Made) -> bool {
+    fn change(self: &Arc<Self>, job: Job, made: &mut Made) -> bool {
         // First the token: after a sign-out, the session is another one.
         let token = self.client.known_token();
         if self.store.session() != job.session {
@@ -174,27 +219,44 @@ impl Shared {
         }
         let Some(token) = token else {
             // The start of the app, or of a sign-out.
+            if let Change::Remove(removal) = &job.change {
+                self.hide(&removal.slug, removal.item.id, false);
+            }
             (self.sink)(match job.change {
                 Change::Link(Link { number, .. }) => Event::Linked {
                     number,
                     channel: None,
                     result: Linking::Failed(Refusal::NoConnection),
                 },
-                Change::Unlink(number) => Event::Unlinked {
-                    number,
-                    result: Err(Refusal::NoConnection),
-                },
+                Change::Unlink(number) | Change::Remove(Removal { number, .. }) => {
+                    Event::Unlinked {
+                        number,
+                        result: Err(Refusal::NoConnection),
+                    }
+                }
             });
             return false;
         };
         match job.change {
             Change::Link(link) => {
                 let mut channel = None;
-                let result = self.link(&link, &mut channel, &token);
+                let back = made.places.get(&link.number);
+                let position = back.and_then(|place| place.position);
+                let result = self.link(&link, position, &mut channel, &token);
                 let is_new = channel.is_some() || matches!(result, Ok(Some(_)));
                 let result = match result {
-                    Ok(Some(connection)) => {
-                        made.insert(link.number, connection);
+                    Ok(Some((id, connection))) => {
+                        let spot = (id, link.item);
+                        made.links.insert(link.number, spot);
+                        made.connections.insert(spot, connection);
+                        if let Some(place) = made.places.remove(&link.number)
+                            && let Some(page) = place.page
+                        {
+                            // The search needs its page again. This can wait
+                            // for the limit of the server.
+                            let shared = self.clone();
+                            thread::spawn(move || shared.fetch_page(&place.slug, page));
+                        }
                         Linking::Done
                     }
                     Ok(None) => Linking::WasThere,
@@ -209,33 +271,128 @@ impl Shared {
             }
             Change::Unlink(number) => {
                 // Without a connection, the link did not work.
-                let Some(connection) = made.get(&number) else {
+                let Some(&spot) = made.links.get(&number) else {
                     return false;
                 };
-                let result = match self.client.disconnect(*connection, &token) {
+                let connection = made.connections.get(&spot);
+                let result = match connection.map(|it| self.client.disconnect(*it, &token)) {
                     // Another app removed it.
-                    Ok(()) | Err(Error::NotFound) => {
-                        made.remove(&number);
+                    None | Some(Ok(()) | Err(Error::NotFound)) => {
+                        made.links.remove(&number);
+                        made.connections.remove(&spot);
+                        Ok(())
+                    }
+                    Some(Err(error)) => Err(self.refusal(error)),
+                };
+                let is_new = result.is_ok();
+                (self.sink)(Event::Unlinked { number, result });
+                is_new
+            }
+            Change::Remove(removal) => {
+                let number = removal.number;
+                let result = self.remove(&removal, made, &token);
+                let is_new = result.is_ok();
+                let result = match result {
+                    Ok(position) => {
+                        let slug = removal.slug.clone();
+                        let page = self.store.take_out(job.session, &slug, removal.item);
+                        let page = page.unwrap_or_else(|error| {
+                            eprintln!("ashlar: the local page is old: {error}");
+                            None
+                        });
+                        made.connections.remove(&(removal.channel, removal.item));
+                        let place = Place {
+                            position,
+                            slug,
+                            page,
+                        };
+                        made.places.insert(number, place);
                         Ok(())
                     }
                     Err(error) => Err(self.refusal(error)),
                 };
-                let is_new = result.is_ok();
+                self.hide(&removal.slug, removal.item.id, false);
                 (self.sink)(Event::Unlinked { number, result });
                 is_new
             }
         }
     }
 
-    /// Gives the number of the new connection, or `None` when the block was
-    /// there before. `channel` gets the new channel, also when only the
-    /// connection failed.
+    /// Removes an item, and gives its position. There is none when it was not
+    /// in the channel.
+    fn remove(&self, removal: &Removal, made: &Made, token: &str) -> Result<Option<u64>, Error> {
+        let known = made.connections.get(&(removal.channel, removal.item));
+        let connection = match known {
+            Some(connection) => Some(*connection),
+            None => self.connection(removal, token)?,
+        };
+        let Some(connection) = connection else {
+            return Ok(None);
+        };
+        let position = match self.client.position(connection, token) {
+            Ok(position) => position,
+            Err(Error::NotFound) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        match self.client.disconnect(connection, token) {
+            Ok(()) | Err(Error::NotFound) => Ok(Some(position)),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Looks for the connection of an item: in the local pages, in the list
+    /// of the user's connections, and then in the pages of the server.
+    fn connection(&self, removal: &Removal, token: &str) -> Result<Option<u64>, Error> {
+        let Removal {
+            item,
+            channel,
+            slug,
+            ..
+        } = removal;
+        if let Ok(Some(connection)) = self.store.connection(slug, *item) {
+            return Ok(Some(connection));
+        }
+        if !item.is_channel
+            && let Some(linked) = self.linked(item.id, *channel, token)?
+            && let Some(connection) = linked.connection
+        {
+            return Ok(Some(connection));
+        }
+        self.search_pages(slug, *item)
+    }
+
+    /// Looks for the connection of an item in the pages of the server.
+    /// `channel` is a slug or a number.
+    fn search_pages(&self, channel: &str, item: Key) -> Result<Option<u64>, Error> {
+        for page in 1..=MOST_PAGES {
+            self.wait_for_budget();
+            let contents = self
+                .client
+                .contents(channel, BlockOrder::Channel, page, None)?;
+            let Contents::New { raw, total, .. } = contents else {
+                break;
+            };
+            if let Some(connection) = model::find_connection(&raw, item) {
+                return Ok(Some(connection));
+            }
+            if page as usize * PER_PAGE >= total {
+                return Ok(None);
+            }
+        }
+        let text = "Ashlar does not find it in this large channel";
+        Err(Error::Other(text.into()))
+    }
+
+    /// Gives the channel and the number of the new connection, or `None` when
+    /// the item was there before. `channel` gets the new channel, also when
+    /// only the connection failed.
     fn link(
         &self,
         link: &Link,
+        position: Option<u64>,
         channel: &mut Option<Item>,
         token: &str,
-    ) -> Result<Option<u64>, Error> {
+    ) -> Result<Option<(u64, u64)>, Error> {
         let id = match &link.to {
             Target::Channel(id) => *id,
             Target::New { title, visibility } => {
@@ -243,17 +400,31 @@ impl Shared {
                 channel.insert(new).id
             }
         };
-        if link.check && self.linked(link.block, id, token)?.is_some() {
+        // The list of the server has only blocks, and not channels.
+        let linked = || match link.item.is_channel {
+            true => {
+                let connection = self.search_pages(&id.to_string(), link.item)?;
+                Ok(connection.map(|connection| Linked {
+                    channel: id,
+                    connection: Some(connection),
+                }))
+            }
+            false => self.linked(link.item.id, id, token),
+        };
+        if link.check && linked()?.is_some() {
             return Ok(None);
         }
-        match self.client.connect(link.block, id, link.silent, token) {
-            Ok(connection) => Ok(Some(connection)),
+        let connected = self
+            .client
+            .connect(link.item, id, position, link.silent, token);
+        match connected {
+            Ok(connection) => Ok(Some((id, connection))),
             // The answer is lost, but possibly the connection is there.
-            Err(Error::Network(error)) => match self.linked(link.block, id, token) {
+            Err(Error::Network(error)) => match linked() {
                 Ok(Some(Linked {
                     connection: Some(connection),
                     ..
-                })) => Ok(Some(connection)),
+                })) => Ok(Some((id, connection))),
                 Ok(Some(_)) => Ok(None),
                 _ => Err(Error::Network(error)),
             },

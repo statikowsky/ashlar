@@ -18,7 +18,7 @@ use crate::palette::{Down, MAX_ROWS, ROW, Run, Up, board, rank, veil};
 use crate::scrollbar::Scrollbar;
 use crate::theme::Theme;
 
-actions!(picker, [Stay, NextVisibility, PreviousVisibility]);
+actions!(picker, [Stay, Remove, NextVisibility, PreviousVisibility]);
 
 /// Who can see a new channel. The first one is the start: a mistake in a
 /// private channel shows to nobody.
@@ -32,6 +32,11 @@ const ENTER: &str = if cfg!(target_os = "macos") {
     "↵"
 } else {
     "Enter"
+};
+const ALT_ENTER: &str = if cfg!(target_os = "macos") {
+    "⌥↵"
+} else {
+    "Alt+Enter"
 };
 const SHIFT_ENTER: &str = if cfg!(target_os = "macos") {
     "⇧↵"
@@ -51,6 +56,8 @@ pub enum Choice {
 pub enum Picked {
     /// With `true`, the panel stays for the next channel.
     Choice(Choice, bool),
+    /// The block goes out of this channel.
+    Remove(Item),
     Nothing,
 }
 
@@ -241,6 +248,21 @@ impl Picker {
         cx.emit(Picked::Choice(choice, stay));
     }
 
+    /// The selected channel, if it has the block.
+    fn connected(&self) -> Option<&Item> {
+        let Some(Row::Channel(index)) = self.rows.get(self.selected) else {
+            return None;
+        };
+        let channel = self.channels.all.get(*index)?;
+        self.channels.there.contains(&channel.id).then_some(channel)
+    }
+
+    fn remove(&mut self, cx: &mut Context<Self>) {
+        if let Some(channel) = self.connected().cloned() {
+            cx.emit(Picked::Remove(channel));
+        }
+    }
+
     fn makes_channel(&self) -> bool {
         self.rows.get(self.selected) == Some(&Row::New)
     }
@@ -323,6 +345,19 @@ impl Picker {
                     false => channel.count.to_string(),
                 };
                 let title = channel.title.clone().unwrap_or_default();
+                let remove = (there && selected).then(|| {
+                    div()
+                        .id("remove")
+                        .debug_selector(|| "picker-remove".into())
+                        .flex_none()
+                        .underline()
+                        .text_decoration_color(theme.line_hover)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.remove(cx);
+                        }))
+                        .child("Remove")
+                });
                 line.child(
                     div()
                         .flex_none()
@@ -330,6 +365,7 @@ impl Picker {
                         .bg(theme.channel(channel.visibility)),
                 )
                 .child(name(title.into()))
+                .children(remove)
                 .child(div().flex_none().text_color(theme.text_muted).child(detail))
             }
             _ => {
@@ -369,15 +405,18 @@ impl Picker {
                 .child(div().text_color(theme.text).child(key))
                 .child(text)
         };
-        let keys = match self.makes_channel() {
-            true => [
+        let keys = if self.makes_channel() {
+            vec![
                 key(ENTER, "Create and connect"),
                 key("Tab", "Who can see it"),
-            ],
-            false => [
+            ]
+        } else if self.connected().is_some() {
+            vec![key(ALT_ENTER, "Remove from this channel")]
+        } else {
+            vec![
                 key(ENTER, "Connect"),
                 key(SHIFT_ENTER, "Connect, and stay here"),
-            ],
+            ]
         };
         div()
             .flex()
@@ -451,6 +490,7 @@ impl Render for Picker {
             .on_action(cx.listener(|this, _: &Down, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &Run, _, cx| this.run(this.selected, false, cx)))
             .on_action(cx.listener(|this, _: &Stay, _, cx| this.run(this.selected, true, cx)))
+            .on_action(cx.listener(|this, _: &Remove, _, cx| this.remove(cx)))
             .on_action(cx.listener(|this, _: &NextVisibility, _, cx| this.step_visibility(1, cx)))
             .on_action(
                 cx.listener(|this, _: &PreviousVisibility, _, cx| this.step_visibility(-1, cx)),

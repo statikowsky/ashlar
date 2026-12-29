@@ -1,18 +1,21 @@
-//! The user connects a block to channels, and takes it back. The screen
-//! shows a change at once, and the engine sends it. When the server refuses
-//! it, the change goes away again and a note says why.
+//! The user connects a block to channels, removes it, and takes that back.
+//! The screen shows a change at once, and the engine sends it. When the server
+//! refuses it, the change goes away again and a note says why.
 
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ashlar_core::connect::RECENT;
-use ashlar_core::{Item, Kind, Link, Linking, Refusal, Target, ThumbKey, Visibility};
+use ashlar_core::{
+    BlockOrder, Edit, Item, Key, Kind, Link, Linking, Refusal, Removal, Target, ThumbKey,
+    Visibility, Where,
+};
 use gpui::prelude::*;
 use gpui::{Context, Entity, Focusable, Pixels, Point, SharedString, Window};
 
 use super::menu::{Act, Menu};
-use super::{Browser, Connect, MARGIN, SignIn, SignInPanel, Undo};
+use super::{Browser, Connect, MARGIN, RemoveBlock, SignIn, SignInPanel, Undo};
 use crate::picker::{Channels, Choice, Picked, Picker};
 use crate::zoom::GAP;
 
@@ -22,11 +25,18 @@ const UNDO_TIME: Duration = Duration::from_secs(6);
 /// The list of the server can be without a new channel for this time.
 const LATE: Duration = Duration::from_secs(60);
 
-/// A connection that the user made since the start of the app.
+/// A connection that the user made or removed since the start of the app.
 struct Made {
     /// The engine knows it by this number.
     number: u64,
-    block: u64,
+    /// The changes have the order in which they went to the engine. A second
+    /// try is a later one.
+    turn: u64,
+    item: Arc<Item>,
+    /// The item was in the channel before, so this is a removal.
+    was: bool,
+    /// Where it was, in the order of the channel.
+    place: Option<Where>,
     /// Nothing while the server makes the channel.
     channel: Option<Item>,
     /// Ashlar made the channel for this connection.
@@ -47,6 +57,7 @@ struct Made {
 pub struct Links {
     made: Vec<Made>,
     next: u64,
+    turns: u64,
     /// The numbers of the changes that did not work.
     failed: Vec<u64>,
     /// The panel, and its block.
@@ -84,6 +95,28 @@ impl Links {
         self.made.iter_mut().find(|made| made.number == number)
     }
 
+    /// The last change of a block took it out of a channel.
+    pub(super) fn is_removed(&self, block: u64) -> bool {
+        let last = self.of_item(Key::block(block)).pop();
+        last.is_some_and(|made| made.was && !made.there)
+    }
+
+    /// The changes of an item, in the order of the user.
+    fn of_item(&self, key: Key) -> Vec<&Made> {
+        let made = self.made.iter().filter(|made| made.item.key() == key);
+        let mut made: Vec<_> = made.collect();
+        made.sort_unstable_by_key(|made| made.turn);
+        made
+    }
+
+    /// The user does this change again, or the opposite of it, so a failure
+    /// from before is not important now.
+    fn forget(&mut self, is_same: impl Fn(&Made) -> bool) {
+        let made = self.made.iter().filter(|made| is_same(made));
+        let numbers: Vec<u64> = made.map(|made| made.number).collect();
+        self.failed.retain(|failed| !numbers.contains(failed));
+    }
+
     /// Adds the changes that the server does not know to its list.
     pub(super) fn correct(&self, channels: &mut Vec<Item>) {
         for made in &self.made {
@@ -92,9 +125,11 @@ impl Links {
                 && channels.iter().all(|old| old.id != channel.id)
             {
                 let mut channel = channel.clone();
-                let all = self.made.iter().filter(|made| made.on_server);
-                let ids = all.filter_map(|made| Some(made.channel.as_ref()?.id));
-                channel.count = ids.filter(|id| *id == channel.id).count() as u32;
+                let is_here =
+                    |made: &&Made| made.channel.as_ref().map(|it| it.id) == Some(channel.id);
+                let all = self.made.iter().filter(is_here);
+                let blocks = all.map(|made| i32::from(made.on_server) - i32::from(made.was));
+                channel.count = blocks.sum::<i32>().max(0) as u32;
                 channels.insert(0, channel);
             }
         }
@@ -132,20 +167,131 @@ impl Browser {
         }
     }
 
-    /// Without `mouse`, only a block that the user opened or selected.
+    /// The place of the item for a key. Without `mouse`, only a block that the
+    /// user opened or selected.
+    fn target(&self, mouse: Option<Point<Pixels>>, cx: &gpui::App) -> Option<usize> {
+        if self.block_is_open(cx) {
+            return Some(self.at);
+        }
+        let search = self.search.as_ref();
+        let selected = search.and_then(|search| search.cursor.filter(|_| search.with_keys));
+        selected.or_else(|| self.item_below(mouse?))
+    }
+
     pub(super) fn item_to_connect(
         &self,
         mouse: Option<Point<Pixels>>,
         cx: &gpui::App,
     ) -> Option<Arc<Item>> {
-        let index = if self.block_is_open(cx) {
-            Some(self.at)
-        } else {
-            let search = self.search.as_ref();
-            let selected = search.and_then(|search| search.cursor.filter(|_| search.with_keys));
-            selected.or_else(|| self.item_below(mouse?))
+        self.can_connect(self.list().item(self.target(mouse, cx)?)?)
+    }
+
+    /// The item, and the user's channel that has it.
+    pub(super) fn item_to_remove(
+        &self,
+        mouse: Option<Point<Pixels>>,
+        cx: &gpui::App,
+    ) -> Option<(Arc<Item>, Item)> {
+        let index = self.target(mouse, cx)?;
+        let item = self.list().item(index)?.clone();
+        Some((item, self.home_of(index, cx)?))
+    }
+
+    /// The channel that has the item at this place, if it is one of the user.
+    pub(super) fn home_of(&self, index: usize, cx: &gpui::App) -> Option<Item> {
+        let item = self.list().item(index).filter(|item| item.id != 0)?;
+        self.own(&self.job(index, item).slug, cx).cloned()
+    }
+
+    /// Removes the item of the menu, or the one that the keys mean.
+    pub(super) fn remove_block(
+        &mut self,
+        _: &RemoveBlock,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let of_menu = match self.menu.take() {
+            Some(Menu::Block { item, home, .. }) => home.map(|home| (item, home)),
+            _ => None,
         };
-        self.can_connect(self.list().item(index?)?)
+        cx.notify();
+        if self.settings_open || self.sign_in != SignInPanel::Closed {
+            return;
+        }
+        let mouse = Some(window.mouse_position());
+        match of_menu.or_else(|| self.item_to_remove(mouse, cx)) {
+            Some((item, home)) => self.take_out(item, home, cx),
+            None if self.target(mouse, cx).is_none() => {
+                self.tell("Put the mouse on a block first", cx);
+            }
+            None => self.tell("You can remove blocks only from your own channels", cx),
+        }
+    }
+
+    fn take_out(&mut self, item: Arc<Item>, channel: Item, cx: &mut Context<Self>) {
+        let key = item.key();
+        // The grid shows the order of the channel, so the place is known.
+        let is_here = channel.slug == self.slug && self.block_order() == BlockOrder::Channel;
+        let place = is_here.then(|| self.channel.place_of(key)).flatten();
+        let id = channel.id;
+        self.links.forget(|made| {
+            made.item.key() == key && made.channel.as_ref().is_some_and(|it| it.id == id)
+        });
+        self.links.next += 1;
+        let number = self.links.next;
+        self.links.made.push(Made {
+            number,
+            turn: 0,
+            item,
+            was: true,
+            place,
+            is_new: false,
+            born: None,
+            title: channel.title.clone().unwrap_or_default(),
+            visibility: channel.visibility,
+            channel: Some(channel),
+            there: true,
+            on_server: true,
+            unsure: false,
+        });
+        self.unlink(number, cx);
+    }
+
+    /// Shows the changes that the server does not have in the open channel.
+    pub(super) fn show_edits(&mut self, cx: &mut Context<Self>) {
+        let made = self.links.made.iter();
+        let made = made.filter(|made| self.is_here(made) && made.there != made.on_server);
+        let mut made: Vec<_> = made.collect();
+        made.sort_unstable_by_key(|made| made.turn);
+        let edits = made.iter().filter_map(|made| self.edit(made, made.there));
+        let edits = edits.collect();
+        self.channel.set_edits(edits);
+        if self.search.is_none() && self.block_is_open(cx) {
+            match self.channel.len() {
+                0 => self.leave_block(cx),
+                count => self.at = self.at.min(count - 1),
+            }
+            self.find_block(cx);
+        }
+    }
+
+    fn is_here(&self, made: &Made) -> bool {
+        let channel = made.channel.as_ref();
+        channel.is_some_and(|channel| channel.slug.is_some() && channel.slug == self.slug)
+    }
+
+    /// What a change does in the grid. There is nothing if its place is not
+    /// known: then the grid shows it after the answer of the server.
+    fn edit(&self, made: &Made, there: bool) -> Option<Edit> {
+        if !there {
+            return Some(Edit::Remove(made.item.key()));
+        }
+        let place = match self.block_order() {
+            BlockOrder::Channel if made.was => made.place.clone()?,
+            BlockOrder::Channel | BlockOrder::Newest => Where::Top,
+            BlockOrder::Oldest => Where::Bottom,
+        };
+        Some(Edit::Put(made.item.clone(), place))
     }
 
     pub(super) fn can_connect(&self, item: &Arc<Item>) -> Option<Arc<Item>> {
@@ -187,6 +333,11 @@ impl Browser {
                 Picked::Choice(choice, stay) => {
                     this.choose(choice.clone(), *stay, window, cx);
                 }
+                Picked::Remove(channel) => {
+                    if let Some((_, item)) = &this.links.picker {
+                        this.take_out(item.clone(), channel.clone(), cx);
+                    }
+                }
                 Picked::Nothing => this.close_palette(window, cx),
             },
         )
@@ -216,7 +367,7 @@ impl Browser {
                 .find(|channel| channel.slug.as_ref() == Some(&slug));
             there.extend(channel.map(|channel| channel.id));
         }
-        for made in self.links.made.iter().filter(|made| made.block == item.id) {
+        for made in self.links.of_item(item.key()) {
             let Some(channel) = &made.channel else {
                 continue;
             };
@@ -278,19 +429,20 @@ impl Browser {
                 (Some(old), Some(new)) => old.id == new.id,
                 _ => made.is_new && *made.title == *title,
             };
-            made.block == item.id && !made.there && same_channel
+            made.item.key() == item.key() && !made.there && same_channel
         };
         let mut old = self.links.made.iter().filter(|made| is_same(made));
         let unsure = old.any(|made| made.unsure);
-        let old = self.links.made.iter().filter(|made| is_same(made));
-        let old: Vec<u64> = old.map(|made| made.number).collect();
-        self.links.failed.retain(|failed| !old.contains(failed));
+        self.links.forget(is_same);
 
         self.links.next += 1;
         let number = self.links.next;
         self.links.made.push(Made {
             number,
-            block: item.id,
+            turn: 0,
+            item: item.clone(),
+            was: false,
+            place: None,
             is_new: channel.is_none(),
             born: None,
             channel,
@@ -326,46 +478,59 @@ impl Browser {
             },
         };
         let what = match made.channel {
+            Some(_) if made.was => "Put back into",
             Some(_) => "Connected to",
             None => "Created and connected to",
         };
         let text = format!("{what} {}", made.title);
+        let was = made.was;
         let link = Link {
             number,
-            block: made.block,
+            item: made.item.key(),
             to,
             check,
-            silent,
+            // The feed must not tell about an undo.
+            silent: silent || was,
         };
         self.engine.connect(link);
         self.show_link(number, true, cx);
-        self.tell_with(text, Some(Act::Undo), Some(UNDO_TIME), cx);
+        if was {
+            self.tell(text, cx);
+        } else {
+            self.tell_with(text, Some(Act::Undo), Some(UNDO_TIME), cx);
+        }
     }
 
     /// Changes what the user sees of a connection.
     fn show_link(&mut self, number: u64, there: bool, cx: &mut Context<Self>) {
+        self.links.turns += 1;
+        let turn = self.links.turns;
         let Some(made) = self.links.find(number).filter(|made| made.there != there) else {
             return;
         };
-        made.there = there;
-        let (block, channel) = (made.block, made.channel.clone());
+        (made.there, made.turn) = (there, turn);
+        let (key, channel) = (made.item.key(), made.channel.clone());
         if let Some(channel) = channel {
             let by = if there { 1 } else { -1 };
             if let Some(sidebar) = &self.sidebar {
                 sidebar.update(cx, |sidebar, cx| sidebar.add(channel.id, by, cx));
             }
-            self.viewer.update(cx, |viewer, cx| {
-                viewer.put_channel(block, &channel, there, cx);
-            });
+            if !key.is_channel {
+                self.viewer.update(cx, |viewer, cx| {
+                    viewer.put_channel(key.id, &channel, there, cx);
+                });
+            }
             self.find_recent();
         }
+        self.show_edits(cx);
         self.refresh_picker(cx);
         cx.notify();
     }
 
     /// The channels of the connections that are there, the last one first.
     fn find_recent(&mut self) {
-        let made = self.links.made.iter().rev().filter(|made| made.there);
+        let made = self.links.made.iter().rev();
+        let made = made.filter(|made| made.there && !made.was);
         let made = made.filter_map(|made| Some(made.channel.as_ref()?.id));
         let mut recent: Vec<u64> = Vec::new();
         for channel in made.chain(self.links.old.iter().copied()) {
@@ -379,12 +544,18 @@ impl Browser {
         }
     }
 
-    /// Takes back the last connection.
+    /// Takes back the last change.
     pub(super) fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
-        let last = self.links.made.iter().rev().find(|made| made.there);
-        match last.map(|made| made.number) {
-            Some(number) => self.unlink(number, cx),
-            None => self.tell("There is no new connection to undo", cx),
+        let made = self.links.made.iter();
+        let made = made.filter(|made| made.there != made.was);
+        let last = made.max_by_key(|made| made.turn);
+        match last.map(|made| (made.number, made.was)) {
+            Some((number, false)) => self.unlink(number, cx),
+            Some((number, true)) => {
+                self.links.failed.retain(|failed| *failed != number);
+                self.link(number, false, cx);
+            }
+            None => self.tell("There is no change to undo", cx),
         }
     }
 
@@ -396,10 +567,28 @@ impl Browser {
             true => format!("Removed from {}. The new channel stays.", made.title),
             false => format!("Removed from {}", made.title),
         };
+        let removal = made.channel.as_ref().filter(|_| made.was);
+        let removal = removal.and_then(|channel| {
+            Some(Removal {
+                number,
+                item: made.item.key(),
+                channel: channel.id,
+                slug: channel.slug.clone()?,
+            })
+        });
         self.links.failed.retain(|failed| *failed != number);
-        self.engine.disconnect(number);
+        let is_removal = removal.is_some();
+        match removal {
+            Some(removal) => self.engine.remove(removal),
+            None => self.engine.disconnect(number),
+        }
         self.show_link(number, false, cx);
-        self.tell(text, cx);
+        self.ask_search(false, cx);
+        if is_removal {
+            self.tell_with(text, Some(Act::Undo), Some(UNDO_TIME), cx);
+        } else {
+            self.tell(text, cx);
+        }
     }
 
     /// The answer to a connection.
@@ -430,13 +619,13 @@ impl Browser {
             return;
         };
         match result {
+            Linking::WasThere if made.was => self.settle(number, true, cx),
             Linking::Done => {
-                made.on_server = true;
-                self.look_again(number);
+                self.settle(number, true, cx);
                 self.offer_failed(cx);
             }
             Linking::WasThere => {
-                let (block, title) = (made.block, made.title.clone());
+                let (block, title) = (made.item.id, made.title.clone());
                 let channel = made.channel.clone();
                 self.show_link(number, false, cx);
                 self.links.made.retain(|made| made.number != number);
@@ -475,25 +664,37 @@ impl Browser {
         };
         match result {
             Ok(()) => {
-                made.on_server = false;
-                self.look_again(number);
+                self.settle(number, false, cx);
+                self.offer_failed(cx);
             }
             Err(refusal) => {
                 if made.on_server && !made.there {
                     self.show_link(number, true, cx);
+                    self.ask_search(false, cx);
                     self.fail(number, refusal, cx);
                 }
             }
         }
     }
 
-    /// The open channel has another list of blocks on the server.
-    fn look_again(&mut self, number: u64) {
+    /// The server has the change now. The open channel has another list of
+    /// blocks there, and the answers from before the change are old.
+    fn settle(&mut self, number: u64, there: bool, cx: &mut Context<Self>) {
+        let Some(made) = self.links.find(number) else {
+            return;
+        };
+        made.on_server = there;
         let made = self.links.made.iter().find(|made| made.number == number);
-        let channel = made.and_then(|made| made.channel.as_ref());
-        if channel.is_some_and(|channel| channel.slug.is_some() && channel.slug == self.slug) {
-            self.channel.mark_stale();
+        if let Some(made) = made.filter(|made| self.is_here(made)) {
+            match self.edit(made, there) {
+                Some(edit) => self.channel.commit(&edit),
+                None => self.channel.mark_stale(),
+            }
+            self.open = self.engine.renew();
         }
+        self.show_edits(cx);
+        self.ask_search(false, cx);
+        cx.notify();
     }
 
     pub(super) fn take_my_channels(
@@ -527,6 +728,7 @@ impl Browser {
         let mut made = made.filter(|made| failed.contains(&made.number));
         match (failed.len(), made.next()) {
             (1, Some(made)) if made.on_server => format!("Not removed from {}", made.title),
+            (1, Some(made)) if made.was => format!("Not put back into {}", made.title),
             (1, Some(made)) => format!("Not connected to {}", made.title),
             (count, _) => format!("{count} changes are not on Are.na"),
         }
@@ -956,6 +1158,208 @@ mod tests {
         give(&browser, Event::SignedOut, cx);
         assert!(rows(&browser, cx).is_empty());
         assert_eq!(note(&browser, cx).1, None);
+    }
+
+    const REMOVE: &str = if cfg!(target_os = "macos") {
+        "cmd-backspace"
+    } else {
+        "delete"
+    };
+
+    /// A channel of the user with three images, a channel and a text.
+    fn own_grid(cx: &mut TestAppContext) -> (Entity<Browser>, &mut VisualTestContext) {
+        let (browser, cx) = window(cx);
+        sign_in(&browser, cx);
+        paste("c3", cx);
+        let kinds = [
+            Kind::Image,
+            Kind::Image,
+            Kind::Image,
+            Kind::Channel,
+            Kind::Text,
+        ];
+        fill_kinds(&browser, &kinds, 5, 1, cx);
+        (browser, cx)
+    }
+
+    /// The numbers of the blocks in the grid.
+    fn ids(browser: &Entity<Browser>, cx: &mut VisualTestContext) -> Vec<u64> {
+        browser.read_with(cx, |b, _| {
+            let items = (0..b.channel.len()).filter_map(|index| b.channel.item(index));
+            items.map(|item| item.id).collect()
+        })
+    }
+
+    fn removed(
+        browser: &Entity<Browser>,
+        number: u64,
+        result: Result<(), Refusal>,
+        cx: &mut VisualTestContext,
+    ) {
+        give(browser, Event::Unlinked { number, result }, cx);
+    }
+
+    #[gpui::test]
+    fn a_key_removes_the_block_below_the_mouse(cx: &mut TestAppContext) {
+        let (browser, cx) = own_grid(cx);
+        hover("block-1", cx);
+        cx.simulate_keystrokes(REMOVE);
+        assert_eq!(ids(&browser, cx), [100, 102, 103, 104]);
+        assert_eq!(count(&browser, 3, cx), Some(0));
+        let wanted = ("Removed from Channel 3".to_owned(), Some(Act::Undo));
+        assert_eq!(note(&browser, cx), wanted);
+        let open = |cx: &mut VisualTestContext| browser.read_with(cx, |b, _| b.open);
+        let before = open(cx);
+        removed(&browser, 1, Ok(()), cx);
+        // The answers from before the change do not count, and the grid asks
+        // for its page again.
+        assert_ne!(open(cx), before);
+        assert_eq!(ids(&browser, cx), [100, 102, 103, 104]);
+        browser.read_with(cx, |b, _| assert_eq!(b.channel.wanted_pages(0..4), [1, 0]));
+
+        cx.simulate_keystrokes(UNDO);
+        assert_eq!(ids(&browser, cx), [100, 101, 102, 103, 104]);
+        assert_eq!(count(&browser, 3, cx), Some(1));
+        let back = ("Put back into Channel 3".to_owned(), None);
+        assert_eq!(note(&browser, cx), back);
+        // It is not one of the channels that the user connects to.
+        assert!(browser.read_with(cx, |b, _| b.links.recent.is_empty()));
+        answer(&browser, 1, None, Linking::Done, cx);
+        assert_eq!(ids(&browser, cx), [100, 101, 102, 103, 104]);
+        cx.simulate_keystrokes(UNDO);
+        assert_eq!(note(&browser, cx).0, "There is no change to undo");
+    }
+
+    #[gpui::test]
+    fn two_removals_go_back_in_their_order(cx: &mut TestAppContext) {
+        let (browser, cx) = own_grid(cx);
+        hover("block-1", cx);
+        // The next block comes below the mouse.
+        cx.simulate_keystrokes(REMOVE);
+        cx.simulate_keystrokes(REMOVE);
+        // This is a channel.
+        cx.simulate_keystrokes(REMOVE);
+        assert_eq!(ids(&browser, cx), [100, 104]);
+        removed(&browser, 1, Ok(()), cx);
+        let refused = Err(Refusal::Other("a reason".into()));
+        removed(&browser, 2, refused, cx);
+        assert_eq!(ids(&browser, cx), [100, 102, 104]);
+        let text = "Not removed from Channel 3: a reason";
+        assert_eq!(note(&browser, cx), (text.into(), Some(Act::TryAgain)));
+        press("act", cx);
+        assert_eq!(ids(&browser, cx), [100, 104]);
+        removed(&browser, 3, Ok(()), cx);
+        removed(&browser, 2, Ok(()), cx);
+        for _ in 0..3 {
+            cx.simulate_keystrokes(UNDO);
+        }
+        assert_eq!(ids(&browser, cx), [100, 101, 102, 103, 104]);
+        // The server does not take one of them back.
+        let fails = Linking::Failed(Refusal::NoConnection);
+        answer(&browser, 3, None, fails, cx);
+        assert_eq!(ids(&browser, cx), [100, 101, 102, 104]);
+        let text = "Not put back into Channel 3: no connection to Are.na";
+        assert_eq!(note(&browser, cx).0, text);
+    }
+
+    #[gpui::test]
+    fn the_menu_removes_from_an_own_channel(cx: &mut TestAppContext) {
+        let (browser, cx) = own_grid(cx);
+        let right_click = |name: &'static str, cx: &mut VisualTestContext| {
+            let at = cx.debug_bounds(name).expect(name).center();
+            cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+            cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+        };
+        right_click("block-3", cx);
+        assert!(cx.debug_bounds("connect").is_none());
+        press("remove", cx);
+        assert_eq!(ids(&browser, cx), [100, 101, 102, 104]);
+        // The channels of other people stay as they are.
+        paste("some-channel", cx);
+        fill_kinds(&browser, &[Kind::Image], 1, 1, cx);
+        right_click("block-0", cx);
+        assert!(cx.debug_bounds("connect").is_some());
+        assert!(cx.debug_bounds("remove").is_none());
+        cx.simulate_keystrokes("escape");
+        hover("block-0", cx);
+        cx.simulate_keystrokes(REMOVE);
+        let text = "You can remove blocks only from your own channels";
+        assert_eq!(note(&browser, cx).0, text);
+        assert_eq!(ids(&browser, cx), [100]);
+        // The change is still there when the channel opens again.
+        cx.simulate_keystrokes("escape");
+        let kinds = [Kind::Image, Kind::Image, Kind::Image, Kind::Channel];
+        fill_kinds(&browser, &kinds, 4, 1, cx);
+        assert_eq!(ids(&browser, cx), [100, 101, 102]);
+    }
+
+    #[gpui::test]
+    fn an_open_block_goes_out_and_the_next_one_shows(cx: &mut TestAppContext) {
+        let (browser, cx) = own_grid(cx);
+        open_first(&browser, cx);
+        let open = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let viewer = browser.read_with(cx, |b, _| b.viewer.clone());
+            viewer.read_with(cx, |viewer, _| viewer.id())
+        };
+        assert_eq!(open(cx), Some(100));
+        cx.simulate_keystrokes(REMOVE);
+        assert_eq!(open(cx), Some(101));
+        cx.simulate_keystrokes("right");
+        cx.simulate_keystrokes(REMOVE);
+        // The next one is a channel, so the text after it shows.
+        assert_eq!(open(cx), Some(104));
+        cx.simulate_keystrokes(REMOVE);
+        assert_eq!(open(cx), Some(101));
+        cx.simulate_keystrokes(REMOVE);
+        // Only the channel is there.
+        assert!(!browser.read_with(cx, |b, cx| b.block_is_open(cx)));
+        assert_eq!(ids(&browser, cx), [103]);
+        cx.simulate_keystrokes(UNDO);
+        assert_eq!(ids(&browser, cx), [101, 103]);
+    }
+
+    #[gpui::test]
+    fn the_panel_removes_a_block_from_a_channel(cx: &mut TestAppContext) {
+        let (browser, cx) = own_grid(cx);
+        hover("block-0", cx);
+        cx.simulate_keystrokes("k");
+        let channels = vec![5, 3];
+        let block = 100;
+        give(&browser, Event::MyChannelsWith { block, channels }, cx);
+        cx.simulate_input("channel 5");
+        assert_eq!(rows(&browser, cx)[0], "Channel 5 ✓");
+        // Enter must not remove it: the user can think that it is not there.
+        cx.simulate_keystrokes("enter");
+        assert_eq!(note(&browser, cx).0, "Already in Channel 5");
+        cx.simulate_keystrokes("alt-enter");
+        assert_eq!(note(&browser, cx).0, "Removed from Channel 5");
+        assert_eq!(rows(&browser, cx)[0], "Channel 5");
+        assert_eq!(ids(&browser, cx).len(), 5);
+        // A channel without the block has nothing to remove.
+        cx.simulate_keystrokes("alt-enter");
+        assert_eq!(last(&browser, cx), 1);
+        for _ in 0..9 {
+            cx.simulate_keystrokes("backspace");
+        }
+        cx.simulate_input("channel 3");
+        press("picker-remove", cx);
+        assert_eq!(ids(&browser, cx), [101, 102, 103, 104]);
+        assert_eq!(rows(&browser, cx)[0], "Channel 3");
+        // The user connects it again: it comes to the top.
+        cx.simulate_keystrokes("shift-enter");
+        assert_eq!(ids(&browser, cx), [100, 101, 102, 103, 104]);
+        removed(&browser, 1, Ok(()), cx);
+        removed(&browser, 2, Ok(()), cx);
+        answer(&browser, 3, None, Linking::Done, cx);
+        assert_eq!(ids(&browser, cx), [100, 101, 102, 103, 104]);
+        cx.simulate_keystrokes(UNDO);
+        assert_eq!(ids(&browser, cx), [101, 102, 103, 104]);
+        cx.simulate_keystrokes(UNDO);
+        assert_eq!(ids(&browser, cx), [100, 101, 102, 103, 104]);
+        assert!(rows(&browser, cx).contains(&"Channel 3 ✓".into()));
+        cx.simulate_keystrokes(UNDO);
+        assert_eq!(note(&browser, cx).0, "Put back into Channel 5");
     }
 
     #[gpui::test]

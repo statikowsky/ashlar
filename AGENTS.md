@@ -37,7 +37,10 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - `connect.rs` in the core sends the changes. One thread sends them, one after the other, so an undo never comes before its connection. The UI gives each change a number and shows it at once; `Linked` and `Unlinked` are the answers.
 - The API has no key against double requests. After a lost answer, and before a second try, ask the server first (`check`): a block must never be two times in a channel, and a channel must never exist two times. The tests in `engine.rs` prove this.
 - The list of the user's channels comes from the search of Are.na. It can be some seconds late after a change, and the rows of a page have the opposite order of `sort`. Thus `last_changed_first` sorts it, `Links::correct` keeps a new channel, `late_channel` looks more than one time, and the list comes two times after a change.
-- A connection that was there before (`WasThere`) is not ours: an undo must not remove it.
+- A connection that was there before (`WasThere`) is not ours: an undo must not remove it. Only `Removal`, which the user asks for by itself, removes such a connection. Its undo sends a `Link` with the same number, at the old position, and silent.
+- `Made::was` in `browser/connect.rs` says that the item was in the channel before, thus the change is a removal. `turn` is the order of the user's actions: use it, and not the order of `made`.
+- The grid shows a change before the server has it: `show_edits` gives the open `ChannelState` its `Edit`s. After the answer, `commit` makes the edit part of the data, and `Engine::renew` makes the answers from before the change old. Without that, a late page shows a removed block again.
+- A removed block also goes out of the local pages in all orders (`Store::take_out`) and out of the search (`Shared::hide`).
 - Never send a change that the user did not make in this moment: no retry in the background, and no change from before a sign-out.
 - `Links` in `browser/connect.rs` has what the user sees (`there`) and what the server said (`on_server`). The number of blocks of a channel in the sidebar is the number of the server plus this difference.
 - Writes have their own limit, separate from the reads (`Budget`).
@@ -115,7 +118,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - In a debug build, `ASHLAR_API` is the address of another server. A release build ignores it and uses the real Are.na.
 - Do not open a normal window in a test: it takes the owner's focus. Use `--ghost`, `--measure` or `--shot`.
 - A picture of the UI: `cargo run --features shots --target-dir target/shots -- <slug> --shot out.png`.
-- `--block 3` opens the third block, for a picture of the block view. `--search "text"` opens the search; it needs a token and local pages. `--block 3 --like` finds the images like the third block, and `--block 3 --show connect` opens the channels for it. `--play` also plays its file, without sound. `--click 168,24` and `--hover 224,24` use the mouse before the picture, for a menu or the note of a button.
+- `--block 3` opens the third block, for a picture of the block view. `--search "text"` opens the search; it needs a token and local pages. `--block 3 --like` finds the images like the third block, and `--block 3 --show connect` opens the channels for it. `--play` also plays its file, without sound. `--click 168,24` and `--hover 224,24` use the mouse before the picture, for a menu or the note of a button. `--menu 400,300` is a right click, and `--press cmd-z` is a key. The steps run in their order. These two can change channels, so they need `ASHLAR_API`.
 - A guest can send 30 API requests in a minute. Do not send requests in a loop.
 
 ## Rules for commits

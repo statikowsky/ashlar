@@ -15,8 +15,8 @@ use ashlar_core::{
     Account, ChannelInfo, ChannelState, Item, Kind, PER_PAGE, Thumb, ThumbKey, Visibility,
 };
 use gpui::{
-    Action, App, Entity, InputEvent as _, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent,
-    Pixels, Point, TouchPhase, Window,
+    Action, App, Entity, InputEvent as _, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PinchEvent, Pixels, Point, TouchPhase, Window,
 };
 
 use crate::browser::{Browser, MoreLikeThis};
@@ -446,10 +446,15 @@ fn print(name: &str, frames: &[f32], late: &[(usize, usize)]) {
     );
 }
 
+/// The time between two steps: the engine and the server answer in it.
+const STEP: Duration = Duration::from_millis(400);
+
 /// What happens before a picture.
 pub enum Step {
     Action(Box<dyn Action>),
-    Click(Point<Pixels>),
+    Click(Point<Pixels>, MouseButton),
+    /// A key, with the mouse at this place: the real mouse can move in between.
+    Press(Keystroke, Option<Point<Pixels>>),
     /// The mouse stays there until the note of a button shows.
     Hover(Point<Pixels>),
 }
@@ -457,29 +462,42 @@ pub enum Step {
 impl Step {
     /// Gives the time until the window shows the result.
     fn run(self, window: &mut Window, cx: &mut App) -> Duration {
-        let (position, clicks) = match self {
+        let (position, button) = match self {
             Self::Action(action) => {
                 window.dispatch_action(action, cx);
                 return Duration::ZERO;
             }
-            Self::Click(at) => (at, true),
-            Self::Hover(at) => (at, false),
+            Self::Press(key, at) => {
+                if let Some(position) = at {
+                    let event = MouseMoveEvent {
+                        position,
+                        ..Default::default()
+                    };
+                    window.dispatch_event(event.to_platform_input(), cx);
+                }
+                window.dispatch_keystroke(key, cx);
+                return STEP;
+            }
+            Self::Click(at, button) => (at, Some(button)),
+            Self::Hover(at) => (at, None),
         };
         let event = MouseMoveEvent {
             position,
             ..Default::default()
         };
         window.dispatch_event(event.to_platform_input(), cx);
-        if !clicks {
+        let Some(button) = button else {
             return Duration::from_secs(1);
-        }
+        };
         let event = MouseDownEvent {
+            button,
             position,
             click_count: 1,
             ..Default::default()
         };
         window.dispatch_event(event.to_platform_input(), cx);
         let event = MouseUpEvent {
+            button,
             position,
             click_count: 1,
             ..Default::default()

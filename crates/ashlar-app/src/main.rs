@@ -34,16 +34,16 @@ use std::time::Instant;
 
 use ashlar_core::{BlockOrder, ChannelOrder, Config, Engine, Event, links};
 use gpui::{
-    Action, App, AppContext as _, Bounds, Focusable as _, KeyBinding, Menu, MenuItem, Pixels,
-    Point, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
+    Action, App, AppContext as _, Bounds, Focusable as _, KeyBinding, Keystroke, Menu, MenuItem,
+    MouseButton, Pixels, Point, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
 };
 
 use crate::browser::{
     Back, Bottom, Browser, Connect, CopyImage, FilterChannel, JumpBack, JumpForward, MoreLikeThis,
     NextBlock, OpenPalette, OpenSearch, OpenSettings, OrderBlocks, OrderChannels, PageDown, PageUp,
-    Paste, PlayOrScroll, PreviousBlock, Quit, Refresh, ShowDataFolder, SignIn, SignOut, ToggleInfo,
-    TogglePlay, ToggleSidebar, ToggleSound, ToggleSync, Top, Undo, ZoomIn, ZoomOut, ZoomReset,
-    order_blocks, order_channels,
+    Paste, PlayOrScroll, PreviousBlock, Quit, Refresh, RemoveBlock, ShowDataFolder, SignIn,
+    SignOut, ToggleInfo, TogglePlay, ToggleSidebar, ToggleSound, ToggleSync, Top, Undo, ZoomIn,
+    ZoomOut, ZoomReset, order_blocks, order_channels,
 };
 
 use measure::Step;
@@ -67,7 +67,7 @@ macro_rules! main_key {
 const MODELS: &str = "https://github.com/statikowsky/ashlar-model/releases/download/v1";
 
 const USAGE: &str = "usage: ashlar [channel link or slug] [--show grid|sign-in|settings|commands|connect] \
-     [--search text] [--block number] [--play] [--like] [--click x,y] [--hover x,y] \
+     [--search text] [--block number] [--play] [--like] [--click x,y] [--menu x,y] [--hover x,y] [--press key] \
      [--ghost] [--measure] [--shot file.png]";
 
 /// What the window shows at the start, for pictures of the app.
@@ -98,7 +98,7 @@ struct Options {
     play: bool,
     /// Finds the images that look like this block, for a picture.
     like: bool,
-    /// What the mouse does before a picture.
+    /// What the mouse and the keys do before a picture.
     mouse: Vec<Step>,
 }
 
@@ -121,7 +121,24 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
             "--search" => options.search = Some(args.next().ok_or(USAGE)?),
             "--play" => options.play = true,
             "--like" => options.like = true,
-            "--click" => options.mouse.push(Step::Click(place(args.next())?)),
+            "--click" => {
+                let at = place(args.next())?;
+                options.mouse.push(Step::Click(at, MouseButton::Left));
+            }
+            "--menu" => {
+                let at = place(args.next())?;
+                options.mouse.push(Step::Click(at, MouseButton::Right));
+            }
+            "--press" => {
+                // GPUI wants a text that stays.
+                let key = args.next().ok_or(USAGE)?.leak();
+                let key = Keystroke::parse(key).map_err(|error| error.to_string())?;
+                let at = options.mouse.iter().rev().find_map(|step| match step {
+                    Step::Click(at, _) | Step::Hover(at) | Step::Press(_, Some(at)) => Some(*at),
+                    _ => None,
+                });
+                options.mouse.push(Step::Press(key, at));
+            }
             "--hover" => options.mouse.push(Step::Hover(place(args.next())?)),
             "--block" => {
                 let number = args.next().and_then(|number| number.parse().ok());
@@ -198,6 +215,7 @@ fn main() {
     });
     let (sender, events) = async_channel::unbounded();
     let mut config = Config::new(data_dir(options.measure));
+    let real = config.api.clone();
     config.eyes = eyes::of_system();
     config.models = MODELS.into();
     if cfg!(debug_assertions) {
@@ -207,6 +225,13 @@ fn main() {
         if let Ok(models) = std::env::var("ASHLAR_MODELS") {
             config.models = models;
         }
+    }
+    // These steps can change channels, and the token can be the real one.
+    let changes =
+        |step: &Step| matches!(step, Step::Press(..) | Step::Click(_, MouseButton::Right));
+    if config.api == real && options.mouse.iter().any(changes) {
+        eprintln!("ashlar: --press and --menu need ASHLAR_API, the address of a server for tests");
+        std::process::exit(2);
     }
     if !config.models.is_empty() {
         config.describer = describer::of_system();
@@ -268,7 +293,8 @@ fn commands(cx: &mut App) {
             MenuItem::action("Filter This Channel…", FilterChannel),
             MenuItem::action("More Like This Image", MoreLikeThis),
             MenuItem::action("Connect to a Channel…", Connect),
-            MenuItem::action("Undo the Last Connection", Undo),
+            MenuItem::action("Remove the Block from the Channel", RemoveBlock),
+            MenuItem::action("Undo the Last Change", Undo),
             MenuItem::action("Copy the Image", CopyImage),
         ]),
         Menu::new("View").items([
@@ -318,6 +344,13 @@ const ALL_DELETE: &str = if cfg!(target_os = "macos") {
     "cmd-backspace"
 } else {
     "ctrl-shift-backspace"
+};
+
+/// The key to remove a file in the system.
+const REMOVE: &str = if cfg!(target_os = "macos") {
+    "cmd-backspace"
+} else {
+    "delete"
 };
 
 const FIELD: Option<&str> = Some("Field");
@@ -374,10 +407,13 @@ fn shortcuts() -> Vec<KeyBinding> {
         KeyBinding::new("down", palette::Down, Some("Palette")),
         KeyBinding::new("enter", palette::Run, Some("Palette")),
         KeyBinding::new("shift-enter", picker::Stay, Some("Picker")),
+        KeyBinding::new("alt-enter", picker::Remove, Some("Picker")),
         KeyBinding::new("tab", picker::NextVisibility, Some("Picker")),
         KeyBinding::new("shift-tab", picker::PreviousVisibility, Some("Picker")),
         KeyBinding::new("k", Connect, Some("Grid")),
         KeyBinding::new("k", Connect, Some("Block")),
+        KeyBinding::new(REMOVE, RemoveBlock, Some("Grid")),
+        KeyBinding::new(REMOVE, RemoveBlock, Some("Block")),
         KeyBinding::new(main_key!("z"), Undo, Some("Grid")),
         KeyBinding::new(main_key!("z"), Undo, Some("Block")),
         KeyBinding::new(main_key!("z"), Undo, Some("Picker")),
@@ -554,10 +590,13 @@ mod tests {
         assert!(parse(&["--block", "0"]).is_err());
         assert!(parse(&["--play"]).unwrap().play);
         assert!(parse(&["--like"]).unwrap().like);
-        let mouse = parse(&["--hover", "1,2", "--click", "200,24.5"])
-            .unwrap()
-            .mouse;
-        assert!(matches!(mouse[..], [Step::Hover(_), Step::Click(at)] if at.y == px(24.5)));
+        let steps = ["--hover", "1,2", "--click", "200,24.5", "--press", "cmd-z"];
+        let mouse = parse(&steps).unwrap().mouse;
+        let [Step::Hover(_), Step::Click(at, _), Step::Press(_, before)] = mouse[..] else {
+            panic!("other steps");
+        };
+        assert_eq!((at.y, before), (px(24.5), Some(at)));
+        assert!(parse(&["--press"]).is_err());
         assert!(parse(&["--click", "7"]).is_err());
         let search = parse(&["--search", "dry wall"]).unwrap().search;
         assert_eq!(search.as_deref(), Some("dry wall"));

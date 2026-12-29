@@ -2,7 +2,7 @@
 
 A fast native [Are.na](https://www.are.na) client for macOS and Windows, in Rust with [GPUI](https://gpui.rs).
 
-Status: it shows your channels in a sidebar, each channel as a grid of blocks, and each block in the full window. It plays uploaded videos and sound files, and on macOS also videos from YouTube and Vimeo. It searches in all your channels, and connects blocks to them. It cannot add new blocks yet.
+Status: it shows your channels in a sidebar, each channel as a grid of blocks, and each block in the full window. It plays uploaded videos and sound files, and on macOS also videos from YouTube and Vimeo. It searches in all your channels, connects blocks to them and removes blocks. It cannot add new blocks yet.
 
 ## Run
 
@@ -51,7 +51,9 @@ K connects a block to your channels: the block below the mouse, the selected res
 
 - Type a part of the name, and press Enter. ⇧Enter connects the block and keeps the panel for more channels. The channels that you used last are at the top, and `✓ Connected` marks the channels that have the block.
 - A name that does not exist gives the row `New channel`. Tab selects who can see it: private (the start value), closed or public.
-- ⌘Z takes back the last connection, and then the ones before it. It goes back only to the start of the app, and it removes only connections that you made in Ashlar. A new channel stays.
+- To remove a block or a channel from one of your channels, right-click it and select `Remove from …`, or put the mouse on it and press ⌘⌫ (`Del` on Windows). In the panel, select a channel with `✓ Connected` and press ⌥Enter. The block stays on Are.na and in its other channels.
+
+- ⌘Z takes back the last change, and then the ones before it. It goes back only to the start of the app. A removed block goes back to its old place, but with a new date. A new channel stays.
 - The change shows at once. If Are.na does not accept it, it goes back, and a note tells the reason. Ashlar does not keep changes for later when there is no network.
 - The people who follow you see a new connection to a public or closed channel in their feed. `Show my connections in the feed` in the settings turns this off.
 
@@ -129,7 +131,8 @@ The terms of Are.na restrict automated downloads, so do not make this faster or 
 | ⌘L | More images like the open block or the selected result (macOS) |
 | ⌘C | Copy the image of the open block or of the selected result |
 | K | Connect the block below the mouse, the selected result or the open block to a channel |
-| ⌘Z | Take back the last connection |
+| ⌘⌫ (Windows: `Del`) | Remove the block below the mouse, the selected result or the open block from your channel |
+| ⌘Z | Take back the last connection or removal |
 | ↓ or Enter | In the search field: go to the first block |
 | ←, →, ↑, ↓ and Enter | In the results: select a block and open it |
 | ⌘, | Settings |

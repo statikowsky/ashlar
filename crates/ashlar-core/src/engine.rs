@@ -184,6 +184,8 @@ pub enum Event {
         block: u64,
         state: FileState,
     },
+    /// A page of a channel that is not open came: the search can find more.
+    Refreshed,
     /// The blocks that match, after [`Engine::search`].
     Results {
         number: u64,
@@ -224,6 +226,8 @@ pub(crate) struct Shared {
     pub(crate) reels: Reels,
     pub(crate) searches: Queue<SearchJob, 1>,
     index: Mutex<Index>,
+    /// The blocks that the user removes in this moment, with their channels.
+    hidden: Mutex<Vec<(Arc<str>, u64)>>,
     pub(crate) eyes: Option<Box<dyn Eyes>>,
     pub(crate) describer: Option<Box<dyn Describer>>,
     pub(crate) home: Option<Home>,
@@ -287,6 +291,7 @@ impl Engine {
             reels: Reels::new(players),
             searches: Queue::default(),
             index: Mutex::default(),
+            hidden: Mutex::default(),
             eyes: config.eyes,
             describer: config.describer,
             home,
@@ -495,7 +500,8 @@ impl Engine {
                 });
                 shared.arrange(&slug, order);
                 let pages = shared.store.pages(&order.key(&slug));
-                for (page, items) in pages.unwrap_or_default() {
+                let (pages, total) = close_gaps(pages.unwrap_or_default(), total);
+                for (page, items) in pages {
                     (shared.sink)(Event::Page {
                         open,
                         page,
@@ -508,6 +514,12 @@ impl Engine {
             }
         });
         open
+    }
+
+    /// The number for a channel that stays open after a change: the answers to
+    /// the requests from before the change are old.
+    pub fn renew(&self) -> u64 {
+        self.opens.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     /// Replaces the list of the pages to ask the server for.
@@ -547,6 +559,28 @@ impl Engine {
     }
 }
 
+/// After a removal, a local page is shorter than on the server. This moves the
+/// next items up, and gives the new total.
+fn close_gaps(pages: Vec<(u32, Vec<Item>)>, total: usize) -> (Vec<(u32, Vec<Item>)>, usize) {
+    let is_full = |(page, items): &(u32, Vec<Item>)| {
+        let start = (*page as usize - 1) * PER_PAGE;
+        items.len() >= PER_PAGE.min(total.saturating_sub(start))
+    };
+    if pages.iter().all(is_full) {
+        return (pages, total);
+    }
+    let last = total.div_ceil(PER_PAGE) as u32;
+    let is_complete = pages.iter().map(|(page, _)| *page).eq(1..=last);
+    let count = pages.iter().map(|(_, items)| items.len()).sum();
+    let runs = pages.chunk_by(|a, b| a.0 + 1 == b.0);
+    let runs = runs.flat_map(|run| {
+        let items: Vec<_> = run.iter().flat_map(|(_, items)| items).cloned().collect();
+        let pages: Vec<_> = items.chunks(PER_PAGE).map(<[Item]>::to_vec).collect();
+        (run[0].0..).zip(pages)
+    });
+    (runs.collect(), if is_complete { count } else { total })
+}
+
 fn spawn(
     shared: &Arc<Shared>,
     name: &str,
@@ -568,6 +602,22 @@ impl Shared {
         self.index
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    pub(crate) fn hidden(&self) -> Vec<(Arc<str>, u64)> {
+        let hidden = self.hidden.lock();
+        hidden.unwrap_or_else(|poison| poison.into_inner()).clone()
+    }
+
+    /// The search does not show this block of this channel while the server
+    /// removes it.
+    pub(crate) fn hide(&self, slug: &Arc<str>, block: u64, on: bool) {
+        let hidden = self.hidden.lock();
+        let mut hidden = hidden.unwrap_or_else(|poison| poison.into_inner());
+        hidden.retain(|(other, id)| (other, *id) != (slug, block));
+        if on {
+            hidden.push((slug.clone(), block));
+        }
     }
 
     pub(crate) fn wait_for_budget(&self) {
@@ -615,6 +665,8 @@ impl Shared {
             Err(error) => eprintln!("ashlar: the database is not deleted: {error}"),
         }
         *self.index() = Index::default();
+        let hidden = self.hidden.lock();
+        hidden.unwrap_or_else(|poison| poison.into_inner()).clear();
         self.opened.wipe();
         if let Err(error) = self.disk.wipe() {
             eprintln!("ashlar: the images are not deleted: {error}");
@@ -725,7 +777,17 @@ impl Shared {
         let key = order.key(slug);
         let etag = self.store.etag(&key, page).ok().flatten();
         match self.client.contents(slug, order, page, etag.as_deref()) {
-            Ok(Contents::NotModified) => Event::PageFresh { open, page },
+            // After a change, the UI does not always have this page.
+            Ok(Contents::NotModified) => match self.store.page(&key, page) {
+                Ok(Some(data)) => Event::Page {
+                    open,
+                    page,
+                    items: data.items,
+                    total: data.total,
+                    fresh: true,
+                },
+                _ => Event::PageFresh { open, page },
+            },
             Ok(Contents::New {
                 items,
                 total,
@@ -744,6 +806,18 @@ impl Shared {
             }
             Err(error) => Event::PageFailed { open, page, error },
         }
+    }
+
+    /// Gets a page of a channel that is not open, for the search.
+    pub(crate) fn fetch_page(&self, slug: &Arc<str>, page: u32) {
+        self.wait_for_budget();
+        self.fetch(&PageJob {
+            open: 0,
+            slug: slug.clone(),
+            order: BlockOrder::Channel,
+            page,
+        });
+        (self.sink)(Event::Refreshed);
     }
 
     /// Makes the local pages in this order from the pages in the order of the

@@ -160,11 +160,13 @@ impl Shared {
     }
 
     fn local_block(&self, job: &BlockJob) -> Option<Block> {
-        let page = self
-            .store
-            .raw_page(&job.order.key(&job.slug), job.page)
-            .ok()??;
-        block::find(&page, job.id)
+        let slug = job.order.key(&job.slug);
+        // After a change of the user, it can be on the page next to it.
+        let pages = [job.page, job.page + 1, job.page.saturating_sub(1)];
+        pages.into_iter().find_map(|page| {
+            let page = self.store.raw_page(&slug, page).ok()??;
+            block::find(&page, job.id)
+        })
     }
 
     /// The local page has the block, except after a change in the channel.

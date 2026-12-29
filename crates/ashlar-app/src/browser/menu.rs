@@ -11,7 +11,9 @@ use gpui::{
     MouseButton, Pixels, Point, SharedString, Task, Window, anchored, div, point, px,
 };
 
-use super::{Browser, Connect, CopyImage, OrderBlocks, OrderChannels, SignInPanel, Undo};
+use super::{
+    Browser, Connect, CopyImage, OrderBlocks, OrderChannels, RemoveBlock, SignInPanel, Undo,
+};
 use crate::theme::Theme;
 use crate::tools::key_for;
 
@@ -26,6 +28,8 @@ pub enum Menu {
         item: Arc<Item>,
         /// If the block has an image.
         image: Option<BlockJob>,
+        /// The user's channel that has it.
+        home: Option<Item>,
         at: Point<Pixels>,
     },
     /// The order of the user's channels, below this button.
@@ -93,10 +97,17 @@ impl Note {
 impl Browser {
     pub(super) fn open_menu(&mut self, index: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
         let image = self.image_of(index);
+        let home = self.home_of(index, cx);
         let item = self.list().item(index);
-        let item = item.filter(|item| image.is_some() || self.can_connect(item).is_some());
+        let item = item
+            .filter(|item| image.is_some() || home.is_some() || self.can_connect(item).is_some());
         let item = item.cloned();
-        self.menu = item.map(|item| Menu::Block { item, image, at });
+        self.menu = item.map(|item| Menu::Block {
+            item,
+            image,
+            home,
+            at,
+        });
         cx.notify();
     }
 
@@ -187,7 +198,7 @@ impl Browser {
     ) -> Option<impl IntoElement + use<>> {
         let menu = self.menu.as_ref()?;
         let (over, muted) = (theme.selected, theme.text_muted);
-        let line = |id: &'static str, name: &'static str| {
+        let line = |id: &'static str, name: SharedString| {
             div()
                 .id(id)
                 .debug_selector(|| id.into())
@@ -197,16 +208,16 @@ impl Browser {
                 .gap_2()
                 .cursor_pointer()
                 .hover(move |style| style.bg(over))
-                .child(div().flex_1().child(name))
+                .child(div().flex_1().min_w_0().truncate().child(name))
         };
         let key = |action: &dyn Action| {
             let key = key_for(action, cx);
             key.map(|key| div().pl_4().text_color(muted).child(key))
         };
         // The order that is on has a mark.
-        let order = |id, name, on: bool, action: Box<dyn Action>| {
+        let order = |id, name: &'static str, on: bool, action: Box<dyn Action>| {
             let mark = div().w(px(12.0)).children(on.then_some("✓"));
-            line(id, name)
+            line(id, name.into())
                 .flex_row_reverse()
                 .child(mark)
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -217,9 +228,14 @@ impl Browser {
                 .into_any_element()
         };
         let (place, lines): (_, Vec<AnyElement>) = match menu {
-            Menu::Block { item, image, at } => {
+            Menu::Block {
+                item,
+                image,
+                home,
+                at,
+            } => {
                 let connect = self.can_connect(item).map(|_| {
-                    line("connect", "Connect…")
+                    line("connect", "Connect…".into())
                         .children(key(&Connect))
                         .on_click(
                             cx.listener(|this, _, window, cx| this.connect(&Connect, window, cx)),
@@ -227,17 +243,24 @@ impl Browser {
                         .into_any_element()
                 });
                 let copy = image.as_ref().map(|_| {
-                    line("copy-image", "Copy image")
+                    line("copy-image", "Copy image".into())
                         .children(key(&CopyImage))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.copy_image(&CopyImage, window, cx);
                         }))
                         .into_any_element()
                 });
-                (
-                    anchored().position(*at),
-                    connect.into_iter().chain(copy).collect(),
-                )
+                let remove = home.as_ref().map(|home| {
+                    let title = home.title.as_deref().unwrap_or_default();
+                    line("remove", format!("Remove from {title}").into())
+                        .children(key(&RemoveBlock))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.remove_block(&RemoveBlock, window, cx);
+                        }))
+                        .into_any_element()
+                });
+                let lines = connect.into_iter().chain(copy).chain(remove);
+                (anchored().position(*at), lines.collect())
             }
             Menu::Channels(button) => {
                 let lines = ChannelOrder::ALL.map(|it| {
@@ -267,6 +290,7 @@ impl Browser {
         let list = div()
             .py_1()
             .min_w(px(180.0))
+            .max_w(px(360.0))
             .bg(theme.sidebar)
             .border_1()
             .border_color(theme.line_hover)
@@ -326,6 +350,7 @@ impl Browser {
         self.channel = self.channel.emptied();
         self.message = None;
         self.open_slug();
+        self.show_edits(cx);
         self.start_list(0.0);
         cx.notify();
     }

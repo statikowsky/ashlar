@@ -14,7 +14,7 @@ use flate2::write::GzEncoder;
 use rusqlite::{Connection, OptionalExtension, Result, params};
 
 use crate::PER_PAGE;
-use crate::model::{self, Account, ChannelInfo, Item};
+use crate::model::{self, Account, ChannelInfo, Item, Key};
 use crate::order::{BlockOrder, ChannelOrder};
 use crate::sight::Sight;
 use crate::thumbs::ThumbKey;
@@ -276,6 +276,54 @@ impl Store {
             )?;
         }
         change.commit()
+    }
+
+    /// The number of the connection between an item and a channel, from the
+    /// local pages.
+    pub(crate) fn connection(&self, slug: &str, item: Key) -> Result<Option<u64>> {
+        for order in BlockOrder::ALL {
+            let key = order.key(slug);
+            for (page, items) in self.pages(&key)? {
+                if items.iter().any(|other| other.key() == item)
+                    && let Some(raw) = self.raw_page(&key, page)?
+                    && let Some(connection) = model::find_connection(&raw, item)
+                {
+                    return Ok(Some(connection));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Removes an item from the local pages of a channel, in each order. The
+    /// page is then shorter, until the server gives it again. Gives the page
+    /// that had it, in the order of the channel.
+    pub(crate) fn take_out(&self, session: u64, slug: &str, item: Key) -> Result<Option<u32>> {
+        let mut place = None;
+        for order in BlockOrder::ALL {
+            let key = order.key(slug);
+            for (page, mut items) in self.pages(&key)? {
+                if items.iter().all(|other| other.key() != item) {
+                    continue;
+                }
+                if order == BlockOrder::Channel {
+                    place = Some(page);
+                }
+                items.retain(|other| other.key() != item);
+                let raw = self.raw_page(&key, page)?;
+                let raw = raw.and_then(|raw| model::without(&raw, item));
+                let (items, raw) = (json(&items)?, raw.map(|raw| pack(&raw)).transpose()?);
+                if let Some(db) = self.db_in(session) {
+                    db.execute(
+                        "UPDATE pages SET items = ?3, raw = ?4, etag = NULL
+                         WHERE slug = ?1 AND page = ?2",
+                        params![key, page, items, raw],
+                    )?;
+                    self.changes.fetch_add(1, Ordering::AcqRel);
+                }
+            }
+        }
+        Ok(place)
     }
 
     /// The cached list of the user's channels.
@@ -945,6 +993,54 @@ mod tests {
         store.wipe().unwrap();
         store.set_block_order(0, "a", BlockOrder::Newest).unwrap();
         assert!(store.block_orders().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_item_goes_out_of_the_local_pages() {
+        let store = Store::in_memory().unwrap();
+        // A channel and a block with the same number.
+        let raw = |number: u64| {
+            format!(
+                r#"{{"meta":{{"total_count":4}},"data":[
+                {{"id":1,"type":"Channel","connection":{{"id":{number}}}}},
+                {{"id":1,"type":"Text","title":"\u00e9","connection":{{"id":{}}}}},{{"id":2}}]}}"#,
+                number + 1
+            )
+        };
+        for (slug, page, number) in [("a", 2, 70), ("a@created_at_asc", 1, 70), ("b", 1, 90)] {
+            let raw = raw(number);
+            let (items, total) = model::parse_page(raw.as_bytes()).unwrap();
+            let data = CachedPage {
+                etag: Some("tag".into()),
+                items,
+                total,
+            };
+            // A channel with two pages.
+            let data = CachedPage { total: 60, ..data };
+            store
+                .save_page(0, slug, page, &data, raw.as_bytes())
+                .unwrap();
+        }
+        let block = Key::block(1);
+        assert_eq!(store.connection("a", block).unwrap(), Some(71));
+        assert_eq!(store.connection("c", block).unwrap(), None);
+        let changes = store.changes();
+        assert_eq!(store.take_out(0, "a", block).unwrap(), Some(2));
+        assert!(store.changes() > changes);
+        for slug in ["a", "a@created_at_asc"] {
+            let page = store.pages(slug).unwrap().remove(0);
+            let ids: Vec<_> = page.1.iter().map(|item| item.id).collect();
+            assert_eq!(ids, [1, 2]);
+            assert_eq!(store.etag(slug, page.0).unwrap(), None);
+            let raw = store.raw_page(slug, page.0).unwrap().unwrap();
+            let (items, total) = model::parse_page(&raw).unwrap();
+            assert_eq!((items, total), (page.1, 4));
+        }
+        assert_eq!(store.connection("a", block).unwrap(), None);
+        assert_eq!(store.connection("b", block).unwrap(), Some(91));
+        // After a sign-out, nothing changes.
+        assert_eq!(store.take_out(9, "b", block).unwrap(), Some(1));
+        assert_eq!(store.connection("b", block).unwrap(), Some(91));
     }
 
     #[test]

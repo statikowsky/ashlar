@@ -17,7 +17,7 @@ use ashlar_core::channel::INFO_PAGE;
 use ashlar_core::grid::{Bands, Grid, load_order};
 use ashlar_core::{
     Account, Block, BlockJob, BlockOrder, ChannelOrder, ChannelState, Engine, Event, FileState,
-    Item, Kind, Original, Originals, PER_PAGE, Sight, Sights, SyncState, ThumbJob, ThumbKey, links,
+    Item, Kind, Original, Originals, Sight, Sights, SyncState, ThumbJob, ThumbKey, links,
     sync::Part,
 };
 use async_channel::Receiver;
@@ -76,6 +76,7 @@ actions!(
         FilterChannel,
         MoreLikeThis,
         CopyImage,
+        RemoveBlock,
         Connect,
         Undo,
         ToggleSilent,
@@ -380,6 +381,7 @@ impl Browser {
         self.leave_block(cx);
         self.select_in_sidebar(cx);
         self.channel = ChannelState::default();
+        self.show_edits(cx);
         self.message = None;
         self.start_list(visit.scroll);
         if let Some(search) = &self.search {
@@ -589,6 +591,7 @@ impl Browser {
                 self.set_channels(channels, cx);
                 self.ask_search(false, cx);
             }
+            Event::Refreshed => self.ask_search(false, cx),
             Event::Results { number, results } => self.take_results(number, results, cx),
             Event::Sync(sync) => self.set_sync(sync, cx),
             Event::Sights(sights) => self.set_sights(sights, cx),
@@ -996,7 +999,7 @@ impl Browser {
         BlockJob {
             slug: self.slug.clone().unwrap_or_default(),
             order: self.block_order(),
-            page: (index / PER_PAGE) as u32 + 1,
+            page: self.channel.page_of(index),
             id: item.id,
         }
     }
@@ -1349,6 +1352,9 @@ impl Browser {
         }
         if self.item_to_connect(None, cx).is_some() {
             commands.insert(0, ("Connect to a Channel…", Box::new(Connect)));
+        }
+        if self.item_to_remove(None, cx).is_some() {
+            commands.insert(0, ("Remove from the Channel", Box::new(RemoveBlock)));
         }
         if self.image_to_copy(cx).is_some() {
             commands.insert(0, ("Copy the Image", Box::new(CopyImage)));
@@ -2211,6 +2217,7 @@ impl Render for Browser {
             .on_action(cx.listener(Self::more_like_this))
             .on_action(cx.listener(Self::copy_image))
             .on_action(cx.listener(Self::connect))
+            .on_action(cx.listener(Self::remove_block))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::order_channels))
             .on_action(cx.listener(Self::order_blocks))
@@ -2326,6 +2333,7 @@ pub fn keep_keys(view: &gpui::NativeView) {
     view.reserve_action::<FilterChannel>();
     view.reserve_action::<MoreLikeThis>();
     view.reserve_action::<Connect>();
+    view.reserve_action::<RemoveBlock>();
     view.reserve_action::<Undo>();
 }
 
@@ -2360,7 +2368,7 @@ pub fn button(
 #[cfg(all(test, feature = "shots"))]
 mod tests {
     use super::*;
-    use ashlar_core::{ChannelInfo, Config, Visibility};
+    use ashlar_core::{ChannelInfo, Config, PER_PAGE, Visibility};
     use gpui::{ClipboardItem, Modifiers, TestAppContext, VisualTestContext, size};
 
     const MAIN_KEY: &str = if cfg!(target_os = "macos") {

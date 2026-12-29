@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::PER_PAGE;
-use crate::model::{ChannelInfo, Item, Kind};
+use crate::model::{ChannelInfo, Item, Key};
 
 /// The page number that stands for the channel's own data.
 pub const INFO_PAGE: u32 = 0;
@@ -25,10 +25,83 @@ impl Page {
     }
 }
 
+/// Where an item goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Where {
+    Top,
+    Bottom,
+    /// Directly after the first one of these that is here: the ones that were
+    /// above it, the nearest one first. `all` is true when there were no
+    /// others. Then the item goes to the top if none of them is here.
+    Below {
+        above: Vec<Key>,
+        all: bool,
+    },
+}
+
+/// The place of an item needs this number of the ones above it, because the
+/// user can remove them too.
+const ABOVE: usize = 32;
+
+/// A change that the user sees, and that the server does not have now.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Edit {
+    Remove(Key),
+    Put(Arc<Item>, Where),
+}
+
+/// A place in the grid.
+#[derive(Clone)]
+struct Slot {
+    item: Option<Arc<Item>>,
+    /// The place on the server. A new item has none.
+    place: Option<usize>,
+}
+
+impl Edit {
+    fn apply(&self, slots: &mut Vec<Slot>) {
+        let find = |slots: &[Slot], key: Key| {
+            let is = |slot: &Slot| slot.item.as_ref().is_some_and(|item| item.key() == key);
+            slots.iter().position(is)
+        };
+        match self {
+            Self::Remove(key) => {
+                if let Some(index) = find(slots, *key) {
+                    slots.remove(index);
+                }
+            }
+            Self::Put(item, to) => {
+                // The server can have it already.
+                if find(slots, item.key()).is_some() {
+                    return;
+                }
+                let index = match to {
+                    Where::Top => Some(0),
+                    Where::Bottom => Some(slots.len()),
+                    Where::Below { above, all } => {
+                        let above = above.iter().find_map(|key| find(slots, *key));
+                        above.map(|index| index + 1).or(all.then_some(0))
+                    }
+                };
+                // The other one can be on a page that is not here.
+                if let Some(index) = index {
+                    let item = Some(item.clone());
+                    slots.insert(index, Slot { item, place: None });
+                }
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct ChannelState {
     pub info: Option<ChannelInfo>,
+    /// The items as the server has them.
     items: Vec<Option<Arc<Item>>>,
+    edits: Vec<Edit>,
+    /// The items with the edits. Usually there are no edits, and then this is
+    /// nothing.
+    shown: Option<Vec<Slot>>,
     /// Index 0 is [`INFO_PAGE`]; the content pages start at 1.
     pages: Vec<Page>,
 }
@@ -48,31 +121,105 @@ impl ChannelState {
             info: self.info.clone(),
             items: vec![None; self.items.len()],
             pages: self.pages.first().copied().into_iter().collect(),
+            ..Self::default()
         }
     }
 
+    /// Shows the items with these changes.
+    pub fn set_edits(&mut self, edits: Vec<Edit>) {
+        if self.edits != edits {
+            self.edits = edits;
+            self.edit();
+        }
+    }
+
+    /// The server has this change now, so all pages can be different there.
+    pub fn commit(&mut self, edit: &Edit) {
+        let mut slots = self.slots();
+        edit.apply(&mut slots);
+        self.items = slots.into_iter().map(|slot| slot.item).collect();
+        self.mark_stale();
+        self.edit();
+    }
+
+    fn slots(&self) -> Vec<Slot> {
+        let items = self.items.iter().cloned().enumerate();
+        let slots = items.map(|(place, item)| Slot {
+            item,
+            place: Some(place),
+        });
+        slots.collect()
+    }
+
+    fn edit(&mut self) {
+        self.shown = (!self.edits.is_empty()).then(|| {
+            let mut slots = self.slots();
+            self.edits.iter().for_each(|edit| edit.apply(&mut slots));
+            slots
+        });
+    }
+
     pub fn len(&self) -> usize {
-        self.items.len()
+        self.shown.as_ref().map_or(self.items.len(), Vec::len)
     }
 
     pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
+        self.len() == 0
     }
 
     pub fn item(&self, index: usize) -> Option<&Arc<Item>> {
-        self.items.get(index)?.as_ref()
+        match &self.shown {
+            Some(slots) => slots.get(index)?.item.as_ref(),
+            None => self.items.get(index)?.as_ref(),
+        }
+    }
+
+    /// Where the item is, if it is here.
+    pub fn find(&self, key: Key) -> Option<usize> {
+        (0..self.len()).find(|&index| self.item(index).is_some_and(|item| item.key() == key))
+    }
+
+    /// The place of an item for the case that it goes away and comes back.
+    pub fn place_of(&self, key: Key) -> Option<Where> {
+        let is = |item: &&Arc<Item>| item.key() == key;
+        // The server has also the ones that go away in this moment.
+        let on_server = self
+            .items
+            .iter()
+            .position(|item| item.iter().any(|item| is(&item)));
+        let above: Vec<_> = match on_server {
+            Some(index) => self.items[..index].iter().map(Option::as_ref).collect(),
+            None => (0..self.find(key)?).map(|index| self.item(index)).collect(),
+        };
+        let count = above.len();
+        let near = above.into_iter().rev().take(ABOVE);
+        let above: Vec<_> = near.map_while(|item| Some(item?.key())).collect();
+        let all = above.len() == count;
+        Some(Where::Below { above, all })
     }
 
     /// Where the block is now, if it is not at `index`.
     pub fn moved(&self, id: u64, index: usize) -> Option<usize> {
-        let is = |item: &Option<Arc<Item>>| {
-            let item = item.as_ref();
-            item.is_some_and(|item| item.id == id && item.kind != Kind::Channel)
-        };
-        if self.items.get(index).is_some_and(is) {
+        let key = Key::block(id);
+        if self.item(index).is_some_and(|item| item.key() == key) {
             return None;
         }
-        self.items.iter().position(is)
+        self.find(key)
+    }
+
+    /// The place on the server. A new item has the place of the one before it.
+    fn place(&self, index: usize) -> usize {
+        let slots = self.shown.as_ref().and_then(|slots| slots.get(..=index));
+        let place = slots.and_then(|slots| slots.iter().rev().find_map(|slot| slot.place));
+        place.unwrap_or(match self.shown {
+            Some(_) => index.min(self.items.len().saturating_sub(1)),
+            None => index,
+        })
+    }
+
+    /// The number of the page that has the item.
+    pub fn page_of(&self, index: usize) -> u32 {
+        (self.place(index) / PER_PAGE) as u32 + 1
     }
 
     /// True after the server or the cache gave the first content.
@@ -95,6 +242,7 @@ impl ChannelState {
         }
         self.info = Some(info);
         self.page(INFO_PAGE).fresh |= fresh;
+        self.edit();
     }
 
     /// `page` starts at 1.
@@ -108,6 +256,7 @@ impl ChannelState {
             *slot = Some(Arc::new(item));
         }
         self.page(page).fresh |= fresh;
+        self.edit();
     }
 
     pub fn mark_fresh(&mut self, page: u32) {
@@ -126,8 +275,9 @@ impl ChannelState {
 
     /// The pages to ask the server for, the most important one first.
     pub fn wanted_pages(&self, visible: Range<usize>) -> Vec<u32> {
-        let first = visible.start / PER_PAGE + 1;
-        let last = visible.end.saturating_sub(1).max(visible.start) / PER_PAGE + 1;
+        let page = |index: usize| self.place(index) / PER_PAGE + 1;
+        let first = page(visible.start);
+        let last = page(visible.end.saturating_sub(1).max(visible.start));
         let count = self.items.len().div_ceil(PER_PAGE).max(1);
         (first..=last)
             .chain([INFO_PAGE as usize, last + 1])
@@ -141,6 +291,7 @@ impl ChannelState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Kind;
 
     fn items(ids: Range<u64>) -> Vec<Item> {
         ids.map(|id| Item {
@@ -202,6 +353,107 @@ mod tests {
         assert_eq!(channel.moved(3, 3), None);
         assert_eq!(channel.moved(3, 7), Some(3));
         assert_eq!(channel.moved(99, 3), None);
+    }
+
+    fn ids(channel: &ChannelState) -> Vec<Option<u64>> {
+        let items = (0..channel.len()).map(|index| channel.item(index));
+        items.map(|item| item.map(|item| item.id)).collect()
+    }
+
+    #[test]
+    fn the_user_sees_a_change_before_the_server() {
+        let mut channel = ChannelState::default();
+        channel.put_page(1, items(0..50), 51, true);
+        channel.put_page(2, items(50..51), 51, true);
+        let old = ids(&channel);
+        let item = channel.item(49).unwrap().clone();
+        let remove = Edit::Remove(Key::block(49));
+        channel.set_edits(vec![remove.clone()]);
+        assert_eq!((channel.len(), channel.find(Key::block(49))), (50, None));
+        // The last block is on the second page of the server.
+        assert_eq!((channel.item(49).unwrap().id, channel.page_of(49)), (50, 2));
+        assert_eq!((channel.page_of(48), channel.moved(50, 50)), (1, Some(49)));
+        // A page from before the change does not bring it back.
+        channel.put_page(1, items(0..50), 51, true);
+        assert_eq!(channel.len(), 50);
+
+        // The user takes it back, or the server refuses it.
+        let back = Edit::Put(item, channel.place_of(Key::block(49)).unwrap());
+        channel.set_edits(vec![remove.clone(), back.clone()]);
+        assert_eq!(ids(&channel), old);
+        assert_eq!(channel.page_of(49), 1);
+        channel.set_edits(Vec::new());
+        assert_eq!(ids(&channel), old);
+
+        // The server has the first change, and then the second one.
+        channel.set_edits(vec![remove.clone(), back.clone()]);
+        channel.commit(&remove);
+        channel.set_edits(vec![back.clone()]);
+        assert_eq!(ids(&channel), old);
+        assert_eq!(channel.wanted_pages(0..51), [1, 0]);
+        channel.commit(&back);
+        channel.set_edits(Vec::new());
+        assert_eq!(ids(&channel), old);
+        assert_eq!(channel.wanted_pages(0..51), [1, 2, 0]);
+    }
+
+    #[test]
+    fn a_new_item_has_a_place() {
+        let mut channel = ChannelState::default();
+        let item = |id: u64| Arc::new(items(id..id + 1).remove(0));
+        // An empty channel.
+        channel.set_edits(vec![Edit::Put(item(9), Where::Top)]);
+        assert_eq!((channel.len(), channel.page_of(0)), (1, 1));
+        assert_eq!(channel.wanted_pages(0..1), [1, 0]);
+        channel.put_page(1, items(0..2), 2, true);
+        assert_eq!(ids(&channel), [Some(9), Some(0), Some(1)]);
+        let below = |ids: &[u64], all| Where::Below {
+            above: ids.iter().copied().map(Key::block).collect(),
+            all,
+        };
+        channel.set_edits(vec![
+            Edit::Put(item(8), Where::Bottom),
+            Edit::Put(item(7), below(&[99, 0], true)),
+            // It is not here, or it is here already.
+            Edit::Put(item(6), below(&[99], false)),
+            Edit::Put(item(1), Where::Top),
+            Edit::Remove(Key::block(99)),
+            // A channel with the number of a block.
+            Edit::Remove(Key {
+                id: 0,
+                is_channel: true,
+            }),
+        ]);
+        assert_eq!(ids(&channel), [0, 7, 1, 8].map(Some));
+    }
+
+    #[test]
+    fn items_come_back_next_to_each_other() {
+        let mut channel = ChannelState::default();
+        channel.put_page(1, items(0..5), 5, true);
+        let keys = [0, 1, 2].map(Key::block);
+        let places = keys.map(|key| channel.place_of(key).unwrap());
+        let edits = [2, 0, 1].map(|index| {
+            let item = channel.item(index).unwrap().clone();
+            Edit::Put(item, places[index].clone())
+        });
+        keys.iter()
+            .for_each(|key| channel.commit(&Edit::Remove(*key)));
+        assert_eq!(ids(&channel), [3, 4].map(Some));
+        for count in 1..=3 {
+            channel.set_edits(edits[..count].to_vec());
+            let mut wanted: Vec<_> = [2, 0, 1][..count].iter().map(|id| Some(*id)).collect();
+            wanted.sort_unstable();
+            wanted.extend([Some(3), Some(4)]);
+            assert_eq!(ids(&channel), wanted);
+        }
+        // A page above it is not here.
+        channel.set_edits(Vec::new());
+        channel.put_page(2, items(50..52), 52, true);
+        let place = channel.place_of(Key::block(51)).unwrap();
+        let above = vec![Key::block(50)];
+        assert_eq!(place, Where::Below { above, all: false });
+        assert_eq!(channel.place_of(Key::block(99)), None);
     }
 
     #[test]

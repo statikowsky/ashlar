@@ -608,6 +608,8 @@ pub(crate) struct Index {
     /// What the images show, in the numbers of the model.
     scenes: HashMap<ThumbKey, Option<Print>>,
     words: HashMap<ThumbKey, String>,
+    /// The blocks that the user removes in this moment, with their channels.
+    hidden: Vec<(Arc<str>, u64)>,
 }
 
 impl Index {
@@ -741,6 +743,9 @@ impl Index {
         for channel in &self.channels {
             for page in &channel.pages {
                 for entry in &page.entries {
+                    if self.hides(channel, entry) {
+                        continue;
+                    }
                     let seen = entry.image.and_then(|image| self.words.get(&image));
                     let seen = seen.map_or("", String::as_str);
                     let Some(mut rank) = entry.matches(&parts, channel, seen) else {
@@ -803,6 +808,11 @@ impl Index {
         }
     }
 
+    fn hides(&self, channel: &Channel, entry: &Entry) -> bool {
+        let is = |(slug, id): &(Arc<str>, u64)| *id == entry.item.id && *slug == channel.slug;
+        self.hidden.iter().any(is)
+    }
+
     /// The images that can show the text with these numbers, the best one
     /// first. The words do not count here, but all filters do. The second
     /// result is the best likeness, also of images that do not pass a filter.
@@ -819,7 +829,7 @@ impl Index {
                     };
                     let likeness = print.alike(scene);
                     best = best.max(likeness);
-                    if likeness < COULD_SHOW {
+                    if likeness < COULD_SHOW || self.hides(channel, entry) {
                         continue;
                     }
                     let seen = self.words.get(&image).map_or("", String::as_str);
@@ -940,8 +950,12 @@ impl Shared {
     pub(crate) fn work_on_searches(&self) {
         loop {
             let SearchJob { number, query } = self.searches.next(0);
-            if let Err(error) = self.index().refresh(&self.store, self.versions()) {
-                eprintln!("ashlar: the search has old data: {error}");
+            {
+                let mut index = self.index();
+                if let Err(error) = index.refresh(&self.store, self.versions()) {
+                    eprintln!("ashlar: the search has old data: {error}");
+                }
+                index.hidden = self.hidden();
             }
             let like = query.like.as_ref().and_then(|item| item.thumb.as_ref());
             let like = like.and_then(|thumb| self.print_of(&thumb.url));

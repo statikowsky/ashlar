@@ -176,6 +176,9 @@ pub fn key_for(action: &dyn Action, cx: &App) -> Option<String> {
         "down" => "↓".into(),
         "escape" => "Esc".into(),
         "space" => "Space".into(),
+        "backspace" if cfg!(target_os = "macos") => "⌫".into(),
+        "backspace" => "Backspace".into(),
+        "delete" => "Del".into(),
         key => key.to_uppercase(),
     });
     Some(name)
@@ -184,18 +187,21 @@ pub fn key_for(action: &dyn Action, cx: &App) -> Option<String> {
 #[cfg(all(test, feature = "shots"))]
 mod tests {
     use super::*;
-    use crate::browser::{Back, NextBlock, OpenPalette, ShowDataFolder, ToggleSidebar};
+    use crate::browser::{
+        Back, NextBlock, OpenPalette, RemoveBlock, ShowDataFolder, ToggleSidebar,
+    };
     use gpui::TestAppContext;
 
     #[gpui::test]
     fn the_notes_have_the_names_of_the_keys(cx: &mut TestAppContext) {
         cx.update(crate::commands);
         let key = |action: &dyn Action| cx.update(|cx| key_for(action, cx));
-        let (sidebar, commands) = if cfg!(target_os = "macos") {
-            ("⌘B", "⇧⌘P")
+        let (sidebar, commands, remove) = if cfg!(target_os = "macos") {
+            ("⌘B", "⇧⌘P", "⌘⌫")
         } else {
-            ("Ctrl+B", "Ctrl+Shift+P")
+            ("Ctrl+B", "Ctrl+Shift+P", "Del")
         };
+        assert_eq!(key(&RemoveBlock).as_deref(), Some(remove));
         assert_eq!(key(&ToggleSidebar).as_deref(), Some(sidebar));
         assert_eq!(key(&OpenPalette).as_deref(), Some(commands));
         assert_eq!(key(&Back).as_deref(), Some("Esc"));
