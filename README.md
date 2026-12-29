@@ -58,6 +58,15 @@ The buttons below the field select a type, a channel, a shape and a color. You c
 
 Accents and capital letters do not matter: `casa` finds `Čaša`. A block that is in more than one of your channels shows once, with the number of the other channels.
 
+### Search in images
+
+On macOS, Ashlar can also look into the images. Both options are in the settings, and they are off at the start:
+
+- `Find similar images`: `More like this` on an image (or ⌘L) finds the images that look like it, the most similar ones first. You can add words and filters. Esc goes back one step.
+- `Read the words in images`: the words of the search also find posters, book pages and screenshots.
+
+The Vision framework of macOS looks once at each image that is on your Mac, and nothing goes to the network. In a test, 60 images, most of them pages of text, needed 24 seconds. It works in the background with a low priority, and you can pause it in the settings. If you turn an option off, Ashlar deletes what it found.
+
 ## Data
 
 Ashlar asks for the list of your channels, for the 50 blocks around the ones on the screen, and for their images. It shows the local data first, and then asks the server for changes. It keeps the images that you saw, up to 1 GB, and the original images too.
@@ -91,6 +100,7 @@ The terms of Are.na restrict automated downloads, so do not make this faster or 
 | ⌘B | Show or hide the sidebar |
 | ⌘⇧P | Command palette: commands, your channels, and links |
 | ⌘F | Search in your channels |
+| ⌘L | More images like the open block or the selected result (macOS) |
 | ↓ or Enter | In the search field: go to the first block |
 | ←, →, ↑, ↓ and Enter | In the results: select a block and open it |
 | ⌘, | Settings |

@@ -19,6 +19,7 @@ use crate::moving::Reels;
 use crate::originals::{Folder, Originals};
 use crate::queue::{Job, Queue};
 use crate::search::{Index, Results, SearchJob};
+use crate::sight::{Eyes, Gaze, Sights};
 use crate::store::{CachedPage, MY_CHANNELS, Store};
 use crate::sync::{self, Switch, SyncState};
 use crate::thumbs::{
@@ -42,6 +43,8 @@ pub struct Config {
     pub api: String,
     /// The time between two requests of the offline copy.
     pub pace: Duration,
+    /// How to look at images, if the system can do that.
+    pub eyes: Option<Box<dyn Eyes>>,
 }
 
 impl Config {
@@ -50,6 +53,7 @@ impl Config {
             data,
             api: api::BASE.into(),
             pace: sync::PACE,
+            eyes: None,
         }
     }
 }
@@ -95,6 +99,8 @@ pub enum Event {
     ChannelsFailed(Error),
     /// The offline copy.
     Sync(SyncState),
+    /// The search in images: its options and its progress.
+    Sights(Sights),
     /// The size of all local data, after [`Engine::measure_storage`].
     Storage(u64),
     /// The original images and files, after [`Engine::measure_originals`].
@@ -180,6 +186,8 @@ pub(crate) struct Shared {
     pub(crate) reels: Reels,
     pub(crate) searches: Queue<SearchJob, 1>,
     index: Mutex<Index>,
+    pub(crate) eyes: Option<Box<dyn Eyes>>,
+    pub(crate) gaze: Gaze,
     /// The number of the last request for a file. A download with another
     /// number stops.
     pub(crate) file: AtomicU64,
@@ -209,6 +217,7 @@ impl Engine {
         let disk = DiskCache::new(config.data.join("images")).map_err(|e| failed(&e))?;
         let store = Store::open(&config.data.join("cache.db")).map_err(|e| failed(&e))?;
         let sync = Switch::new(store.sync_is_on().map_err(|e| failed(&e))?);
+        let gaze = Gaze::new(|sight| store.sight_is_on(sight).unwrap_or(false));
         // Decoding uses all of a core. Two cores stay free for the UI and
         // the system.
         let cores = thread::available_parallelism().map_or(4, usize::from);
@@ -229,6 +238,8 @@ impl Engine {
             reels: Reels::new(players),
             searches: Queue::default(),
             index: Mutex::default(),
+            eyes: config.eyes,
+            gaze,
             file: AtomicU64::new(0),
             sink: Box::new(sink),
         });
@@ -243,6 +254,7 @@ impl Engine {
         spawn(&shared, "sync", 1, Shared::work_on_sync);
         spawn(&shared, "blocks", 1, Shared::work_on_blocks);
         spawn(&shared, "search", 1, Shared::work_on_searches);
+        spawn(&shared, "sights", 1, Shared::work_on_sights);
         spawn(
             &shared,
             "pictures",
@@ -281,6 +293,7 @@ impl Engine {
                 if shared.sync.is_on() {
                     (shared.sink)(Event::Sync(SyncState::On));
                 }
+                (shared.sink)(Event::Sights(shared.gaze.sights()));
             }
             shared.client.set_token(Some(&token));
             shared.connect(&token, false);
@@ -505,6 +518,7 @@ impl Shared {
     /// Deletes all local data.
     fn wipe(&self) {
         self.switch_sync(false);
+        self.gaze.close();
         match self.store.wipe() {
             Ok(files) => self.originals.delete(&files),
             Err(error) => eprintln!("ashlar: the database is not deleted: {error}"),

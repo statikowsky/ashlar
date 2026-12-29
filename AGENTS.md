@@ -5,6 +5,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 ## Structure
 - `crates/ashlar-core`: API, SQLite cache, image pipeline, grid math. No UI code, so its tests run in one second. Put logic here when you can.
 - `crates/ashlar-media`: the player for videos and sound files. It uses AVFoundation on macOS and Media Foundation on Windows, and has no UI code. On macOS, `web.rs` plays WebM files and the pages of YouTube and Vimeo in the web view of the system.
+- `crates/ashlar-vision`: finds similar images and the words in images, with the Vision framework of macOS. On Windows it does nothing.
 - `crates/ashlar-app`: the GPUI interface. `browser.rs` is the main view, `browser/search.rs` is the search in it, `viewer.rs` is one block in the full window, and `player.rs` is its player.
 
 ## How data moves
@@ -46,6 +47,15 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - `field.rs` is the only text field. Its keys have the context `Field`.
 - `color.rs` finds the colors in the `blurhash` of an image, so it needs no image file. After a change to its rules, look at real images: a test with single colors is not sufficient.
 
+## Rules for the search in images
+- `sight.rs` in the core has the worker, the options and the progress. It knows no system: the app gives it `Eyes`. `ashlar-vision` has the Vision framework of macOS. Without `Eyes`, as on Windows, the UI shows nothing of this.
+- The worker reads only images that are on the disk, and sends no request. It must save a result only while it has the lock of `Gaze` and the run is the same: then nothing comes back after "off" or a sign-out.
+- Off deletes the results. Another `Eyes::version` deletes the prints, because the numbers do not fit together.
+- An image that the system cannot read gets an empty result, or it would come again in each pass.
+- `ALIKE` in `search.rs` is the limit for similar images. After a change, compare real photos: of the same subject, and of other ones.
+- Only the block below the mouse gets the button `More like this` (`Browser::over`). A hidden one in each block can make the scroll slower.
+- `More like this` asks the first time. A question is a normal window of the system, so `--like` works only when the option is on.
+
 ## Rules for moving images
 - `moving.rs` decodes the GIFs of the grid and of an open block on worker threads, a few frames ahead. Do not keep all frames of a GIF in memory: a long one needs hundreds of megabytes.
 - `Browser::play` gives the next frames to the grid or to the open block, and a timer draws the window again only when a frame is due. Do not draw at each frame of the screen for this.
@@ -73,7 +83,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - In a debug build, `ASHLAR_API` is the address of another server. A release build ignores it and uses the real Are.na.
 - Do not open a normal window in a test: it takes the owner's focus. Use `--ghost`, `--measure` or `--shot`.
 - A picture of the UI: `cargo run --features shots --target-dir target/shots -- <slug> --shot out.png`.
-- `--block 3` opens the third block, for a picture of the block view. `--search "text"` opens the search; it needs a token and local pages. `--play` also plays its file, without sound.
+- `--block 3` opens the third block, for a picture of the block view. `--search "text"` opens the search; it needs a token and local pages. `--block 3 --like` finds the images like the third block. `--play` also plays its file, without sound.
 - A guest can send 30 API requests in a minute. Do not send requests in a loop.
 
 ## Rules for commits

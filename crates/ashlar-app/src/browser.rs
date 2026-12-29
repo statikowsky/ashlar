@@ -14,7 +14,7 @@ use ashlar_core::channel::INFO_PAGE;
 use ashlar_core::grid::{Grid, load_order};
 use ashlar_core::{
     Account, Block, BlockJob, ChannelState, Engine, Event, FileState, Item, Kind, Original,
-    Originals, PER_PAGE, SyncState, ThumbJob, ThumbKey, links, sync::Part,
+    Originals, PER_PAGE, Sight, Sights, SyncState, ThumbJob, ThumbKey, links, sync::Part,
 };
 use async_channel::Receiver;
 use gpui::{
@@ -65,6 +65,10 @@ actions!(
         OpenSettings,
         OpenPalette,
         OpenSearch,
+        MoreLikeThis,
+        ToggleAlike,
+        ToggleWords,
+        PauseSights,
         ShowDataFolder,
         NextBlock,
         PreviousBlock,
@@ -171,6 +175,10 @@ pub struct Browser {
     sync: SyncState,
     /// What the sidebar and the header show of `sync`.
     mark: Mark,
+    /// The search in images.
+    sights: Sights,
+    /// The block below the mouse, if it can show "More like this".
+    over: Option<usize>,
     /// The size of the local data, in bytes.
     storage: Option<u64>,
     /// The original images and files, for the settings page.
@@ -220,8 +228,7 @@ impl Browser {
             Go::Open(block) => this.open_outside(block, cx),
         })
         .detach();
-        let hint = "A word, a site, or type:image in:stone color:red";
-        let field = cx.new(|cx| Field::new(hint, cx));
+        let field = cx.new(|cx| Field::new(search::HINT, cx));
         cx.subscribe(&field, |this, _, _: &Changed, cx| this.ask_search(true, cx))
             .detach();
         Self {
@@ -271,6 +278,8 @@ impl Browser {
             before_palette: None,
             sync: SyncState::Off,
             mark: Mark::default(),
+            sights: Sights::default(),
+            over: None,
             storage: None,
             originals: None,
             viewer,
@@ -315,8 +324,8 @@ impl Browser {
         self.message = None;
         self.start_list(visit.scroll);
         if let Some(search) = &self.search {
-            let text = &search.query.text;
-            self.field.update(cx, |field, _| field.put(text));
+            let query = search.query.clone();
+            self.show_query(&query, cx);
             self.ask_search(false, cx);
         }
         cx.notify();
@@ -504,6 +513,7 @@ impl Browser {
             }
             Event::Results { number, results } => self.take_results(number, results, cx),
             Event::Sync(sync) => self.set_sync(sync, cx),
+            Event::Sights(sights) => self.set_sights(sights, cx),
             Event::Storage(bytes) => self.storage = Some(bytes),
             Event::Originals(originals) => self.originals = Some(originals),
             Event::SignedOut => {
@@ -518,6 +528,7 @@ impl Browser {
                 self.thumbs.clear(window);
                 // The sign-out deleted the settings too.
                 self.plays = false;
+                self.sights = Sights::default();
                 self.leave_block(cx);
                 self.viewer.update(cx, |viewer, _| viewer.clear());
                 self.message = None;
@@ -773,6 +784,7 @@ impl Browser {
                     px,
                 })
             })
+            .chain(self.like_job())
             .collect();
         self.engine.want_thumbs(jobs);
     }
@@ -1090,6 +1102,7 @@ impl Browser {
             size: key.and_then(|key| self.thumbs.moving_size(key)),
             cell,
             image,
+            can_like: self.can_like() && key.is_some(),
         };
         viewer.update(cx, |viewer, cx| viewer.frame(scene, window, cx));
     }
@@ -1217,6 +1230,9 @@ impl Browser {
             commands.insert(0, ("Search in Your Channels", Box::new(OpenSearch)));
         }
         let block = self.block_is_open(cx);
+        if self.item_to_like(cx).is_some() {
+            commands.insert(0, ("More Like This Image", Box::new(MoreLikeThis)));
+        }
         if block || self.search.is_some() || !self.history.is_empty() {
             commands.insert(0, ("Back", Box::new(Back)));
         }
@@ -1344,7 +1360,7 @@ impl Browser {
             return self.close_block(cx);
         }
         if self.search.is_some() {
-            return self.close_search(cx);
+            return self.search_back(cx);
         }
         if let Some(visit) = self.history.pop() {
             self.show(visit, cx);
@@ -1629,7 +1645,12 @@ impl Browser {
         let thumb = item.thumb.as_ref();
         let place = thumb.map(|thumb| cell::image_place(sides.cell, thumb.aspect));
         let line = theme.line_hover;
+        let like = self.like_button(index, &item, place, theme, cx);
         cell.cursor_pointer()
+            .when(self.has_like(&item), |cell| {
+                cell.group("block")
+                    .on_hover(cx.listener(move |this, over, _, cx| this.set_over(index, *over, cx)))
+            })
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 let outside = event.modifiers().secondary(cx);
                 this.click(index, outside, cx);
@@ -1637,6 +1658,7 @@ impl Browser {
             .relative()
             .child(cell::square(&item, image, sides, theme).hover(|style| style.border_color(line)))
             .children(self.over_result(index, place, theme, window))
+            .children(like)
             .child(
                 cell::caption(&item, self.grid.caption, sides, theme)
                     .children(self.result_channel(index, sides, theme, cx)),
@@ -1682,6 +1704,7 @@ impl Browser {
                 still: !moves(cx),
                 sync: &self.sync,
                 originals: self.originals,
+                sights: self.engine.has_eyes().then_some(self.sights),
                 storage: self.storage,
                 folder: self.engine.data(),
             };
@@ -1861,6 +1884,18 @@ impl Render for Browser {
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::open_palette))
             .on_action(cx.listener(Self::open_search))
+            .on_action(cx.listener(Self::more_like_this))
+            .on_action(cx.listener(|this, _: &ToggleAlike, _, _| {
+                let on = this.sights.alike.is_some();
+                this.engine.set_sight(Sight::Alike, !on);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleWords, _, _| {
+                let on = this.sights.words.is_some();
+                this.engine.set_sight(Sight::Words, !on);
+            }))
+            .on_action(cx.listener(|this, _: &PauseSights, _, _| {
+                this.engine.pause_sights(!this.sights.paused);
+            }))
             .on_action(cx.listener(|this, _: &ShowDataFolder, _, cx| {
                 cx.reveal_path(this.engine.data());
             }))
@@ -1942,6 +1977,7 @@ pub fn keep_keys(view: &gpui::NativeView) {
     view.reserve_action::<ToggleInfo>();
     view.reserve_action::<OpenPalette>();
     view.reserve_action::<OpenSearch>();
+    view.reserve_action::<MoreLikeThis>();
 }
 
 /// A part of the title bar that does not move the window.
@@ -2005,10 +2041,18 @@ mod tests {
     }
 
     pub(super) fn window(cx: &mut TestAppContext) -> (Entity<Browser>, &mut VisualTestContext) {
+        window_with(None, cx)
+    }
+
+    pub(super) fn window_with(
+        eyes: Option<Box<dyn ashlar_core::Eyes>>,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Browser>, &mut VisualTestContext) {
         let dir = tempfile::tempdir().unwrap();
         // No server: the tests give the events themselves.
         let config = Config {
             api: "http://127.0.0.1:1".into(),
+            eyes,
             ..Config::new(dir.path().into())
         };
         let engine = Arc::new(Engine::start(config, |_| {}).unwrap());
@@ -2680,7 +2724,7 @@ mod tests {
         }
     }
 
-    fn fill_kinds(
+    pub(super) fn fill_kinds(
         browser: &Entity<Browser>,
         kinds: &[Kind],
         total: usize,

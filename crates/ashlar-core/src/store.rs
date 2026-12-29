@@ -15,6 +15,7 @@ use rusqlite::{Connection, OptionalExtension, Result, params};
 
 use crate::PER_PAGE;
 use crate::model::{Account, ChannelInfo, Item};
+use crate::sight::Sight;
 use crate::thumbs::ThumbKey;
 
 /// The oldest version that Ashlar can upgrade. Older data was only a cache.
@@ -39,7 +40,7 @@ const TABLES: &str = "BEGIN;
 
 /// Each upgrade is one version more. The offline copy is in this database, so
 /// a change of the tables is a new line here, and never a change of an old one.
-const UPGRADES: [&str; 3] = [
+const UPGRADES: [&str; 4] = [
     // The full JSON of a page. Without the ETag, the server sends it again.
     "ALTER TABLE pages ADD COLUMN raw BLOB;
      UPDATE pages SET etag = NULL;
@@ -59,6 +60,11 @@ const UPGRADES: [&str; 3] = [
      CREATE INDEX originals_url ON originals (url);",
     // A setting can have a value.
     "ALTER TABLE settings ADD COLUMN value REAL;",
+    // What the system found in the images; the number is a `ThumbKey`.
+    "CREATE TABLE prints (
+         image INTEGER PRIMARY KEY, version INTEGER NOT NULL, data BLOB NOT NULL
+     );
+     CREATE TABLE words (image INTEGER PRIMARY KEY, text TEXT NOT NULL);",
 ];
 
 /// An edit of a block possibly does not change the date of its channel. Thus
@@ -166,7 +172,8 @@ impl Store {
         db.execute_batch(
             "DELETE FROM pages; DELETE FROM channels; DELETE FROM account;
              DELETE FROM settings; DELETE FROM copied;
-             DELETE FROM folders; DELETE FROM originals;",
+             DELETE FROM folders; DELETE FROM originals;
+             DELETE FROM prints; DELETE FROM words;",
         )?;
         // The write-ahead log still has the old rows.
         db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
@@ -357,6 +364,82 @@ impl Store {
             } else {
                 "DELETE FROM settings WHERE name = 'originals'"
             })?;
+        }
+        Ok(())
+    }
+
+    /// True when the search uses this part of the images.
+    pub fn sight_is_on(&self, sight: Sight) -> Result<bool> {
+        self.setting(match sight {
+            Sight::Alike => "alike",
+            Sight::Words => "words",
+        })
+    }
+
+    /// Off also deletes the results.
+    pub fn set_sight(&self, session: u64, sight: Sight, on: bool) -> Result<()> {
+        if let Some(db) = self.db_in(session) {
+            db.execute_batch(match (sight, on) {
+                (Sight::Alike, true) => "REPLACE INTO settings (name) VALUES ('alike')",
+                (Sight::Words, true) => "REPLACE INTO settings (name) VALUES ('words')",
+                (Sight::Alike, false) => {
+                    "DELETE FROM settings WHERE name = 'alike'; DELETE FROM prints;"
+                }
+                (Sight::Words, false) => {
+                    "DELETE FROM settings WHERE name = 'words'; DELETE FROM words;"
+                }
+            })?;
+        }
+        Ok(())
+    }
+
+    /// The prints of all images. Those of another version are not correct
+    /// now, so this deletes them. An empty print is an image without one.
+    pub fn prints(&self, version: u32) -> Result<Vec<(ThumbKey, Vec<u8>)>> {
+        let db = self.db();
+        db.execute("DELETE FROM prints WHERE version != ?1", [version])?;
+        db.prepare("SELECT image, data FROM prints")?
+            .query_map([], |row| Ok((ThumbKey::from_row(row.get(0)?), row.get(1)?)))?
+            .collect()
+    }
+
+    /// The words of all images that the system looked at.
+    pub fn words(&self) -> Result<Vec<(ThumbKey, String)>> {
+        self.db()
+            .prepare("SELECT image, text FROM words")?
+            .query_map([], |row| Ok((ThumbKey::from_row(row.get(0)?), row.get(1)?)))?
+            .collect()
+    }
+
+    pub fn save_print(
+        &self,
+        session: u64,
+        image: ThumbKey,
+        version: u32,
+        data: &[u8],
+    ) -> Result<()> {
+        if let Some(db) = self.db_in(session) {
+            db.prepare_cached("REPLACE INTO prints (image, version, data) VALUES (?1, ?2, ?3)")?
+                .execute(params![image.to_row(), version, data])?;
+        }
+        Ok(())
+    }
+
+    pub fn save_words(&self, session: u64, image: ThumbKey, text: &str) -> Result<()> {
+        if let Some(db) = self.db_in(session) {
+            db.prepare_cached("REPLACE INTO words (image, text) VALUES (?1, ?2)")?
+                .execute(params![image.to_row(), text])?;
+        }
+        Ok(())
+    }
+
+    /// The image is not in a channel of the user now.
+    pub fn forget_image(&self, session: u64, image: ThumbKey) -> Result<()> {
+        if let Some(db) = self.db_in(session) {
+            for table in ["prints", "words"] {
+                db.prepare_cached(&format!("DELETE FROM {table} WHERE image = ?1"))?
+                    .execute([image.to_row()])?;
+            }
         }
         Ok(())
     }

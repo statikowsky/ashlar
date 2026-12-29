@@ -3,14 +3,15 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use ashlar_core::{Missing, Originals, Part, SyncState};
+use ashlar_core::{Missing, Originals, Part, Progress, Sights, SyncState};
 use gpui::{
     Action, AnyElement, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px,
     relative,
 };
 
 use crate::browser::{
-    ShowDataFolder, SignIn, SignOut, ToggleOriginals, TogglePlay, ToggleSync, button,
+    PauseSights, ShowDataFolder, SignIn, SignOut, ToggleAlike, ToggleOriginals, TogglePlay,
+    ToggleSync, ToggleWords, button,
 };
 use crate::theme::Theme;
 
@@ -24,6 +25,8 @@ pub struct Settings<'a> {
     pub still: bool,
     pub sync: &'a SyncState,
     pub originals: Option<Originals>,
+    /// The search in images, if the system can do it.
+    pub sights: Option<Sights>,
     /// The size of the local data, in bytes.
     pub storage: Option<u64>,
     pub folder: &'a Path,
@@ -183,6 +186,7 @@ impl Settings<'_> {
             )
             .when(signed_in, |page| {
                 page.child(offline(self.sync, self.originals, theme))
+                    .children(self.sights.map(|sights| images(sights, self.sync, theme)))
             })
             .child(
                 section("Local data", theme)
@@ -291,12 +295,6 @@ fn offline(sync: &SyncState, originals: Option<Originals>, theme: &Theme) -> gpu
             ),
             theme,
         ));
-    let bar = |part: f32| {
-        div()
-            .h(px(3.0))
-            .bg(theme.line)
-            .child(div().h_full().w(relative(part)).bg(theme.text))
-    };
     section("Offline copy", theme)
         .child(switch(
             "sync",
@@ -312,8 +310,99 @@ fn offline(sync: &SyncState, originals: Option<Originals>, theme: &Theme) -> gpu
             theme,
         ))
         .when(on, |section| section.child(status(sync)))
-        .when_some(progress(sync), |section, part| section.child(bar(part)))
+        .when_some(progress(sync), |section, part| {
+            section.child(bar(part, theme))
+        })
         .when(on, |section| section.child(files))
+}
+
+fn bar(part: f32, theme: &Theme) -> gpui::Div {
+    div()
+        .h(px(3.0))
+        .bg(theme.line)
+        .child(div().h_full().w(relative(part)).bg(theme.text))
+}
+
+/// How far the search in images is, in words.
+pub fn looks(progress: Progress) -> String {
+    let Progress { done, total } = progress;
+    if total == 0 {
+        "No images are on this computer yet.".into()
+    } else if done < total {
+        format!("{done} of {}", plural(total, "image"))
+    } else {
+        format!("Ready for {}", plural(total, "image"))
+    }
+}
+
+fn images(sights: Sights, sync: &SyncState, theme: &Theme) -> gpui::Div {
+    let state = |id: &'static str, progress: Progress| {
+        let works = progress.done < progress.total;
+        let part = progress.done as f32 / progress.total.max(1) as f32;
+        let name = if sights.paused { "Continue" } else { "Pause" };
+        let pause = button(id, name, theme)
+            .debug_selector(|| id.into())
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(PauseSights), cx));
+        let status = div().child(looks(progress));
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .when(works, |state| {
+                state
+                    .child(bar(part, theme))
+                    .child(line(looks(progress), pause))
+            })
+            .when(!works, |state| state.child(status))
+    };
+    let alike = div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(switch(
+            "alike",
+            sights.alike.is_some(),
+            "Find similar images",
+            || Box::new(ToggleAlike),
+            theme,
+        ))
+        .child(note(
+            "Adds “More like this” to each image, and finds images that look alike.",
+            theme,
+        ))
+        .children(sights.alike.map(|progress| state("pause-alike", progress)));
+    let words = div()
+        .pt_3()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(switch(
+            "words",
+            sights.words.is_some(),
+            "Read the words in images",
+            || Box::new(ToggleWords),
+            theme,
+        ))
+        .child(note(
+            "Finds the words on posters, book pages and screenshots.",
+            theme,
+        ))
+        .children(sights.words.map(|progress| state("pause-words", progress)));
+    let some = if *sync == SyncState::Off {
+        " It works for the images that are on this computer: the offline copy gets all of them."
+    } else {
+        ""
+    };
+    section("Search in images", theme)
+        .child(alike)
+        .child(words)
+        .child(
+            note(
+                format!("All of this happens on your Mac. Nothing goes to the network.{some}"),
+                theme,
+            )
+            .pt_3(),
+        )
 }
 
 fn progress(sync: &SyncState) -> Option<f32> {
@@ -367,6 +456,14 @@ mod tests {
         assert_eq!(mark.slug, None);
         let mark = mark.next(&SyncState::Done(Missing::default()));
         assert_eq!((&*mark.status, mark.part), ("Offline copy", None));
+    }
+
+    #[test]
+    fn the_progress_of_the_search_in_images() {
+        let looks = |done, total| looks(Progress { done, total });
+        assert_eq!(looks(0, 0), "No images are on this computer yet.");
+        assert_eq!(looks(412, 1200), "412 of 1200 images");
+        assert_eq!(looks(1, 1), "Ready for 1 image");
     }
 
     #[test]

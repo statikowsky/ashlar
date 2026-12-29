@@ -5,6 +5,7 @@
 
 mod browser;
 mod cell;
+mod eyes;
 mod field;
 mod ghost;
 mod look;
@@ -35,10 +36,10 @@ use gpui::{
 };
 
 use crate::browser::{
-    Back, Bottom, Browser, JumpBack, JumpForward, NextBlock, OpenPalette, OpenSearch, OpenSettings,
-    PageDown, PageUp, Paste, PlayOrScroll, PreviousBlock, Quit, Refresh, ShowDataFolder, SignIn,
-    SignOut, ToggleInfo, TogglePlay, ToggleSidebar, ToggleSound, ToggleSync, Top, ZoomIn, ZoomOut,
-    ZoomReset,
+    Back, Bottom, Browser, JumpBack, JumpForward, MoreLikeThis, NextBlock, OpenPalette, OpenSearch,
+    OpenSettings, PageDown, PageUp, Paste, PlayOrScroll, PreviousBlock, Quit, Refresh,
+    ShowDataFolder, SignIn, SignOut, ToggleInfo, TogglePlay, ToggleSidebar, ToggleSound,
+    ToggleSync, Top, ZoomIn, ZoomOut, ZoomReset,
 };
 
 /// A shortcut with ⌘ on macOS and Ctrl on the other systems.
@@ -56,7 +57,7 @@ macro_rules! main_key {
 }
 
 const USAGE: &str = "usage: ashlar [channel link or slug] [--show grid|sign-in|settings|commands] \
-     [--search text] [--block number] [--play] [--ghost] [--measure] [--shot file.png]";
+     [--search text] [--block number] [--play] [--like] [--ghost] [--measure] [--shot file.png]";
 
 /// What the window shows at the start, for pictures of the app.
 #[derive(Clone, Copy, PartialEq)]
@@ -82,6 +83,8 @@ struct Options {
     block: Option<usize>,
     /// Plays the file of this block, without sound.
     play: bool,
+    /// Finds the images that look like this block, for a picture.
+    like: bool,
 }
 
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
@@ -101,6 +104,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
             }
             "--search" => options.search = Some(args.next().ok_or(USAGE)?),
             "--play" => options.play = true,
+            "--like" => options.like = true,
             "--block" => {
                 let number = args.next().and_then(|number| number.parse().ok());
                 options.block = Some(number.filter(|&number| number > 0).ok_or(USAGE)?);
@@ -167,6 +171,7 @@ fn main() {
     });
     let (sender, events) = async_channel::unbounded();
     let mut config = Config::new(data_dir(options.measure));
+    config.eyes = eyes::of_system();
     if cfg!(debug_assertions)
         && let Ok(api) = std::env::var("ASHLAR_API")
     {
@@ -226,6 +231,7 @@ fn commands(cx: &mut App) {
             MenuItem::action("Refresh", Refresh),
             MenuItem::separator(),
             MenuItem::action("Search in Your Channels…", OpenSearch),
+            MenuItem::action("More Like This Image", MoreLikeThis),
         ]),
         Menu::new("View").items([
             MenuItem::action("Commands…", OpenPalette),
@@ -283,6 +289,7 @@ fn shortcuts() -> Vec<KeyBinding> {
         KeyBinding::new(main_key!(","), OpenSettings, None),
         KeyBinding::new(main_key!("shift-p"), OpenPalette, None),
         KeyBinding::new(main_key!("f"), OpenSearch, None),
+        KeyBinding::new(main_key!("l"), MoreLikeThis, None),
         KeyBinding::new("down", browser::Down, Some("Search")),
         KeyBinding::new("enter", browser::Down, Some("Search")),
         KeyBinding::new("pagedown", PageDown, Some("Search")),
@@ -416,7 +423,7 @@ fn open_window(
         if options.measure {
             measure::run(browser.clone(), start, window, cx);
         } else if let Some(path) = options.shot {
-            measure::shoot(browser.clone(), path, start, window);
+            measure::shoot(browser.clone(), path, options.like, start, window);
         }
         window.on_next_frame(move |_, _| engine.tidy());
         browser
@@ -476,6 +483,7 @@ mod tests {
         assert_eq!(parse(&["--block", "3"]).unwrap().block, Some(3));
         assert!(parse(&["--block", "0"]).is_err());
         assert!(parse(&["--play"]).unwrap().play);
+        assert!(parse(&["--like"]).unwrap().like);
         let search = parse(&["--search", "dry wall"]).unwrap().search;
         assert_eq!(search.as_deref(), Some("dry wall"));
         assert!(parse(&["--other"]).is_err());

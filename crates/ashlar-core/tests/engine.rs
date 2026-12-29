@@ -3,6 +3,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -10,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use ashlar_core::api::Error;
 use ashlar_core::{
-    Block, BlockJob, Config, Engine, Event, FileState, Missing, Part, PictureJob, Query, SyncState,
-    ThumbJob, ThumbKey,
+    Block, BlockJob, Config, Engine, Event, Eyes, FileState, Item, Missing, Part, PictureJob,
+    Progress, Query, Sight, Sights, SyncState, ThumbJob, ThumbKey,
 };
 
 const TOKEN: &str = "good-token";
@@ -59,12 +60,22 @@ impl Server {
     }
 
     fn slow_engine(&self, cache: &Path, pace: Duration) -> (Engine, Receiver<Event>) {
+        self.engine_with(cache, pace, None)
+    }
+
+    fn engine_with(
+        &self,
+        cache: &Path,
+        pace: Duration,
+        eyes: Option<Box<dyn Eyes>>,
+    ) -> (Engine, Receiver<Event>) {
         let (sender, events) = channel();
         let sender = Mutex::new(sender);
         let config = Config {
             data: cache.into(),
             api: format!("{}/v3", self.address),
             pace,
+            eyes,
         };
         let engine = Engine::start(config, move |event| {
             let _ = sender.lock().unwrap().send(event);
@@ -135,7 +146,8 @@ fn route(request: &Request) -> (u16, Vec<u8>) {
     }
     if path.starts_with("/image") {
         let mut file = std::io::Cursor::new(Vec::new());
-        image::RgbImage::new(4, 4)
+        let id = path.rsplit('/').next().and_then(|id| id.parse().ok());
+        image::RgbImage::from_pixel(4, 4, image::Rgb([id.unwrap_or(0), 0, 0]))
             .write_to(&mut file, image::ImageFormat::Png)
             .unwrap();
         return (200, file.into_inner());
@@ -224,10 +236,15 @@ fn wait<T>(events: &Receiver<Event>, mut pick: impl FnMut(Event) -> Option<T>) -
 /// The channels with blocks that have this text.
 fn find(engine: &Engine, events: &Receiver<Event>, text: &str) -> Vec<String> {
     let text = text.into();
-    let last = engine.search(Query {
+    let query = Query {
         text,
         ..Query::default()
-    });
+    };
+    slugs(engine, events, query)
+}
+
+fn slugs(engine: &Engine, events: &Receiver<Event>, query: Query) -> Vec<String> {
+    let last = engine.search(query);
     wait(events, |event| match event {
         Event::Results { number, results } if number == last => {
             let slugs = results.places.iter().map(|place| place.slug.to_string());
@@ -718,4 +735,172 @@ fn a_file_opens_from_a_local_copy() {
         matches!(event, Event::SignedOut).then_some(())
     });
     assert!(!opened.exists());
+}
+
+/// The images of the server have the number of their block as their red part.
+/// Blocks with near numbers look alike, and the image 20 has words.
+struct MadeUpEyes {
+    version: u32,
+    looks: Arc<AtomicU64>,
+}
+
+impl MadeUpEyes {
+    fn number(&self, file: &[u8]) -> u8 {
+        self.looks.fetch_add(1, Ordering::Relaxed);
+        let image = image::load_from_memory(file).unwrap().to_rgb8();
+        image.get_pixel(0, 0)[0]
+    }
+}
+
+impl Eyes for MadeUpEyes {
+    fn version(&self) -> u32 {
+        self.version
+    }
+
+    fn print(&self, file: &[u8]) -> Result<Vec<f32>, String> {
+        let angle = f32::from(self.number(file)) * 0.05;
+        Ok(vec![angle.cos(), angle.sin()])
+    }
+
+    fn words(&self, file: &[u8]) -> Result<String, String> {
+        match self.number(file) {
+            20 => Ok("A HIDDEN\nPoster".into()),
+            21 => Err("damaged".into()),
+            _ => Ok(String::new()),
+        }
+    }
+}
+
+fn wait_for_sights(events: &Receiver<Event>, mut pick: impl FnMut(&Sights) -> bool) -> Sights {
+    wait(events, |event| match event {
+        Event::Sights(sights) => pick(&sights).then_some(sights),
+        _ => None,
+    })
+}
+
+#[test]
+fn the_search_in_images_is_an_option() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let looks = Arc::new(AtomicU64::new(0));
+    let start = |version| {
+        let looks = looks.clone();
+        let eyes = Box::new(MadeUpEyes { version, looks });
+        server.engine_with(dir.path(), Duration::ZERO, Some(eyes))
+    };
+    let seen = || looks.swap(0, Ordering::Relaxed);
+    // The channels 1 and 9 have no image, and the image 7 does not exist.
+    let all = Some(Progress {
+        done: 117,
+        total: 117,
+    });
+    let near = |engine: &Engine, events: &Receiver<Event>, text: &str| {
+        let results = {
+            let text = "in:\"c 20\"".into();
+            let last = engine.search(Query {
+                text,
+                ..Query::default()
+            });
+            wait(events, |event| match event {
+                Event::Results { number, results } if number == last => Some(results),
+                _ => None,
+            })
+        };
+        let like: Arc<Item> = results.list.item(0).unwrap().clone();
+        let query = Query {
+            text: text.into(),
+            like: Some(like),
+            ..Query::default()
+        };
+        slugs(engine, events, query)
+    };
+    {
+        let (engine, events) = start(1);
+        engine.sign_in(TOKEN.into());
+        wait_for_channels(&events, 120);
+        engine.set_sync(true);
+        wait_for_sync(&events, |state| matches!(state, SyncState::Done(_)));
+        assert_eq!((seen(), engine.has_eyes()), (0, true));
+
+        engine.set_sight(Sight::Alike, true);
+        let sights = wait_for_sights(&events, |sights| sights.alike == all);
+        assert_eq!((sights.words, seen()), (None, 117));
+        // The most similar one first, and not the image itself.
+        let found = near(&engine, &events, "");
+        let pair = |start: usize| {
+            let mut pair = found[start..start + 2].to_vec();
+            pair.sort();
+            pair
+        };
+        assert_eq!(pair(0), ["c19", "c21"]);
+        assert_eq!(pair(2), ["c18", "c22"]);
+        // The images 1 to 39 are near, but four of them do not count.
+        assert_eq!(found.len(), 35);
+        assert_eq!(near(&engine, &events, "p31.png"), ["c31"]);
+        assert!(near(&engine, &events, "p80.png").is_empty());
+
+        assert!(find(&engine, &events, "hidden").is_empty());
+        engine.set_sight(Sight::Words, true);
+        wait_for_sights(&events, |sights| sights.words == all);
+        assert_eq!(seen(), 117);
+        assert_eq!(find(&engine, &events, "\"hidden poster\""), ["c20"]);
+    }
+    {
+        // The results are on the disk.
+        let (engine, events) = start(1);
+        engine.set_token(Some(TOKEN.into()));
+        wait_for_sights(&events, |sights| (sights.alike, sights.words) == (all, all));
+        assert_eq!(near(&engine, &events, "").len(), 35);
+        assert_eq!(find(&engine, &events, "hidden"), ["c20"]);
+        assert_eq!(seen(), 0);
+        // Off deletes them.
+        engine.set_sight(Sight::Words, false);
+        wait_for_sights(&events, |sights| sights.words.is_none());
+        assert!(find(&engine, &events, "hidden").is_empty());
+        let store = ashlar_core::store::Store::open(&dir.path().join("cache.db")).unwrap();
+        assert!(store.words().unwrap().is_empty());
+        assert_eq!(store.prints(1).unwrap().len(), 117);
+    }
+    // Another version of the system: the old prints are not correct.
+    let (engine, events) = start(2);
+    engine.set_token(Some(TOKEN.into()));
+    wait_for_sights(&events, |sights| sights.alike == all);
+    assert_eq!(seen(), 117);
+    engine.sign_out();
+    wait(&events, |event| {
+        matches!(event, Event::SignedOut).then_some(())
+    });
+    let store = ashlar_core::store::Store::open(&dir.path().join("cache.db")).unwrap();
+    assert!(store.prints(2).unwrap().is_empty());
+    assert!(!store.sight_is_on(Sight::Alike).unwrap());
+}
+
+#[test]
+fn a_pause_stops_the_work_on_images() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let looks = Arc::new(AtomicU64::new(0));
+    let eyes = MadeUpEyes {
+        version: 1,
+        looks: looks.clone(),
+    };
+    let (engine, events) = server.engine_with(dir.path(), Duration::ZERO, Some(Box::new(eyes)));
+    engine.sign_in(TOKEN.into());
+    wait_for_channels(&events, 120);
+    engine.set_sync(true);
+    wait_for_sync(&events, |state| matches!(state, SyncState::Done(_)));
+    engine.pause_sights(true);
+    wait_for_sights(&events, |sights| sights.paused);
+    engine.pause_sights(false);
+    wait_for_sights(&events, |sights| !sights.paused);
+    engine.set_sight(Sight::Alike, true);
+    wait_for_sights(&events, |sights| sights.alike.is_some());
+    engine.pause_sights(true);
+    wait_for_sights(&events, |sights| sights.paused);
+    let before = looks.load(Ordering::Relaxed);
+    thread::sleep(Duration::from_millis(50));
+    // Only the image that the worker had at that time.
+    assert!(looks.load(Ordering::Relaxed) <= before + 1);
+    engine.pause_sights(false);
+    let done = |progress: Progress| progress.done == 117;
+    wait_for_sights(&events, |sights| sights.alike.is_some_and(done));
+    assert_eq!(looks.load(Ordering::Relaxed), 117);
 }

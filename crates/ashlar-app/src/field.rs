@@ -165,6 +165,11 @@ impl Field {
         }
     }
 
+    /// What an empty field shows.
+    pub fn set_hint(&mut self, hint: &'static str) {
+        self.hint = hint.into();
+    }
+
     pub fn text(&self) -> &str {
         &self.text.text
     }

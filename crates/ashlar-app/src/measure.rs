@@ -15,7 +15,7 @@ use ashlar_core::{
 };
 use gpui::{App, Entity, PinchEvent, TouchPhase, Window};
 
-use crate::browser::Browser;
+use crate::browser::{Browser, MoreLikeThis};
 use crate::zoom::At;
 
 const ITEMS: usize = 3000;
@@ -443,17 +443,27 @@ fn print(name: &str, frames: &[f32], late: &[(usize, usize)]) {
 }
 
 /// Saves a picture of the window when all its images are there, and quits.
-pub fn shoot(browser: Entity<Browser>, path: PathBuf, start: Instant, window: &mut Window) {
+pub fn shoot(
+    browser: Entity<Browser>,
+    path: PathBuf,
+    like: bool,
+    start: Instant,
+    window: &mut Window,
+) {
     window.on_next_frame(move |window, cx| {
         let view = browser.read(cx);
         let ready = view.is_filled(cx) || start.elapsed() > FILL_LIMIT;
-        if ready {
+        // Without the option, a question comes, and it takes the focus.
+        if ready && like && view.finds_similar() {
+            window.dispatch_action(Box::new(MoreLikeThis), cx);
+            shoot(browser, path, false, start, window);
+        } else if ready {
             if let Err(error) = save(window, &path) {
                 eprintln!("ashlar: no picture: {error}");
             }
             cx.quit();
         } else {
-            shoot(browser, path, start, window);
+            shoot(browser, path, like, start, window);
         }
     });
     window.refresh();

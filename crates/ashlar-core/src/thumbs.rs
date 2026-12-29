@@ -25,6 +25,15 @@ pub const MAX_DISK_BYTES: u64 = 1 << 30;
 pub struct ThumbKey(u64);
 
 impl ThumbKey {
+    /// The database has no unsigned numbers.
+    pub(crate) fn to_row(self) -> i64 {
+        self.0.cast_signed()
+    }
+
+    pub(crate) fn from_row(row: i64) -> Self {
+        Self(row.cast_unsigned())
+    }
+
     /// FNV-1a: the key is a file name, so it must be the same in each version.
     pub fn new(url: &str) -> Self {
         Self(url.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {

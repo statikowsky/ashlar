@@ -18,10 +18,17 @@ use crate::links;
 use crate::model::{Item, Kind, Visibility};
 use crate::originals::{self, Media};
 use crate::queue::Job;
+use crate::sight::{Eyes, Print, Sight};
 use crate::store::{Store, Version};
+use crate::thumbs::ThumbKey;
 
 /// An image has a color if this part of it has the color, in percent.
 const ENOUGH: u8 = 20;
+/// Images with less than this in common do not look alike. In a test with
+/// public photos, 0.55 kept 71 % of those with the same subject, and 6 % of
+/// the others. 0.4 kept 45 % of the others.
+const ALIKE: f32 = 0.55;
+const MOST_ALIKE: usize = 200;
 /// A shorter word matches only at the start of another word.
 const INSIDE: usize = 3;
 
@@ -35,6 +42,8 @@ pub struct Query {
     pub channel: Option<Arc<str>>,
     pub shape: Option<Shape>,
     pub color: Option<Color>,
+    /// Images that look like the image of this block.
+    pub like: Option<Arc<Item>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,7 +90,7 @@ pub struct Place {
 impl Query {
     /// True when all blocks match.
     pub fn is_empty(&self) -> bool {
-        self.parts().is_empty()
+        self.parts().is_empty() && self.like.is_none()
     }
 
     /// The best match is first, and not the newest one.
@@ -283,6 +292,7 @@ fn fold(text: &str) -> String {
 /// form of [`fold`].
 struct Entry {
     item: Arc<Item>,
+    image: Option<ThumbKey>,
     title: String,
     /// The description and the other texts that somebody wrote.
     words: String,
@@ -409,14 +419,14 @@ impl Entry {
             }
         };
         let text = |text: &Option<WireText>| text.as_ref()?.plain.clone();
-        let words = [
+        let texts = [
             text(&wire.description),
             text(&wire.content),
             source.and_then(|source| source.title.clone()),
             image.and_then(|image| image.alt_text.clone()),
             embed.and_then(|embed| embed.author_name.clone()),
         ];
-        let words: Vec<String> = words.into_iter().flatten().collect();
+        let texts: Vec<String> = texts.into_iter().flatten().collect();
         let name = file.and_then(|file| file.filename.as_deref());
         let (by, at) = match wire.connection {
             Some(connection) => (connection.connected_by, connection.connected_at),
@@ -426,7 +436,7 @@ impl Entry {
         let blurhash = image.and_then(|image| image.blurhash.as_deref());
         Some(Self {
             title: fold(item.title.as_deref().unwrap_or_default()),
-            words: fold(&words.join("\n")),
+            words: fold(&texts.join("\n")),
             names: fold(&[name.unwrap_or_default(), url, provider].join(" ")),
             site: fold(&format!("{} {provider}", links::host(url))),
             by: fold(&by.unwrap_or_default()),
@@ -434,26 +444,29 @@ impl Entry {
             extension,
             added: time(&at.or(wire.created_at).unwrap_or_default()),
             colors: blurhash.and_then(Shares::from_blurhash).unwrap_or_default(),
+            image: item.thumb.as_ref().map(|thumb| ThumbKey::new(&thumb.url)),
             item: Arc::new(item),
         })
     }
 
-    /// How well a word matches; a smaller number is better.
-    fn rank(&self, word: &str) -> Option<u32> {
+    /// How well a word matches; a smaller number is better. `seen` are the
+    /// words in the image.
+    fn rank(&self, word: &str, seen: &str) -> Option<u32> {
         let inside = word.chars().count() >= INSIDE;
         match (find(&self.title, word), find(&self.words, word)) {
             (Some(true), _) => Some(0),
             (Some(false), _) if inside => Some(1),
             (_, Some(true)) => Some(2),
             _ if find(&self.names, word) == Some(true) => Some(3),
-            (_, Some(false)) if inside => Some(4),
+            _ if find(seen, word) == Some(true) => Some(4),
+            (_, Some(false)) if inside => Some(5),
             _ => None,
         }
     }
 
-    fn fits(&self, test: &Test, channel: &Channel) -> bool {
+    fn fits(&self, test: &Test, channel: &Channel, seen: &str) -> bool {
         match test {
-            Test::Word(word) => self.rank(word).is_some(),
+            Test::Word(word) => self.rank(word, seen).is_some(),
             Test::Kind(kind) => kind.includes(self.kind),
             Test::KindName(name) => {
                 let one = name.strip_suffix('s').unwrap_or(name);
@@ -482,12 +495,12 @@ impl Entry {
 
     /// The rank of all words together and the share of the colors, if the
     /// block matches.
-    fn matches(&self, parts: &[Part], channel: &Channel) -> Option<(u32, Reverse<u8>)> {
+    fn matches(&self, parts: &[Part], channel: &Channel, seen: &str) -> Option<(u32, Reverse<u8>)> {
         let (mut rank, mut share) = (0, 100);
         for part in parts {
             match &part.test {
-                Test::Word(word) if !part.not => rank += self.rank(word)?,
-                test if self.fits(test, channel) == part.not => return None,
+                Test::Word(word) if !part.not => rank += self.rank(word, seen)?,
+                test if self.fits(test, channel, seen) == part.not => return None,
                 Test::Color(colors) if !part.not => share = share.min(self.share(colors)),
                 _ => {}
             }
@@ -546,11 +559,77 @@ struct Page {
 pub(crate) struct Index {
     changes: Option<u64>,
     channels: Vec<Channel>,
+    /// The tables with the prints and the words are in memory.
+    has_sights: bool,
+    /// `None` is an image that the system cannot read.
+    prints: HashMap<ThumbKey, Option<Print>>,
+    words: HashMap<ThumbKey, String>,
 }
 
 impl Index {
-    /// Reads the pages that changed.
-    pub(crate) fn refresh(&mut self, store: &Store) -> rusqlite::Result<()> {
+    pub(crate) fn print(&self, key: ThumbKey) -> Option<Option<Print>> {
+        self.prints.get(&key).cloned()
+    }
+
+    pub(crate) fn put_print(&mut self, key: ThumbKey, print: Option<Print>) {
+        self.prints.insert(key, print);
+    }
+
+    pub(crate) fn put_words(&mut self, key: ThumbKey, words: &str) {
+        self.words.insert(key, fold(words));
+    }
+
+    pub(crate) fn knows(&self, sight: Sight, key: ThumbKey) -> bool {
+        match sight {
+            Sight::Alike => self.prints.contains_key(&key),
+            Sight::Words => self.words.contains_key(&key),
+        }
+    }
+
+    pub(crate) fn forget(&mut self, sight: Sight) {
+        match sight {
+            Sight::Alike => self.prints.clear(),
+            Sight::Words => self.words.clear(),
+        }
+    }
+
+    /// Forgets the images that are not in `keep`, and gives them.
+    pub(crate) fn forget_others(&mut self, keep: &HashSet<ThumbKey>) -> HashSet<ThumbKey> {
+        let old = |key: &ThumbKey| !keep.contains(key);
+        let mut others: HashSet<_> = self
+            .prints
+            .extract_if(|key, _| old(key))
+            .map(|(key, _)| key)
+            .collect();
+        others.extend(self.words.extract_if(|key, _| old(key)).map(|(key, _)| key));
+        others
+    }
+
+    /// Each image of the user's channels once.
+    pub(crate) fn images(&self) -> Vec<ThumbKey> {
+        let pages = self.channels.iter().flat_map(|channel| &channel.pages);
+        let entries = pages.flat_map(|page| &page.entries);
+        let mut known = HashSet::new();
+        let images = entries.filter_map(|entry| entry.image);
+        images.filter(|image| known.insert(*image)).collect()
+    }
+
+    /// Reads the pages that changed. With `eyes`, the first call also reads
+    /// what the system found in the images.
+    pub(crate) fn refresh(
+        &mut self,
+        store: &Store,
+        eyes: Option<&dyn Eyes>,
+    ) -> rusqlite::Result<()> {
+        if let Some(eyes) = eyes.filter(|_| !self.has_sights) {
+            for (key, print) in store.prints(eyes.version())? {
+                self.put_print(key, Print::from_bytes(&print));
+            }
+            for (key, words) in store.words()? {
+                self.put_words(key, &words);
+            }
+            self.has_sights = true;
+        }
         // First this number: a page that changes from now on is new later.
         let changes = Some(store.changes());
         if self.changes == changes {
@@ -587,21 +666,42 @@ impl Index {
         Ok(())
     }
 
-    pub(crate) fn find(&self, query: &Query) -> Results {
+    /// `like` is the print of the image in the query.
+    pub(crate) fn find(&self, query: &Query, like: Option<&Print>) -> Results {
         let parts = query.parts();
+        let itself = query.like.as_ref().and_then(|item| item.thumb.as_ref());
+        let itself = itself.map(|thumb| ThumbKey::new(&thumb.url));
+        // Zero is the same image.
+        let distance = |entry: &Entry| {
+            let image = entry.image.filter(|image| Some(*image) != itself)?;
+            let alike = self.prints.get(&image)?.as_ref()?.alike(like?);
+            (alike >= ALIKE).then_some(((1.0 - alike.min(1.0)) * 1000.0) as u32)
+        };
         let mut found = Vec::new();
         for channel in &self.channels {
             for page in &channel.pages {
                 for entry in &page.entries {
-                    if let Some(rank) = entry.matches(&parts, channel) {
-                        found.push((rank, entry, channel, page.number));
+                    let seen = entry.image.and_then(|image| self.words.get(&image));
+                    let seen = seen.map_or("", String::as_str);
+                    let Some(mut rank) = entry.matches(&parts, channel, seen) else {
+                        continue;
+                    };
+                    if query.like.is_some() {
+                        let Some(distance) = distance(entry) else {
+                            continue;
+                        };
+                        rank.0 = distance;
                     }
+                    found.push((rank, entry, channel, page.number));
                 }
             }
         }
         found.sort_unstable_by_key(|(rank, entry, ..)| {
             (*rank, Reverse(entry.added), Reverse(entry.item.id))
         });
+        if query.like.is_some() {
+            found.truncate(MOST_ALIKE);
+        }
         let mut channels = HashSet::new();
         // A block can be in more than one channel, but it shows once.
         let mut known: HashMap<u64, usize> = HashMap::with_capacity(found.len());
@@ -678,13 +778,12 @@ impl Shared {
     pub(crate) fn work_on_searches(&self) {
         loop {
             let SearchJob { number, query } = self.searches.next(0);
-            let results = {
-                let mut index = self.index();
-                if let Err(error) = index.refresh(&self.store) {
-                    eprintln!("ashlar: the search has old data: {error}");
-                }
-                index.find(&query)
-            };
+            if let Err(error) = self.index().refresh(&self.store, self.eyes.as_deref()) {
+                eprintln!("ashlar: the search has old data: {error}");
+            }
+            let like = query.like.as_ref().and_then(|item| item.thumb.as_ref());
+            let like = like.and_then(|thumb| self.print_of(&thumb.url));
+            let results = self.index().find(&query, like.as_ref());
             self.searches.finish(number);
             (self.sink)(Event::Results { number, results });
         }
@@ -813,12 +912,12 @@ mod tests {
 
     fn index(store: &Store) -> Index {
         let mut index = Index::default();
-        index.refresh(store).unwrap();
+        index.refresh(store, None).unwrap();
         index
     }
 
     fn ids(index: &Index, query: &Query) -> Vec<u64> {
-        let list = index.find(query).list;
+        let list = index.find(query, None).list;
         let items = (0..list.len()).filter_map(|index| list.item(index));
         items.map(|item| item.id).collect()
     }
@@ -919,10 +1018,11 @@ mod tests {
 
     #[test]
     fn a_block_in_two_channels_shows_once() {
-        let results = index(&store()).find(&Query {
+        let query = Query {
             text: "cutting".into(),
             ..Query::default()
-        });
+        };
+        let results = index(&store()).find(&query, None);
         assert_eq!((results.list.len(), results.places.len()), (1, 1));
         assert_eq!(results.channels, 2);
         let hit = &results.places[0];
@@ -951,7 +1051,7 @@ mod tests {
             "empty",
             r#"{"id":7,"type":"Text","title":"An arch"}"#,
         );
-        index.refresh(&store).unwrap();
+        index.refresh(&store, None).unwrap();
         assert_eq!(find(&index, "arch"), [7]);
         // The same place has other contents now.
         save(
@@ -959,11 +1059,11 @@ mod tests {
             "empty",
             r#"{"id":7,"type":"Text","title":"A gate"}"#,
         );
-        index.refresh(&store).unwrap();
+        index.refresh(&store, None).unwrap();
         assert_eq!(find(&index, "arch"), [] as [u64; 0]);
         assert_eq!(find(&index, "gate"), [7]);
         store.wipe().unwrap();
-        index.refresh(&store).unwrap();
+        index.refresh(&store, None).unwrap();
         assert_eq!(find(&index, ""), [] as [u64; 0]);
     }
 }

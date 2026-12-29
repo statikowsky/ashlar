@@ -1,13 +1,19 @@
 //! The search in all channels of the user: its field, its filters and its
 //! results. The results are in the grid, in place of the channel below.
 
-use ashlar_core::{Color, Place, Query, Results, Shape, Type};
+use ashlar_core::{Color, Place, Progress, Query, Results, Shape, Type};
 use gpui::{AnyElement, AnyView, App, PathBuilder, Rgba, rgb};
 
 use super::*;
 
 actions!(search, [Left, Right, Up, Down, Open]);
 
+pub(super) const HINT: &str = "A word, a site, or type:image in:stone color:red";
+const LIKE_HINT: &str = "Add a word";
+/// While Ashlar still looks at images, the results come again after this time.
+const NEW_RESULTS: Duration = Duration::from_secs(2);
+/// In a smaller cell, there is no space for "More like this".
+const LIKE_CELL: f32 = 130.0;
 const FILTERS: f32 = 44.0;
 const COUNT: f32 = 26.0;
 /// The space of the filters, and of the line with the number of blocks.
@@ -57,6 +63,9 @@ pub(super) struct Search {
     with_keys: bool,
     /// The scroll position of the channel below.
     behind: f32,
+    /// The search before "More like this", and its scroll position.
+    before: Option<(Box<Search>, f32)>,
+    asked: Option<Instant>,
 }
 
 impl Search {
@@ -76,6 +85,8 @@ impl Search {
     fn order(&self) -> &'static str {
         if self.results.places.is_empty() {
             ""
+        } else if self.query.like.is_some() {
+            "Most similar first"
         } else if self.query.has_words() {
             "Best match first"
         } else if self.query.has_color() {
@@ -118,7 +129,7 @@ impl Browser {
             self.message = None;
             self.start_list(0.0);
             self.select_in_sidebar(cx);
-            self.field.update(cx, |field, _| field.put(""));
+            self.show_query(&Query::default(), cx);
             self.ask_search(true, cx);
         }
         self.field.update(cx, |field, cx| field.select_all(cx));
@@ -130,6 +141,29 @@ impl Browser {
     pub fn search_for(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.open_search(&OpenSearch, window, cx);
         self.field.update(cx, |field, cx| field.set_text(text, cx));
+    }
+
+    /// Puts the text of a query into the field.
+    pub(super) fn show_query(&mut self, query: &Query, cx: &mut Context<Self>) {
+        let like = query.like.is_some();
+        self.field.update(cx, |field, cx| {
+            field.put(&query.text);
+            field.set_hint(if like { LIKE_HINT } else { HINT });
+            cx.notify();
+        });
+    }
+
+    /// Goes to the search before "More like this", or closes the search.
+    pub(super) fn search_back(&mut self, cx: &mut Context<Self>) {
+        let before = self.search.as_mut().and_then(|search| search.before.take());
+        let Some((before, scroll)) = before else {
+            return self.close_search(cx);
+        };
+        self.show_query(&before.query, cx);
+        self.search = Some(*before);
+        self.start_list(scroll);
+        self.select_in_sidebar(cx);
+        self.ask_search(false, cx);
     }
 
     pub(super) fn close_search(&mut self, cx: &mut Context<Self>) {
@@ -151,6 +185,7 @@ impl Browser {
             .text()
             .clone_into(&mut search.query.text);
         search.changed |= changed;
+        search.asked = Some(Instant::now());
         search.number = self.engine.search(search.query.clone());
         cx.notify();
     }
@@ -185,9 +220,185 @@ impl Browser {
     }
 
     fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.field.update(cx, |field, _| field.put(""));
+        self.show_query(&Query::default(), cx);
         self.filter(|query| *query = Query::default(), cx);
         window.focus(&self.field.focus_handle(cx), cx);
+    }
+
+    // Images that look alike.
+
+    pub(super) fn set_sights(&mut self, sights: Sights, cx: &mut Context<Self>) {
+        let old = std::mem::replace(&mut self.sights, sights);
+        let Some(search) = &self.search else {
+            return;
+        };
+        let done = |progress: Option<Progress>| progress.is_some_and(|p| p.done == p.total);
+        let uses = match search.query.like {
+            Some(_) if sights.alike.is_none() => {
+                // The user turned it off.
+                self.filter(|query| query.like = None, cx);
+                return self.field.update(cx, |field, _| field.set_hint(HINT));
+            }
+            Some(_) => (old.alike, sights.alike),
+            None if search.query.has_words() => (old.words, sights.words),
+            None => return,
+        };
+        let waited = search.asked.is_none_or(|at| at.elapsed() >= NEW_RESULTS);
+        if uses.0 != uses.1 && (waited || done(uses.1) || uses.1.is_none()) {
+            self.ask_search(false, cx);
+        }
+    }
+
+    /// True when the option for similar images is on.
+    pub fn finds_similar(&self) -> bool {
+        self.sights.alike.is_some()
+    }
+
+    pub(super) fn can_like(&self) -> bool {
+        self.engine.has_eyes() && self.sidebar.is_some()
+    }
+
+    /// The open block, or the result that the keys selected.
+    pub(super) fn item_to_like(&self, cx: &App) -> Option<Arc<Item>> {
+        let cursor = || self.search.as_ref()?.cursor;
+        let index = match self.block_is_open(cx) {
+            true => Some(self.at),
+            false => cursor(),
+        };
+        let item = self.item(index?)?;
+        (self.can_like() && item.thumb.is_some()).then_some(item)
+    }
+
+    pub(super) fn more_like_this(
+        &mut self,
+        _: &MoreLikeThis,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(item) = self.item_to_like(cx) {
+            self.like(item, window, cx);
+        }
+    }
+
+    /// Finds the images that look like this one. The first time, it asks if
+    /// Ashlar can look at the images.
+    fn like(&mut self, item: Arc<Item>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sights.alike.is_some() {
+            return self.show_like(item, window, cx);
+        }
+        let answer = window.prompt(
+            PromptLevel::Info,
+            "Find similar images?",
+            Some(
+                "Ashlar must look at each of your images once. It does this on your Mac, and \
+                 nothing goes to the network. The first pass takes some time and power.\n\n\
+                 You can turn this off in the settings. Then Ashlar deletes what it found.",
+            ),
+            &["Turn On", "Not Now"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await == Ok(0) {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.engine.set_sight(Sight::Alike, true);
+                    this.sights.alike = Some(Progress::default());
+                    this.show_like(item, window, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn show_like(&mut self, item: Arc<Item>, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_block(cx);
+        let scroll = self.scroll_top();
+        let old = self.search.take();
+        let behind = old.as_ref().map_or(scroll, |old| old.behind);
+        self.search = Some(Search {
+            query: Query {
+                like: Some(item),
+                ..Query::default()
+            },
+            behind,
+            before: old.map(|old| (Box::new(old), scroll)),
+            ..Search::default()
+        });
+        self.message = None;
+        self.start_list(0.0);
+        self.select_in_sidebar(cx);
+        let query = self.search.as_ref().map(|search| search.query.clone());
+        self.show_query(&query.unwrap_or_default(), cx);
+        self.ask_search(true, cx);
+        self.open_search(&OpenSearch, window, cx);
+    }
+
+    /// The small image in the field.
+    pub(super) fn like_job(&self) -> Option<ThumbJob> {
+        let like = self.search.as_ref()?.query.like.as_ref()?;
+        let url = like.thumb.as_ref()?.url.clone();
+        let (key, px) = (ThumbKey::new(&url), self.px);
+        self.thumbs.needs(key).then_some(ThumbJob { key, url, px })
+    }
+
+    /// True when a block with the mouse on it shows "More like this".
+    pub(super) fn has_like(&self, item: &Item) -> bool {
+        self.can_like()
+            && (self.search.is_some() || self.finds_similar())
+            && self.grid.cell >= LIKE_CELL
+            && item.kind != Kind::Channel
+            && item.thumb.is_some()
+    }
+
+    pub(super) fn set_over(&mut self, index: usize, over: bool, cx: &mut Context<Self>) {
+        let next = over.then_some(index);
+        if over || self.over == Some(index) {
+            self.over = next;
+            cx.notify();
+        }
+    }
+
+    /// Shows when the mouse is over an image. Only the block below the mouse
+    /// has this button: one in each block makes the scroll slower.
+    pub(super) fn like_button(
+        &self,
+        index: usize,
+        item: &Arc<Item>,
+        image: Option<Rect>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let image = image.filter(|_| self.over == Some(index) && self.has_like(item))?;
+        let item = item.clone();
+        let line = theme.line_hover;
+        let button = div()
+            .id("like")
+            .debug_selector(|| format!("like-{index}"))
+            .px_2()
+            .py_1()
+            .bg(rgb(0x000000))
+            .text_color(rgb(0xFFFFFF))
+            .text_size(px(12.0))
+            .border_1()
+            .border_color(rgb(0x000000))
+            .hover(move |style| style.border_color(line))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.like(item.clone(), window, cx);
+            }))
+            .child("More like this");
+        let place = div()
+            .absolute()
+            .left_0()
+            .w(px(self.grid.cell))
+            .top(px(image.top))
+            .h(px(image.height - 8.0))
+            .flex()
+            .justify_center()
+            .items_end()
+            .invisible()
+            // A scroll moves the block away from the mouse.
+            .group_hover("block", |style| style.visible())
+            .child(control(button));
+        Some(place)
     }
 
     /// The keys go from the field to the first block, and between the blocks.
@@ -265,10 +476,11 @@ impl Browser {
 
     /// The title bar of the search.
     pub(super) fn search_header(
-        &self,
+        &mut self,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        let like = self.like_mark(theme, cx);
         let search = self.search.as_ref();
         let text = theme.text;
         let has_any = search.is_some_and(|search| search.query != Query::default());
@@ -304,6 +516,7 @@ impl Browser {
                 }),
             )
             .child(lens(theme.text_muted))
+            .children(like)
             .child(div().flex_1().min_w_0().child(self.field.clone()))
             .children(clear);
         let close = div()
@@ -329,6 +542,57 @@ impl Browser {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press_title))
             .child(control(field).flex_1().min_w_0())
             .child(control(close))
+    }
+
+    /// The image that the results look like.
+    fn like_mark(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let like = self.search.as_ref()?.query.like.clone()?;
+        let key = like.thumb.as_ref().map(|thumb| ThumbKey::new(&thumb.url));
+        let image = key.and_then(|key| self.thumbs.draw(key));
+        let name = like.title.as_ref().filter(|title| !title.is_empty());
+        let name = name.map_or("Similar images".into(), |name| format!("Similar to {name}"));
+        let text = theme.text;
+        let remove = div()
+            .id("remove-like")
+            .debug_selector(|| "remove-like".into())
+            .px_1()
+            .cursor_pointer()
+            .text_color(theme.text_muted)
+            .hover(move |style| style.text_color(text))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.filter(|query| query.like = None, cx);
+                this.field.update(cx, |field, _| field.set_hint(HINT));
+            }))
+            .child("×");
+        let mark = div()
+            .debug_selector(|| "like".into())
+            .flex_none()
+            .h(px(22.0))
+            .mr_2()
+            .pl(px(3.0))
+            .flex()
+            .items_center()
+            .gap_2()
+            .bg(theme.line)
+            .children(image.map(|image| {
+                let image = gpui::img(gpui::ImageSource::Render(image));
+                image
+                    .w(px(24.0))
+                    .h(px(16.0))
+                    .object_fit(gpui::ObjectFit::Cover)
+            }))
+            .child(
+                div()
+                    .max_w(px(180.0))
+                    .truncate()
+                    .child(SharedString::from(name)),
+            )
+            .child(remove);
+        Some(mark)
     }
 
     /// The filters, and the number of blocks.
@@ -458,7 +722,7 @@ impl Browser {
             .gap_4()
             .text_color(theme.text_muted)
             .children(count(search).map(|text| div().flex_none().child(text)))
-            .children(self.not_all(theme))
+            .children(self.not_all(search, theme))
             .child(div().flex_1())
             .child(div().flex_none().child(right));
         let bars = div()
@@ -478,9 +742,24 @@ impl Browser {
         channels.find(|channel| channel.slug.as_ref() == Some(slug))
     }
 
-    /// Without the offline copy, the search does not know all blocks.
-    fn not_all(&self, theme: &Theme) -> Option<impl IntoElement + use<>> {
+    /// The search does not know all images or all blocks.
+    fn not_all(&self, search: &Search, theme: &Theme) -> Option<impl IntoElement + use<>> {
+        let query = &search.query;
+        let looks = match query.like {
+            Some(_) => self.sights.alike,
+            None => self.sights.words.filter(|_| query.has_words()),
+        };
+        let looks = looks.filter(|looks| looks.done < looks.total);
+        let looks = looks.map(|Progress { done, total }| {
+            let pause = if self.sights.paused {
+                "The work has a pause. "
+            } else {
+                ""
+            };
+            format!("{pause}Ashlar looked at {done} of {total} images.")
+        });
         let text = match &self.sync {
+            _ if looks.is_some() => looks.as_deref().unwrap_or_default(),
             SyncState::Off => "Only in what you opened before. The offline copy has all.",
             SyncState::Copies {
                 part: Part::Blocks, ..
@@ -496,7 +775,7 @@ impl Browser {
             .cursor_pointer()
             .hover(move |style| style.text_color(color))
             .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx))
-            .child(text);
+            .child(SharedString::from(text.to_owned()));
         Some(note)
     }
 
@@ -506,6 +785,8 @@ impl Browser {
         let all = search.query.is_empty();
         let text = if all {
             "The blocks of your channels are not on this computer"
+        } else if search.query.like.is_some() {
+            "No other image looks like this"
         } else {
             "No block has all of this"
         };
@@ -823,6 +1104,7 @@ mod tests {
             channel: None,
             shape: Some(Shape::Tall),
             color: Some(Color::Blue),
+            like: None,
         };
         assert_eq!(query(&browser, cx).unwrap(), all);
         // The same buttons turn the filters off.
@@ -918,5 +1200,145 @@ mod tests {
         give(&browser, Event::SignedOut, cx);
         assert_eq!(query(&browser, cx), None);
         assert_eq!(browser.read_with(cx, |b, _| b.list().len()), 0);
+    }
+
+    /// The UI does not know what the system sees.
+    struct Blind;
+
+    impl ashlar_core::Eyes for Blind {
+        fn version(&self) -> u32 {
+            1
+        }
+        fn print(&self, _: &[u8]) -> Result<Vec<f32>, String> {
+            Err(String::new())
+        }
+        fn words(&self, _: &[u8]) -> Result<String, String> {
+            Err(String::new())
+        }
+    }
+
+    const LIKE: &str = if cfg!(target_os = "macos") {
+        "cmd-l"
+    } else {
+        "ctrl-l"
+    };
+
+    fn like(browser: &Entity<Browser>, cx: &mut VisualTestContext) -> Option<u64> {
+        query(browser, cx)?.like.map(|item| item.id)
+    }
+
+    fn sights(alike: Option<(usize, usize)>) -> Event {
+        let alike = alike.map(|(done, total)| Progress { done, total });
+        Event::Sights(Sights {
+            alike,
+            ..Sights::default()
+        })
+    }
+
+    #[gpui::test]
+    fn the_first_search_for_similar_images_asks(cx: &mut TestAppContext) {
+        let (browser, cx) = window_with(Some(Box::new(Blind)), cx);
+        sign_in(&browser, cx);
+        paste("some-channel", cx);
+        fill_kinds(&browser, &[Kind::Text, Kind::Image], 2, 1, cx);
+        // A text has no image.
+        browser.update(cx, |b, cx| b.open_block(0, cx));
+        cx.simulate_keystrokes(LIKE);
+        assert!(!cx.has_pending_prompt());
+        cx.simulate_keystrokes("right");
+        assert_eq!(shown(&browser, cx), Some(101));
+        cx.simulate_keystrokes(LIKE);
+        cx.simulate_prompt_answer("Not Now");
+        cx.run_until_parked();
+        assert_eq!(like(&browser, cx), None);
+        cx.simulate_keystrokes(LIKE);
+        cx.simulate_prompt_answer("Turn On");
+        cx.run_until_parked();
+        assert_eq!((like(&browser, cx), shown(&browser, cx)), (Some(101), None));
+        assert!(cx.debug_bounds("like").is_some());
+
+        // The filters and the words go together with the image.
+        give(&browser, sights(Some((1, 9))), cx);
+        cx.simulate_input("red");
+        press("filter-Tall", cx);
+        let query = query(&browser, cx).unwrap();
+        assert_eq!((&*query.text, query.shape), ("red", Some(Shape::Tall)));
+        assert_eq!(like(&browser, cx), Some(101));
+        press("remove-like", cx);
+        assert_eq!(like(&browser, cx), None);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(slug(&browser, cx).as_deref(), Some("some-channel"));
+    }
+
+    #[gpui::test]
+    fn escape_goes_back_in_a_chain_of_similar_images(cx: &mut TestAppContext) {
+        let (browser, cx) = window_with(Some(Box::new(Blind)), cx);
+        sign_in(&browser, cx);
+        give(&browser, sights(Some((9, 9))), cx);
+        cx.simulate_keystrokes(SEARCH);
+        cx.simulate_input("wall");
+        answer(&browser, 0..9, cx);
+        // The button shows with the mouse on the image. The block stays closed.
+        let bounds = cx.debug_bounds("result-channel-1").unwrap();
+        let image = bounds.center() - point(px(0.0), px(120.0));
+        assert!(cx.debug_bounds("like-1").is_none());
+        cx.simulate_mouse_move(image, None, Modifiers::default());
+        assert!(cx.debug_bounds("like-2").is_none());
+        press("like-1", cx);
+        assert_eq!((like(&browser, cx), shown(&browser, cx)), (Some(1), None));
+        assert_eq!(query(&browser, cx).unwrap().text, "");
+        answer(&browser, 4..9, cx);
+        cx.simulate_keystrokes("down right");
+        cx.simulate_keystrokes(LIKE);
+        assert_eq!(like(&browser, cx), Some(5));
+
+        cx.simulate_keystrokes("escape");
+        assert_eq!(like(&browser, cx), Some(1));
+        assert_eq!(browser.read_with(cx, |b, _| b.list().len()), 5);
+        cx.simulate_keystrokes("escape");
+        let text = browser.read_with(cx, |b, cx| b.field.read(cx).text().to_owned());
+        assert_eq!((like(&browser, cx), &*text), (None, "wall"));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(query(&browser, cx), None);
+
+        // The button closes all of them.
+        cx.simulate_keystrokes(SEARCH);
+        answer(&browser, 0..9, cx);
+        cx.simulate_keystrokes("down");
+        cx.simulate_keystrokes(LIKE);
+        press("close-search", cx);
+        assert_eq!(query(&browser, cx), None);
+    }
+
+    #[gpui::test]
+    fn without_the_option_no_image_is_similar(cx: &mut TestAppContext) {
+        let (browser, cx) = window_with(Some(Box::new(Blind)), cx);
+        sign_in(&browser, cx);
+        give(&browser, sights(Some((9, 9))), cx);
+        cx.simulate_keystrokes(SEARCH);
+        answer(&browser, 0..9, cx);
+        cx.simulate_keystrokes("down");
+        cx.simulate_keystrokes(LIKE);
+        assert_eq!(like(&browser, cx), Some(0));
+        give(&browser, sights(None), cx);
+        assert_eq!(like(&browser, cx), None);
+        assert!(query(&browser, cx).is_some());
+        // The settings have the switches.
+        cx.dispatch_action(OpenSettings);
+        assert!(cx.debug_bounds("alike").is_some() && cx.debug_bounds("words").is_some());
+    }
+
+    #[gpui::test]
+    fn a_system_without_eyes_has_no_search_in_images(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        sign_in(&browser, cx);
+        cx.simulate_keystrokes(SEARCH);
+        answer(&browser, 0..9, cx);
+        cx.simulate_keystrokes("down");
+        cx.simulate_keystrokes(LIKE);
+        assert!(!cx.has_pending_prompt() && cx.debug_bounds("like-0").is_none());
+        assert_eq!(like(&browser, cx), None);
+        cx.dispatch_action(OpenSettings);
+        assert!(cx.debug_bounds("alike").is_none());
     }
 }

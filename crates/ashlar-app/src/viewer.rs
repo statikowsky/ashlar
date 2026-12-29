@@ -20,7 +20,7 @@ use gpui::{
     div, img, point, prelude::*, px, relative, rgb,
 };
 
-use crate::browser::{HEADER, WHEEL_SPEED, WINDOW_BUTTONS, button, control};
+use crate::browser::{HEADER, MoreLikeThis, WHEEL_SPEED, WINDOW_BUTTONS, button, control};
 use crate::look::{Look, Rect, ease, mix};
 use crate::player::{Open, Player, clock, detach, sign};
 use crate::rich;
@@ -90,6 +90,8 @@ pub struct Scene {
     /// The place of the block in the grid, and of its image.
     pub cell: Rect,
     pub image: Rect,
+    /// The search can find images like this one.
+    pub can_like: bool,
 }
 
 /// A movement from one value to another one.
@@ -1062,10 +1064,21 @@ impl Viewer {
             .children(self.other_channels(id, theme, cx))
             .children(self.open_file(theme, cx))
             .child(
-                div().flex().child(
-                    button("open-on-arena", "Open on Are.na", theme)
-                        .on_click(move |_, _, cx| cx.open_url(&links::block_url(id))),
-                ),
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        button("open-on-arena", "Open on Are.na", theme)
+                            .on_click(move |_, _, cx| cx.open_url(&links::block_url(id))),
+                    )
+                    .children(self.scene.can_like.then(|| {
+                        button("block-like", "More like this", theme)
+                            .debug_selector(|| "block-like".into())
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(MoreLikeThis), cx);
+                            })
+                    })),
             );
         div()
             .id("information")
