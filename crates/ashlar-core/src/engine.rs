@@ -131,6 +131,11 @@ pub enum Event {
         channels: Vec<Item>,
         total: usize,
     },
+    /// The local copy of a file, after [`Engine::find_file`].
+    Found {
+        block: u64,
+        path: Option<PathBuf>,
+    },
     /// The file of a block, after [`Engine::fetch_file`].
     File {
         block: u64,

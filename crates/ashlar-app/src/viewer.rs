@@ -2,15 +2,17 @@
 //! says in each frame which block it is; this view loads and draws it.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ashlar_core::api::Error;
 use ashlar_core::thumbs::Decoded;
 use ashlar_core::{
-    Block, BlockJob, Engine, Event, FileState, Item, Kind, Next, PictureJob, ThumbJob, ThumbKey,
-    links,
+    Block, BlockJob, Engine, Event, FileState, Item, Kind, Next, Original, PictureJob, ThumbJob,
+    ThumbKey, links,
 };
+use ashlar_media::Source;
 use gpui::{
     AnyElement, ClickEvent, Context, EventEmitter, ImageSource, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement, PinchEvent, Pixels, Point, Render,
@@ -20,9 +22,11 @@ use gpui::{
 
 use crate::browser::{HEADER, WHEEL_SPEED, WINDOW_BUTTONS, button, control};
 use crate::look::{Look, Rect, ease, mix};
+use crate::player::{Open, Player, clock, sign};
 use crate::rich;
 use crate::scrollbar::Scrollbar;
 use crate::settings;
+use crate::slider::{Slide, Slider};
 use crate::theme::Theme;
 use crate::thumbs::{Pause, Playing, render_image};
 
@@ -36,6 +40,11 @@ const COLUMN: f32 = 640.0;
 /// The height of the title and the button below a preview.
 const PANEL: f32 = 132.0;
 const PANEL_WIDTH: f32 = 480.0;
+/// The controls of a video or a sound file.
+const BAR: f32 = 44.0;
+const BAR_WIDTH: f32 = 360.0;
+/// The seconds of a jump with the keys.
+const JUMP: f64 = 5.0;
 /// How long a block grows from its place in the grid.
 const GROW: Duration = Duration::from_millis(220);
 const GLIDE: Duration = Duration::from_millis(180);
@@ -110,6 +119,15 @@ struct Loaded {
     moves: bool,
 }
 
+/// The player of the open block.
+enum Media {
+    Closed,
+    /// The engine looks for a local copy of the file.
+    Opens,
+    Open(Player),
+    Failed(SharedString),
+}
+
 pub struct Viewer {
     engine: Arc<Engine>,
     scene: Scene,
@@ -139,6 +157,16 @@ pub struct Viewer {
     /// The mouse holds the image, and was here.
     drag: Option<Point<Pixels>>,
     file: Option<FileState>,
+    media: Media,
+    /// The tests put their own player here.
+    pub open_media: Open,
+    /// The sound is off, for all blocks until the end of the app.
+    muted: bool,
+    /// Play the block without the user, for a picture of the window.
+    starts: bool,
+    timeline: Slider,
+    /// The view looks at the player in the next frame of the screen.
+    watches: bool,
     info: bool,
     text: ScrollHandle,
     details: ScrollHandle,
@@ -173,6 +201,12 @@ impl Viewer {
             glide: None,
             drag: None,
             file: None,
+            media: Media::Closed,
+            open_media: ashlar_media::open,
+            muted: false,
+            starts: false,
+            timeline: Slider::default(),
+            watches: false,
             info: true,
             text: ScrollHandle::new(),
             details: ScrollHandle::new(),
@@ -202,7 +236,14 @@ impl Viewer {
         };
         let picture = self.block().and_then(|block| block.picture.as_ref());
         let key = picture.map(|picture| ThumbKey::new(&picture.url));
-        (self.blocks.contains_key(&id) || self.errors.contains_key(&id))
+        let plays = match &self.media {
+            Media::Closed => !self.starts,
+            Media::Opens => false,
+            Media::Open(player) => player.status().time >= 1.0,
+            Media::Failed(_) => true,
+        };
+        plays
+            && (self.blocks.contains_key(&id) || self.errors.contains_key(&id))
             && key.is_none_or(|key| {
                 self.pictures.contains_key(&(key, false)) || self.failed.contains(&key)
             })
@@ -229,6 +270,7 @@ impl Viewer {
     pub fn close(&mut self, smooth: bool, cx: &mut Context<Self>) {
         self.move_to(0.0, smooth);
         self.drag = None;
+        self.close_media();
         if !smooth {
             self.shut();
         }
@@ -257,7 +299,118 @@ impl Viewer {
         self.unused
             .extend(pictures.into_values().map(|loaded| loaded.image));
         self.stop();
+        self.close_media();
         self.request(Vec::new(), Vec::new());
+    }
+
+    // The player.
+
+    /// What Ashlar can play of the open block.
+    pub fn media(&self) -> Option<ashlar_core::Media> {
+        Some(self.media_file()?.1)
+    }
+
+    fn media_file(&self) -> Option<(&Original, ashlar_core::Media)> {
+        let file = self.block()?.file.as_ref()?;
+        Some((file, file.media()?))
+    }
+
+    #[cfg(all(test, feature = "shots"))]
+    pub fn has_player(&self) -> bool {
+        matches!(self.media, Media::Open(_))
+    }
+
+    fn close_media(&mut self) {
+        if let Media::Open(player) = std::mem::replace(&mut self.media, Media::Closed) {
+            player.close(&mut self.unused);
+        }
+    }
+
+    /// Plays the file of the block, or stops it. False when there is nothing
+    /// to play.
+    pub fn toggle_play(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((file, _)) = self.media_file() else {
+            return false;
+        };
+        let file = file.clone();
+        match &mut self.media {
+            Media::Open(player) => player.toggle(),
+            Media::Opens => self.media = Media::Closed,
+            Media::Closed | Media::Failed(_) => {
+                self.media = Media::Opens;
+                self.engine.find_file(file);
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    /// Plays the local copy. Without one, the player loads the file from the
+    /// web address, only as far as it needs.
+    fn open_media(&mut self, block: u64, path: Option<PathBuf>) {
+        let waits = matches!(self.media, Media::Opens) && self.id() == Some(block);
+        let Some((file, _)) = self.media_file().filter(|_| waits) else {
+            return;
+        };
+        let source = match path {
+            Some(path) => Source::File(path),
+            None => Source::Web(file.url.to_string()),
+        };
+        self.media = match Player::open(self.open_media, &source, self.muted) {
+            Ok(player) => Media::Open(player),
+            Err(error) => Media::Failed(error.into()),
+        };
+    }
+
+    pub fn start(&mut self) {
+        (self.starts, self.muted) = (true, true);
+    }
+
+    /// Some seconds forward (1) or back (-1).
+    pub fn jump(&mut self, step: f64, cx: &mut Context<Self>) {
+        if let Media::Open(player) = &mut self.media {
+            player.jump(step * JUMP);
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_sound(&mut self, cx: &mut Context<Self>) {
+        self.muted = !self.muted;
+        if let Media::Open(player) = &mut self.media {
+            player.set_muted(self.muted);
+        }
+        cx.notify();
+    }
+
+    /// Takes the news of the player. True when the screen must change.
+    fn look_at_player(&mut self) -> bool {
+        let Media::Open(player) = &mut self.media else {
+            return false;
+        };
+        let changes = player.look(self.size.0, &mut self.unused);
+        if let Some(error) = player.status().error.clone() {
+            self.close_media();
+            self.media = Media::Failed(error.into());
+        }
+        changes
+    }
+
+    /// While the player works, looks at it in each frame of the screen, but
+    /// draws the window only when something changed.
+    fn watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let busy = matches!(&self.media, Media::Open(player) if player.is_busy());
+        if !busy || self.watches {
+            return;
+        }
+        self.watches = true;
+        cx.on_next_frame(window, |this, window, cx| {
+            this.watches = false;
+            if this.look_at_player() {
+                cx.notify();
+            } else {
+                this.watch(window, cx);
+            }
+        });
     }
 
     /// The image of the open block, if it moves.
@@ -338,6 +491,11 @@ impl Viewer {
             self.look = self.look.moved(0.0, 0.0, self.stage(), fit);
         }
         self.ask();
+        if self.starts && self.media().is_some() && self.toggle_play(cx) {
+            self.starts = false;
+        }
+        self.look_at_player();
+        self.watch(window, cx);
         let moving = self.moving().map(|job| job.key);
         if self.playing.as_ref().map(|(key, _)| *key) != moving {
             self.stop();
@@ -350,6 +508,7 @@ impl Viewer {
     /// Another block is open now.
     fn change(&mut self, cx: &mut Context<Self>) {
         (self.look, self.glide, self.drag, self.file) = (Look::REST, None, None, None);
+        self.close_media();
         self.text.set_offset(Point::default());
         self.details.set_offset(Point::default());
         let near: Vec<u64> = self.scene.near.iter().map(|(item, _)| item.id).collect();
@@ -457,6 +616,7 @@ impl Viewer {
             Event::PictureFailed { key } => {
                 self.failed.insert(key);
             }
+            Event::Found { block, path } => self.open_media(block, path),
             Event::AlsoIn {
                 block,
                 channels,
@@ -534,6 +694,13 @@ impl Viewer {
     /// has the shape of the small one and fills the window.
     fn natural(&self, item: &Item, block: Option<&Block>) -> Option<(f32, f32)> {
         let current = self.scene.item.as_ref().map(|item| item.id);
+        // The player knows it for sure.
+        if let Media::Open(player) = &self.media
+            && let Some((width, height)) = player.status().size
+            && current == Some(item.id)
+        {
+            return Some((width as f32, height as f32));
+        }
         let size = block
             .and_then(|block| block.picture.as_ref()?.size)
             .or(self.scene.size.filter(|_| current == Some(item.id)));
@@ -548,19 +715,25 @@ impl Viewer {
     fn place_of(&self, item: &Item, block: Option<&Block>) -> Option<Rect> {
         let natural = self.natural(item, block)?;
         let area = self.stage().inset(PADDING);
+        let media = block.and_then(|block| block.file.as_ref()?.media());
+        if media == Some(ashlar_core::Media::Video) {
+            let height = (area.height - BAR).max(1.0);
+            return Some(Rect { height, ..area }.fit(natural));
+        }
         if item.kind == Kind::Image {
             return Some(area.fit(natural));
         }
+        let panel = panel_height(media);
         let width = area.width.min(COLUMN);
         let space = Rect {
             left: area.center().0 - width / 2.0,
             width,
-            height: (area.height - PANEL).max(1.0),
+            height: (area.height - panel).max(1.0),
             ..area
         };
         let place = space.fit(natural);
         // The image and the text below it are in the middle together.
-        let top = area.top + (area.height - PANEL - place.height).max(0.0) / 2.0;
+        let top = area.top + (area.height - panel - place.height).max(0.0) / 2.0;
         Some(Rect { top, ..place })
     }
 
@@ -845,6 +1018,7 @@ impl Viewer {
             .children(description)
             .child(div().flex().flex_col().gap_1p5().children(rows))
             .children(self.other_channels(id, theme, cx))
+            .children(self.open_file(theme, cx))
             .child(
                 div().flex().child(
                     button("open-on-arena", "Open on Are.na", theme)
@@ -951,8 +1125,100 @@ impl Viewer {
                 (None, Some(error)) => Some(Self::center(error.clone(), theme)),
                 (None, None) => None,
             },
+            _ if self.media() == Some(ashlar_core::Media::Video) => self.video_bar(theme, cx),
             _ => Some(self.panel(item, theme, cx)),
         }
+    }
+
+    /// The controls below a video.
+    fn video_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (stage, fit) = (self.stage(), self.fit()?);
+        let width = fit.width.max(BAR_WIDTH).min(stage.width - 2.0 * PADDING);
+        let bar = div()
+            .absolute()
+            .left(px(fit.center().0 - width / 2.0))
+            .top(px(fit.top + fit.height - stage.top))
+            .w(px(width))
+            .child(self.controls(theme, cx));
+        Some(bar.into_any_element())
+    }
+
+    /// The button, the time and the sound of the player.
+    fn controls(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (muted, text) = (theme.text_muted, theme.text);
+        let bar = div()
+            .h(px(BAR))
+            .w_full()
+            .flex()
+            .items_center()
+            .gap_3()
+            .text_size(px(12.0))
+            .text_color(muted);
+        if let Media::Failed(error) = &self.media {
+            let text = format!("Ashlar cannot play this file: {error}");
+            return bar.justify_center().child(text);
+        }
+        let status = match &self.media {
+            Media::Open(player) => Some(player.status()),
+            _ => None,
+        };
+        let plays = status.is_some_and(|status| status.plays);
+        let waits = matches!(self.media, Media::Opens)
+            || status.is_some_and(|status| plays && status.waits);
+        let length = status.and_then(|status| status.length);
+        let right = match length {
+            _ if waits => "Loads…".into(),
+            Some(length) => clock(length),
+            None => String::new(),
+        };
+        let part = match &self.media {
+            Media::Open(player) => player.part(),
+            _ => 0.0,
+        };
+        let view = cx.entity().downgrade();
+        let slide = move |slide: Slide, cx: &mut gpui::App| {
+            let Slide::To(part) = slide else { return };
+            let _ = view.update(cx, |this, cx| {
+                if let Media::Open(player) = &mut this.media {
+                    player.seek(part);
+                    cx.notify();
+                }
+            });
+        };
+        let button = |id: &'static str| {
+            div()
+                .id(id)
+                .debug_selector(|| id.into())
+                .flex_none()
+                .h(px(28.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |style| style.text_color(text))
+        };
+        let play = button("play-pause")
+            .w(px(28.0))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.toggle_play(cx);
+            }))
+            .child(sign(plays, 11.0, text));
+        let sound = button("sound")
+            .w(px(56.0))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_sound(cx)))
+            .child(if self.muted { "Unmute" } else { "Mute" });
+        let time = clock(status.map_or(0.0, |status| status.time));
+        bar.child(play)
+            .child(div().flex_none().min_w(px(32.0)).text_right().child(time))
+            .child(
+                div()
+                    .debug_selector(|| "timeline".into())
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.timeline.show(part, slide, theme).w_full()),
+            )
+            .child(div().flex_none().min_w(px(32.0)).child(right))
+            .child(sound)
     }
 
     fn text_page(&self, block: &Block, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -993,9 +1259,10 @@ impl Viewer {
     fn panel(&self, item: &Item, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let block = self.block();
         let (stage, fit) = (self.stage(), self.fit());
+        let height = panel_height(self.media());
         let top = match fit {
             Some(fit) => fit.top + fit.height,
-            None => stage.center().1 - PANEL / 2.0,
+            None => stage.center().1 - height / 2.0,
         };
         let file = block.and_then(|block| block.file.as_ref());
         let source = block.and_then(|block| block.source.as_ref());
@@ -1039,7 +1306,7 @@ impl Viewer {
             .left(px(stage.center().0 - width / 2.0))
             .top(px(top - stage.top))
             .w(px(width))
-            .h(px(PANEL))
+            .h(px(height))
             .pt_4()
             .flex()
             .flex_col()
@@ -1061,8 +1328,44 @@ impl Viewer {
                     .truncate()
                     .child(detail)
             }))
+            .children(self.media().map(|_| self.controls(theme, cx)))
             .children(open.map(|open| div().pt_1().child(open)))
             .into_any_element()
+    }
+
+    /// The way to the app of the system for a video, which has no space for a
+    /// button.
+    fn open_file(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (file, kind) = self.media_file()?;
+        if kind != ashlar_core::Media::Video {
+            return None;
+        }
+        let name = match &self.file {
+            Some(FileState::Loading(bytes)) if file.bytes > 0 => {
+                format!("Downloads… {} %", (bytes * 100 / file.bytes).min(100))
+            }
+            Some(FileState::Loading(_)) => "Downloads…".into(),
+            _ => "Open the file".into(),
+        };
+        let block = self.block().cloned()?;
+        let button = button("open-block", name, theme)
+            .debug_selector(|| "open-block".into())
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(Go::Open(block.clone()))));
+        let error = match &self.file {
+            Some(FileState::Failed(error)) => Some(error.clone()),
+            _ => None,
+        };
+        let error = error.map(|error| div().text_color(theme.text_muted).child(error));
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap_2()
+                .child(button)
+                .children(error)
+                .into_any_element(),
+        )
     }
 
     /// The best image that is here, without a new copy to the GPU while the
@@ -1114,7 +1417,12 @@ impl Viewer {
         let image = at(place, clip)
             .id("picture")
             .debug_selector(|| "picture".into());
+        let film = match &self.media {
+            Media::Open(player) => player.picture(),
+            _ => None,
+        };
         let image = match self.image() {
+            _ if film.is_some() => image.children(film),
             Some(image_data) => image.child(
                 img(ImageSource::Render(image_data))
                     .id(("image", item.id))
@@ -1125,6 +1433,36 @@ impl Viewer {
         };
         let layer = at(clip, Rect::default()).id("stage").overflow_hidden();
         if !self.covers() {
+            return Some(layer.child(image).into_any_element());
+        }
+        if self.media() == Some(ashlar_core::Media::Video) {
+            let rests = match &self.media {
+                Media::Open(player) => !player.status().plays,
+                Media::Closed => true,
+                Media::Opens | Media::Failed(_) => false,
+            };
+            let start = rests.then(|| {
+                div()
+                    .size(px(64.0))
+                    .rounded_full()
+                    .bg(gpui::rgba(0x0000_0099))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(sign(false, 22.0, rgb(0xFF_FFFF)))
+            });
+            let start = div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .children(start);
+            let image = image.cursor_pointer().child(start).on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| {
+                    this.toggle_play(cx);
+                },
+            ));
             return Some(layer.child(image).into_any_element());
         }
         if item.kind != Kind::Image {
@@ -1170,6 +1508,11 @@ impl Viewer {
     }
 }
 
+/// The height of the title, the controls and the button.
+fn panel_height(media: Option<ashlar_core::Media>) -> f32 {
+    PANEL + if media.is_some() { BAR } else { 0.0 }
+}
+
 /// "Image, 2992 × 2244"
 fn kind(item: &Item, block: Option<&Arc<Block>>) -> String {
     let size = block.and_then(|block| block.picture.as_ref()?.size);
@@ -1178,7 +1521,14 @@ fn kind(item: &Item, block: Option<&Arc<Block>>) -> String {
         (Kind::Image, None) => "Image".into(),
         (Kind::Text, _) => "Text".into(),
         (Kind::Link, _) => "Link".into(),
-        (Kind::Attachment, _) => "File".into(),
+        (Kind::Attachment, _) => {
+            let media = block.and_then(|block| block.file.as_ref()?.media());
+            match media {
+                Some(ashlar_core::Media::Video) => "Video".into(),
+                Some(ashlar_core::Media::Sound) => "Sound".into(),
+                None => "File".into(),
+            }
+        }
         (Kind::Embed, _) => "Embed".into(),
         _ => "Not available".into(),
     }

@@ -657,9 +657,20 @@ fn a_file_opens_from_a_local_copy() {
             _ => None,
         })
     };
+    let find = |file| {
+        engine.find_file(file);
+        wait(&events, |event| match event {
+            Event::Found { block: 4, path } => Some(path),
+            _ => None,
+        })
+    };
     let report = file(4);
+    // The player asks for a local copy, and that is not a download.
+    assert_eq!(find(report.clone()), None);
+    assert!(server.requests("/original/4").is_empty());
     engine.fetch_file(report.clone());
     let path = ready();
+    assert_eq!(find(report.clone()), Some(path.clone()));
     assert_eq!(path.file_name().unwrap(), "A report.pdf");
     assert_eq!(std::fs::read(&path).unwrap(), b"file 4");
     engine.fetch_file(report);

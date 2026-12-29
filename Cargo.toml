@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ashlar-core", "crates/ashlar-app"]
+members = ["crates/ashlar-core", "crates/ashlar-media", "crates/ashlar-app"]
 default-members = ["crates/ashlar-app"]
 
 [workspace.package]

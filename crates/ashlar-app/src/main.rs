@@ -9,6 +9,7 @@ mod ghost;
 mod look;
 mod measure;
 mod palette;
+mod player;
 mod rich;
 mod scrollbar;
 mod secrets;
@@ -33,9 +34,10 @@ use gpui::{
 };
 
 use crate::browser::{
-    Back, Bottom, Browser, NextBlock, OpenPalette, OpenSettings, PageDown, PageUp, Paste,
-    PreviousBlock, Quit, Refresh, ShowDataFolder, SignIn, SignOut, ToggleInfo, TogglePlay,
-    ToggleSidebar, ToggleSync, Top, ZoomIn, ZoomOut, ZoomReset,
+    Back, Bottom, Browser, JumpBack, JumpForward, NextBlock, OpenPalette, OpenSettings, PageDown,
+    PageUp, Paste, PlayOrScroll, PreviousBlock, Quit, Refresh, ShowDataFolder, SignIn, SignOut,
+    ToggleInfo, TogglePlay, ToggleSidebar, ToggleSound, ToggleSync, Top, ZoomIn, ZoomOut,
+    ZoomReset,
 };
 
 /// A shortcut with ⌘ on macOS and Ctrl on the other systems.
@@ -53,7 +55,7 @@ macro_rules! main_key {
 }
 
 const USAGE: &str = "usage: ashlar [channel link or slug] [--show grid|sign-in|settings|commands] \
-     [--block number] [--ghost] [--measure] [--shot file.png]";
+     [--block number] [--play] [--ghost] [--measure] [--shot file.png]";
 
 /// What the window shows at the start, for pictures of the app.
 #[derive(Clone, Copy, PartialEq)]
@@ -75,6 +77,8 @@ struct Options {
     show: Option<Page>,
     /// The number of the block to open: 1 is the first one.
     block: Option<usize>,
+    /// Plays the file of this block, without sound.
+    play: bool,
 }
 
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
@@ -92,6 +96,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
                     _ => return Err(USAGE.into()),
                 });
             }
+            "--play" => options.play = true,
             "--block" => {
                 let number = args.next().and_then(|number| number.parse().ok());
                 options.block = Some(number.filter(|&number| number > 0).ok_or(USAGE)?);
@@ -227,6 +232,8 @@ fn commands(cx: &mut App) {
             MenuItem::action("Next Block", NextBlock),
             MenuItem::action("Previous Block", PreviousBlock),
             MenuItem::action("Show or Hide the Information", ToggleInfo),
+            MenuItem::action("Play or Pause", PlayOrScroll),
+            MenuItem::action("Sound On or Off", ToggleSound),
         ]),
     ]);
 }
@@ -269,7 +276,10 @@ fn shortcuts() -> Vec<KeyBinding> {
         KeyBinding::new("right", NextBlock, Some("Block")),
         KeyBinding::new("left", PreviousBlock, Some("Block")),
         KeyBinding::new("i", ToggleInfo, Some("Block")),
-        KeyBinding::new("space", PageDown, Some("Block")),
+        KeyBinding::new("space", PlayOrScroll, Some("Block")),
+        KeyBinding::new("shift-right", JumpForward, Some("Block")),
+        KeyBinding::new("shift-left", JumpBack, Some("Block")),
+        KeyBinding::new("m", ToggleSound, Some("Block")),
         KeyBinding::new("shift-space", PageUp, Some("Block")),
         KeyBinding::new("pagedown", PageDown, Some("Block")),
         KeyBinding::new("pageup", PageUp, Some("Block")),
@@ -337,6 +347,9 @@ fn open_window(
             }
             if let Some(number) = options.block {
                 browser.open_block(number - 1, cx);
+                if options.play {
+                    browser.play_block(cx);
+                }
             }
             match options.show {
                 Some(Page::Grid) => browser.toggle_sidebar(&ToggleSidebar, window, cx),
@@ -408,6 +421,7 @@ mod tests {
         assert!(parse(&["--shot"]).is_err());
         assert_eq!(parse(&["--block", "3"]).unwrap().block, Some(3));
         assert!(parse(&["--block", "0"]).is_err());
+        assert!(parse(&["--play"]).unwrap().play);
         assert!(parse(&["--other"]).is_err());
     }
 }

@@ -23,7 +23,7 @@ pub use channel::ChannelState;
 pub use engine::{Config, Engine, Event};
 pub use model::{Account, ChannelInfo, Item, Kind, Thumb, Visibility};
 pub use moving::Next;
-pub use originals::{Original, Originals};
+pub use originals::{Media, Original, Originals};
 pub use sync::{Missing, Part, SyncState};
 pub use thumbs::{Pixels, ThumbJob, ThumbKey};
 pub use view::{BlockJob, FileState, PictureJob};

@@ -89,6 +89,16 @@ impl Engine {
         });
     }
 
+    /// Looks for a local copy of the file, and does not download it.
+    pub fn find_file(&self, file: Original) {
+        self.in_background(move |shared| {
+            let opened = || Some(shared.opened_path(&file).1).filter(|path| path.exists());
+            let path = shared.local_original(&file.url).or_else(opened);
+            let block = file.block;
+            (shared.sink)(Event::Found { block, path });
+        });
+    }
+
     /// Gets a local copy of the file. A new call, or
     /// [`Engine::forget_file`], stops the download before it.
     pub fn fetch_file(&self, file: Original) {
@@ -206,13 +216,19 @@ impl Shared {
         path.exists().then_some(path)
     }
 
+    /// The folder and the path of a file that the user opened.
+    fn opened_path(&self, file: &Original) -> (PathBuf, PathBuf) {
+        let dir = self.opened.0.join(ThumbKey::new(&file.url).to_string());
+        let path = dir.join(file.file_name());
+        (dir, path)
+    }
+
     fn fetch_file(&self, number: u64, file: &Original) -> Result<PathBuf, FileError> {
         if let Some(path) = self.local_original(&file.url) {
             return Ok(path);
         }
         let session = self.store.session();
-        let dir = self.opened.0.join(ThumbKey::new(&file.url).to_string());
-        let path = dir.join(file.file_name());
+        let (dir, path) = self.opened_path(file);
         if path.exists() {
             return Ok(path);
         }

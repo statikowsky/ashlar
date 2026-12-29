@@ -4,7 +4,8 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 
 ## Structure
 - `crates/ashlar-core`: API, SQLite cache, image pipeline, grid math. No UI code, so its tests run in one second. Put logic here when you can.
-- `crates/ashlar-app`: the GPUI interface. `browser.rs` is the main view, and `viewer.rs` is one block in the full window.
+- `crates/ashlar-media`: the player for videos and sound files. It uses AVFoundation on macOS and Media Foundation on Windows, and has no UI code.
+- `crates/ashlar-app`: the GPUI interface. `browser.rs` is the main view, `viewer.rs` is one block in the full window, and `player.rs` is its player.
 
 ## How data moves
 1. Each frame, `Browser` tells the `Engine` which pages and images it wants, the most important ones first. The new list replaces the old one, so work that scrolled away stops.
@@ -42,6 +43,13 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - `Browser::play` gives the next frames to the grid or to the open block, and a timer draws the window again only when a frame is due. Do not draw at each frame of the screen for this.
 - Images out of the screen, under a block or under the settings do not play, and nothing plays when the system asks for less movement.
 
+## Rules for the player
+- Nothing plays before the user starts it. When the user leaves the block, drop the player: then the sound stops at once.
+- The player gets a file or a web address, and never the token.
+- `Viewer::watch` looks at the player in each frame of the screen, but draws the window only for a new frame or a changed control. It stops when the player rests.
+- On macOS a frame stays on the GPU (`gpui::surface`). GPUI cannot do this on Windows, so a frame is an image there.
+- `AVPlayer` works only on the main thread, and the UI tests do not run there. They have a made-up player, and `cargo test -p ashlar-media` tests the real one.
+
 ## Rules for keys
 - The scroll keys have the context `Grid`, the keys of an open block have `Block`, and the keys of the palette have `Palette`. A key without a modifier must have a context, or the palette cannot receive it as text.
 
@@ -49,10 +57,10 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - Never test the offline copy with the real API: that downloads the channels of other people. Use a local server with made-up data.
 - `crates/ashlar-core/tests/engine.rs` has a small local server in place of Are.na. `browser.rs` has the mouse and keyboard tests; they need `--features shots --target-dir target/shots`.
 - The UI tests must not use the password store: it has the owner's real token.
-- In a debug build, `ASHLAR_API` is the address of another server.
+- In a debug build, `ASHLAR_API` is the address of another server. A release build ignores it and uses the real Are.na.
 - Do not open a normal window in a test: it takes the owner's focus. Use `--ghost`, `--measure` or `--shot`.
 - A picture of the UI: `cargo run --features shots --target-dir target/shots -- <slug> --shot out.png`.
-- `--block 3` opens the third block, for a picture of the block view.
+- `--block 3` opens the third block, for a picture of the block view. `--play` also plays its file, without sound.
 - A guest can send 30 API requests in a minute. Do not send requests in a loop.
 
 ## Rules for commits
@@ -60,6 +68,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - Ask the owner before a force push, a new remote, or a change that makes the repository public.
 - Before a commit, read `git status`: no temporary code, no tokens and no private data.
 - The Windows checks run on the owner's Windows PC, not on GitHub. The GitHub workflow starts only by hand: ask the owner before you start it.
+- On the Mac, `cargo clippy -p ashlar-media --all-targets --target x86_64-pc-windows-msvc -- -D warnings` checks the Windows code of the player, but does not run it.
 - Say it in the report if Windows did not check a change.
 
 ## Dependencies

@@ -1,5 +1,5 @@
-//! The slider for the size of the blocks. Drag the thumb, or press on the
-//! track to go there.
+//! A slider, for the size of the blocks and for the time of a video. Drag the
+//! thumb, or press on the track to go there.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -11,7 +11,6 @@ use gpui::{
 
 use crate::theme::Theme;
 
-pub const WIDTH: f32 = 112.0;
 const HEIGHT: f32 = 28.0;
 const THUMB: f32 = 12.0;
 
@@ -32,7 +31,7 @@ impl Slider {
         part: f32,
         on_slide: F,
         theme: &Theme,
-    ) -> impl IntoElement + use<F> {
+    ) -> impl IntoElement + Styled + use<F> {
         let (grab, theme, on_slide) = (self.0.clone(), *theme, Rc::new(on_slide));
         let place = canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
@@ -102,6 +101,6 @@ impl Slider {
                 });
             },
         );
-        place.w(px(WIDTH)).h(px(HEIGHT)).cursor_pointer()
+        place.h(px(HEIGHT)).cursor_pointer()
     }
 }

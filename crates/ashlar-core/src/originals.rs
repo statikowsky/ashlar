@@ -35,6 +35,12 @@ pub struct Originals {
     pub bytes: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Media {
+    Video,
+    Sound,
+}
+
 /// The original image or the file of one block.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Original {
@@ -111,6 +117,15 @@ impl Original {
         match &*self.extension {
             "" => self.name.clone(),
             extension => format!("{}.{extension}", self.name),
+        }
+    }
+
+    /// A file that Ashlar can play.
+    pub fn media(&self) -> Option<Media> {
+        match &*self.extension {
+            "mp4" | "m4v" | "mov" => Some(Media::Video),
+            "mp3" | "m4a" | "aac" | "wav" | "aif" | "aiff" | "flac" => Some(Media::Sound),
+            _ => None,
         }
     }
 
@@ -443,6 +458,18 @@ mod tests {
         assert_eq!(&*found[1].url, "https://x/2");
         assert_eq!(found[1].file_name(), "My report.pdf");
         assert!(found[1].is_document() && !found[2].is_document());
+        let media = |extension: &str| {
+            let extension = extension.into();
+            let file = Original {
+                extension,
+                ..found[1].clone()
+            };
+            assert!(file.media().is_none() || file.is_document());
+            file.media()
+        };
+        assert_eq!(media("mp4"), Some(Media::Video));
+        assert_eq!(media("mp3"), Some(Media::Sound));
+        assert_eq!((media("pdf"), media("exe"), media("")), (None, None, None));
         assert!(parse(b"no json").is_empty());
     }
 

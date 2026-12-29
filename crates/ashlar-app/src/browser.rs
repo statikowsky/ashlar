@@ -62,6 +62,10 @@ actions!(
         NextBlock,
         PreviousBlock,
         ToggleInfo,
+        PlayOrScroll,
+        JumpForward,
+        JumpBack,
+        ToggleSound,
         Quit
     ]
 );
@@ -74,6 +78,7 @@ pub const WINDOW_BUTTONS: f32 = if cfg!(target_os = "macos") {
 } else {
     MARGIN
 };
+const SLIDER: f32 = 112.0;
 /// A narrower header has no space for the slider.
 const SLIDER_SPACE: f32 = 460.0;
 /// How fast the mouse wheel changes the size.
@@ -470,6 +475,7 @@ impl Browser {
             | Event::BlockFailed { .. }
             | Event::Picture { .. }
             | Event::PictureFailed { .. }
+            | Event::Found { .. }
             | Event::AlsoIn { .. } => self.viewer.update(cx, |viewer, _| viewer.apply(event)),
             _ => {}
         }
@@ -788,6 +794,11 @@ impl Browser {
         let smooth = moves(cx);
         self.viewer.update(cx, |viewer, cx| viewer.show(smooth, cx));
         cx.notify();
+    }
+
+    /// Plays the file of the open block when its data is here, without sound.
+    pub fn play_block(&mut self, cx: &mut Context<Self>) {
+        self.viewer.update(cx, |viewer, _| viewer.start());
     }
 
     pub fn close_block(&mut self, cx: &mut Context<Self>) {
@@ -1111,6 +1122,10 @@ impl Browser {
             commands.insert(0, ("Show or Hide the Information", Box::new(ToggleInfo)));
             commands.insert(0, ("Previous Block", Box::new(PreviousBlock)));
             commands.insert(0, ("Next Block", Box::new(NextBlock)));
+            if self.viewer.read(cx).media().is_some() {
+                commands.insert(0, ("Sound On or Off", Box::new(ToggleSound)));
+                commands.insert(0, ("Play or Pause", Box::new(PlayOrScroll)));
+            }
         }
         if signed_in {
             let (sidebar, sync) = (self.sidebar_open, self.sync != SyncState::Off);
@@ -1334,7 +1349,7 @@ impl Browser {
             // The large square is in line with the edge of the grid.
             .mr(px(-8.0))
             .child(square("smaller", 7.0, -1))
-            .child(self.slider.show(part, slide, theme))
+            .child(self.slider.show(part, slide, theme).w(px(SLIDER)))
             .child(square("larger", 12.0, 1));
         Some(control)
     }
@@ -1705,6 +1720,21 @@ impl Render for Browser {
                     .on_action(
                         cx.listener(|this, _: &PreviousBlock, _, cx| this.step_block(-1, cx)),
                     )
+                    .on_action(cx.listener(|this, _: &PlayOrScroll, window, cx| {
+                        let viewer = this.viewer.clone();
+                        if !viewer.update(cx, |viewer, cx| viewer.toggle_play(cx)) {
+                            this.scroll_by(1.0, window, cx);
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &JumpForward, _, cx| {
+                        this.viewer.update(cx, |viewer, cx| viewer.jump(1.0, cx));
+                    }))
+                    .on_action(cx.listener(|this, _: &JumpBack, _, cx| {
+                        this.viewer.update(cx, |viewer, cx| viewer.jump(-1.0, cx));
+                    }))
+                    .on_action(cx.listener(|this, _: &ToggleSound, _, cx| {
+                        this.viewer.update(cx, |viewer, cx| viewer.toggle_sound(cx));
+                    }))
                     .on_action(cx.listener(|this, _: &ToggleInfo, _, cx| {
                         this.viewer.update(cx, |viewer, cx| viewer.toggle_info(cx));
                     }))
@@ -1725,7 +1755,11 @@ pub fn control(child: impl IntoElement) -> gpui::Div {
         .child(child)
 }
 
-pub fn button(id: &'static str, label: &'static str, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+pub fn button(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
     let line = theme.line_hover;
     div()
         .id(id)
@@ -1736,7 +1770,7 @@ pub fn button(id: &'static str, label: &'static str, theme: &Theme) -> gpui::Sta
         .border_color(theme.line)
         .cursor_pointer()
         .hover(move |style| style.border_color(line))
-        .child(label)
+        .child(label.into())
 }
 
 /// The mouse and the keyboard, in the test window of gpui.
@@ -2705,6 +2739,150 @@ mod tests {
         cx.simulate_click(button, Modifiers::default());
         give(&browser, ready(100), cx);
         assert!(cx.opened_path().is_some());
+    }
+
+    /// A player without a system. It plays only when the test moves the time.
+    #[derive(Default)]
+    struct Fake {
+        sources: Vec<ashlar_media::Source>,
+        status: ashlar_media::Status,
+        muted: bool,
+        closed: usize,
+    }
+
+    std::thread_local! {
+        static FAKE: std::cell::RefCell<Fake> = std::cell::RefCell::default();
+    }
+
+    fn fake<T>(work: impl FnOnce(&mut Fake) -> T) -> T {
+        FAKE.with_borrow_mut(work)
+    }
+
+    struct FakePlayer;
+
+    impl ashlar_media::Play for FakePlayer {
+        fn status(&self) -> ashlar_media::Status {
+            fake(|fake| fake.status.clone())
+        }
+        fn new_frame(&mut self) -> Option<ashlar_media::Frame> {
+            None
+        }
+        fn play(&mut self) {
+            fake(|fake| fake.status.plays = true);
+        }
+        fn pause(&mut self) {
+            fake(|fake| fake.status.plays = false);
+        }
+        fn seek(&mut self, time: f64) {
+            fake(|fake| fake.status.time = time);
+        }
+        fn set_muted(&mut self, muted: bool) {
+            fake(|fake| fake.muted = muted);
+        }
+    }
+
+    impl Drop for FakePlayer {
+        fn drop(&mut self) {
+            fake(|fake| fake.closed += 1);
+        }
+    }
+
+    /// Opens the first of two blocks, a file with this extension.
+    fn open_media(browser: &Entity<Browser>, extension: &str, cx: &mut VisualTestContext) {
+        fake(|fake| {
+            fake.status.length = Some(100.0);
+            fake.status.size = Some((800, 400));
+        });
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        paste("some-channel", cx);
+        fill_kinds(browser, &[Kind::Attachment, Kind::Text], 2, 1, cx);
+        browser.update(cx, |browser, cx| {
+            browser.viewer.update(cx, |viewer, _| {
+                viewer.open_media = |source| {
+                    fake(|fake| fake.sources.push(source.clone()));
+                    Ok(Box::new(FakePlayer))
+                };
+            });
+            browser.open_block(0, cx);
+        });
+        cx.run_until_parked();
+        give(browser, Event::Block(Box::new(file(100, extension))), cx);
+    }
+
+    #[gpui::test]
+    fn a_video_plays_in_its_block(cx: &mut TestAppContext) {
+        use ashlar_media::Source;
+        let (browser, cx) = window(cx);
+        open_media(&browser, "mp4", cx);
+        let found = |path: Option<&str>| Event::Found {
+            block: 100,
+            path: path.map(Into::into),
+        };
+        // Nothing plays before the user wants it.
+        give(&browser, found(None), cx);
+        assert!(fake(|fake| fake.sources.is_empty()));
+        cx.simulate_keystrokes("space");
+        give(&browser, found(Some("/a/film.mp4")), cx);
+        assert_eq!(
+            fake(|fake| fake.sources.clone()),
+            [Source::File("/a/film.mp4".into())]
+        );
+        assert!(fake(|fake| fake.status.plays));
+        // The picture has the shape of the video, above the controls.
+        let picture = cx.debug_bounds("picture").unwrap();
+        let shape = picture.size.width / picture.size.height;
+        assert!((shape - 2.0).abs() < 0.01, "{shape}");
+        let line = cx.debug_bounds("timeline").unwrap();
+        assert!(line.top() >= picture.bottom() && line.bottom() <= px(840.0));
+
+        cx.simulate_keystrokes("space");
+        assert!(!fake(|fake| fake.status.plays));
+        cx.simulate_click(picture.center(), Modifiers::default());
+        assert!(fake(|fake| fake.status.plays));
+        cx.simulate_click(line.center(), Modifiers::default());
+        let time = fake(|fake| fake.status.time);
+        assert!((time - 50.0).abs() < 0.5, "{time}");
+        cx.simulate_keystrokes("shift-right shift-right shift-left m");
+        assert!((fake(|fake| fake.status.time) - time - 5.0).abs() < 0.1);
+        assert!(fake(|fake| fake.muted));
+
+        // The next block, the settings and the grid stop it.
+        assert_eq!(fake(|fake| fake.closed), 0);
+        cx.simulate_keystrokes("right");
+        assert_eq!(fake(|fake| fake.closed), 1);
+        assert_eq!(shown(&browser, cx), Some(101));
+        // Space does nothing at a text that fits.
+        cx.simulate_keystrokes("space left");
+        give(&browser, Event::Block(Box::new(file(100, "mp4"))), cx);
+        cx.simulate_keystrokes("space");
+        give(&browser, found(None), cx);
+        let last = fake(|fake| fake.sources.last().cloned());
+        assert!(matches!(last, Some(Source::Web(url)) if url.starts_with("http")));
+        // The sound stays off.
+        assert!(fake(|fake| fake.muted));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(fake(|fake| fake.closed), 2);
+    }
+
+    #[gpui::test]
+    fn a_sound_file_has_controls_and_an_error_shows(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        open_media(&browser, "mp3", cx);
+        fake(|fake| fake.status.size = None);
+        assert!(cx.debug_bounds("open-block").is_some());
+        let play = cx.debug_bounds("play-pause").unwrap();
+        cx.simulate_click(play.center(), Modifiers::default());
+        // A late answer for another block changes nothing.
+        let found = |block| Event::Found { block, path: None };
+        give(&browser, found(101), cx);
+        assert!(fake(|fake| fake.sources.is_empty()));
+        give(&browser, found(100), cx);
+        assert!(fake(|fake| fake.status.plays));
+        fake(|fake| fake.status.error = Some("No".into()));
+        browser.update(cx, |_, cx| cx.notify());
+        wait_until(&browser, cx, |viewer| !viewer.has_player());
+        assert!(cx.debug_bounds("play-pause").is_none());
+        assert_eq!(fake(|fake| fake.closed), 1);
     }
 
     #[gpui::test]
