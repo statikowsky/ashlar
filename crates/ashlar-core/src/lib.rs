@@ -2,6 +2,7 @@
 //! and the grid math. Nothing here blocks the UI thread: the [`Engine`] runs
 //! its own threads and reports through one event sink.
 
+pub mod add;
 pub mod api;
 pub mod block;
 pub mod channel;
@@ -25,6 +26,7 @@ pub mod sync;
 pub mod thumbs;
 pub mod view;
 
+pub use add::{Addition, Piece};
 pub use block::Block;
 pub use channel::{ChannelState, Edit, Where};
 pub use color::Color;

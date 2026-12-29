@@ -1,7 +1,7 @@
 //! The threads of the app. The UI says what it wants to see
 //! ([`Engine::want_pages`], [`Engine::want_thumbs`]) and gets [`Event`]s.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,6 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use fast_image_resize::Resizer;
 
 use crate::PER_PAGE;
+use crate::add;
 use crate::api::{self, Client, Contents, Error};
 use crate::block::Block;
 use crate::channel::INFO_PAGE;
@@ -184,8 +185,14 @@ pub enum Event {
         block: u64,
         state: FileState,
     },
-    /// A page of a channel that is not open came: the search can find more.
-    Refreshed,
+    /// The first page of this channel, or another one, came again: the search
+    /// can find more, and a new block can be complete.
+    Refreshed(Arc<str>),
+    /// The answer to [`Engine::add`].
+    Added {
+        number: u64,
+        result: Result<Item, Refusal>,
+    },
     /// The blocks that match, after [`Engine::search`].
     Results {
         number: u64,
@@ -228,6 +235,10 @@ pub(crate) struct Shared {
     index: Mutex<Index>,
     /// The blocks that the user removes in this moment, with their channels.
     hidden: Mutex<Vec<(Arc<str>, u64)>>,
+    /// The additions whose files are not in the storage.
+    uploads: Mutex<HashSet<u64>>,
+    /// The number of the last watch of a channel: see [`Shared::watch`].
+    watches: Mutex<HashMap<Arc<str>, u64>>,
     pub(crate) eyes: Option<Box<dyn Eyes>>,
     pub(crate) describer: Option<Box<dyn Describer>>,
     pub(crate) home: Option<Home>,
@@ -248,6 +259,8 @@ pub struct Engine {
     pub(crate) searches: AtomicU64,
     /// The changes of the user, in their order.
     pub(crate) changes: Sender<connect::Job>,
+    /// The new files, in their order.
+    pub(crate) uploads: Sender<add::Upload>,
 }
 
 impl Engine {
@@ -292,6 +305,8 @@ impl Engine {
             searches: Queue::default(),
             index: Mutex::default(),
             hidden: Mutex::default(),
+            uploads: Mutex::default(),
+            watches: Mutex::default(),
             eyes: config.eyes,
             describer: config.describer,
             home,
@@ -331,9 +346,16 @@ impl Engine {
             .name("changes".into())
             .spawn(move || connect::work(&worker, &jobs))
             .map_err(|error| format!("No thread for the changes: {error}"))?;
+        let (uploads, files) = mpsc::channel();
+        let (worker, sender) = (shared.clone(), changes.clone());
+        thread::Builder::new()
+            .name("uploads".into())
+            .spawn(move || add::work(&worker, &files, &sender))
+            .map_err(|error| format!("No thread for the uploads: {error}"))?;
         Ok(Self {
             shared,
             changes,
+            uploads,
             data: config.data,
             opens: AtomicU64::new(0),
             searches: AtomicU64::new(0),
@@ -609,6 +631,16 @@ impl Shared {
         hidden.unwrap_or_else(|poison| poison.into_inner()).clone()
     }
 
+    pub(crate) fn uploads(&self) -> MutexGuard<'_, HashSet<u64>> {
+        let uploads = self.uploads.lock();
+        uploads.unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    pub(crate) fn watches(&self) -> MutexGuard<'_, HashMap<Arc<str>, u64>> {
+        let watches = self.watches.lock();
+        watches.unwrap_or_else(|poison| poison.into_inner())
+    }
+
     /// The search does not show this block of this channel while the server
     /// removes it.
     pub(crate) fn hide(&self, slug: &Arc<str>, block: u64, on: bool) {
@@ -667,6 +699,8 @@ impl Shared {
         *self.index() = Index::default();
         let hidden = self.hidden.lock();
         hidden.unwrap_or_else(|poison| poison.into_inner()).clear();
+        self.uploads().clear();
+        self.watches().clear();
         self.opened.wipe();
         if let Err(error) = self.disk.wipe() {
             eprintln!("ashlar: the images are not deleted: {error}");
@@ -817,7 +851,7 @@ impl Shared {
             order: BlockOrder::Channel,
             page,
         });
-        (self.sink)(Event::Refreshed);
+        (self.sink)(Event::Refreshed(slug.clone()));
     }
 
     /// Makes the local pages in this order from the pages in the order of the

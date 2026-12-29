@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use ureq::http::{HeaderMap, Response};
-use ureq::{Agent, Body};
+use ureq::{Agent, Body, SendBody};
 
 use crate::PER_PAGE;
 use crate::block::{self, Block};
@@ -24,6 +24,8 @@ const MAX_WAIT: u64 = 60 * 60;
 /// The largest page that the server gives.
 const MAX_PER_PAGE: u32 = 100;
 const MAX_IMAGE_BYTES: u64 = 32 << 20;
+/// The server takes a new file only from here.
+const STORAGE: &str = "https://s3.amazonaws.com/arena_images-temp/";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Error {
@@ -323,6 +325,58 @@ impl Client {
         });
         let answer = self.write("/connections", &body, token)?;
         model::parse_connection(&answer).map_err(bad_json)
+    }
+
+    /// Makes a block in a channel. `value` is a text, or an address.
+    pub fn create_block(
+        &self,
+        value: &str,
+        title: Option<&str>,
+        channel: u64,
+        silent: bool,
+        token: &str,
+    ) -> Result<Item, Error> {
+        let mut body = json!({
+            "value": value,
+            "channels": [{ "id": channel }],
+            "silent": silent,
+        });
+        if let Some(title) = title {
+            body["title"] = title.into();
+        }
+        let answer = self.write("/blocks", &body, token)?;
+        model::parse_new_block(&answer).map_err(bad_json)
+    }
+
+    /// Sends a file to the storage of Are.na, and gives its address for
+    /// [`Client::create_block`]. `length` is its size in bytes.
+    pub fn upload(
+        &self,
+        name: &str,
+        kind: &str,
+        file: &mut dyn io::Read,
+        length: u64,
+        token: &str,
+    ) -> Result<String, Error> {
+        let body = json!({ "files": [{ "filename": name, "content_type": kind }] });
+        let answer = self.write("/uploads/presign", &body, token)?;
+        let place = model::parse_place(&answer).map_err(bad_json)?;
+        let is_test = !self.base.starts_with("https://");
+        if !place.upload_url.starts_with("https://") && !is_test {
+            return Err(Error::Other("the address for the file is not safe".into()));
+        }
+        // This address has its own permission. The token must not go there.
+        let request = self
+            .files
+            .put(&place.upload_url)
+            .header("Content-Type", &place.content_type)
+            .header("Content-Length", length);
+        let answer = request.send(SendBody::from_reader(file))?;
+        match answer.status().as_u16() {
+            200..=299 => Ok(format!("{STORAGE}{}", place.key)),
+            408 | 429 | 500..=599 => Err(Error::Network("the storage did not take it".into())),
+            status => Err(Error::Other(format!("the storage gave the error {status}"))),
+        }
     }
 
     /// The place of a connection in its channel.

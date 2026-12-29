@@ -15,8 +15,9 @@ use ashlar_core::{
     Account, ChannelInfo, ChannelState, Item, Kind, PER_PAGE, Thumb, ThumbKey, Visibility,
 };
 use gpui::{
-    Action, App, Entity, InputEvent as _, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PinchEvent, Pixels, Point, TouchPhase, Window,
+    Action, App, ClipboardItem, Entity, ExternalPaths, FileDropEvent, InputEvent as _, Keystroke,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Point,
+    TouchPhase, Window,
 };
 
 use crate::browser::{Browser, MoreLikeThis};
@@ -457,15 +458,37 @@ pub enum Step {
     Press(Keystroke, Option<Point<Pixels>>),
     /// The mouse stays there until the note of a button shows.
     Hover(Point<Pixels>),
+    /// A text or an image file, without the clipboard: the user needs that.
+    Paste(ClipboardItem),
+    /// Files over the grid.
+    Hold(ExternalPaths),
+    Drop(ExternalPaths),
 }
 
 impl Step {
     /// Gives the time until the window shows the result.
-    fn run(self, window: &mut Window, cx: &mut App) -> Duration {
+    fn run(self, browser: &Entity<Browser>, window: &mut Window, cx: &mut App) -> Duration {
         let (position, button) = match self {
             Self::Action(action) => {
                 window.dispatch_action(action, cx);
                 return Duration::ZERO;
+            }
+            Self::Paste(item) => {
+                browser.update(cx, |browser, cx| {
+                    browser.take_clipboard(Some(item), window, cx)
+                });
+                return STEP;
+            }
+            Self::Hold(paths) => {
+                let position = window.viewport_size().center();
+                let event = FileDropEvent::Entered { position, paths };
+                window.dispatch_event(event.to_platform_input(), cx);
+                return STEP;
+            }
+            // The end of a real drop takes the focus.
+            Self::Drop(paths) => {
+                browser.update(cx, |browser, cx| browser.drop_files(&paths, cx));
+                return STEP;
             }
             Self::Press(key, at) => {
                 if let Some(position) = at {
@@ -540,7 +563,7 @@ fn shoot_after(
         if !ready {
             shoot_after(browser, path, steps, start, pause, window);
         } else if let Some(step) = steps.pop_front() {
-            let pause = Instant::now() + step.run(window, cx);
+            let pause = Instant::now() + step.run(&browser, window, cx);
             shoot_after(browser, path, steps, start, pause, window);
         } else {
             if let Err(error) = save(window, &path) {

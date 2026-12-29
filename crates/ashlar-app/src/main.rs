@@ -3,6 +3,7 @@
 // A shipped Windows app has no console window.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod adder;
 mod browser;
 mod cell;
 mod describer;
@@ -34,8 +35,9 @@ use std::time::Instant;
 
 use ashlar_core::{BlockOrder, ChannelOrder, Config, Engine, Event, links};
 use gpui::{
-    Action, App, AppContext as _, Bounds, Focusable as _, KeyBinding, Keystroke, Menu, MenuItem,
-    MouseButton, Pixels, Point, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
+    Action, App, AppContext as _, Bounds, ClipboardItem, ExternalPaths, Focusable as _, Image,
+    ImageFormat, KeyBinding, Keystroke, Menu, MenuItem, MouseButton, Pixels, Point,
+    TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
 };
 
 use crate::browser::{
@@ -68,6 +70,7 @@ const MODELS: &str = "https://github.com/statikowsky/ashlar-model/releases/downl
 
 const USAGE: &str = "usage: ashlar [channel link or slug] [--show grid|sign-in|settings|commands|connect] \
      [--search text] [--block number] [--play] [--like] [--click x,y] [--menu x,y] [--hover x,y] [--press key] \
+     [--paste text] [--hold file] [--drop file] \
      [--ghost] [--measure] [--shot file.png]";
 
 /// What the window shows at the start, for pictures of the app.
@@ -140,6 +143,24 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
                 options.mouse.push(Step::Press(key, at));
             }
             "--hover" => options.mouse.push(Step::Hover(place(args.next())?)),
+            "--paste" => {
+                let text = args.next().ok_or(USAGE)?;
+                let item = match std::fs::read(&text) {
+                    Ok(bytes) => {
+                        ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, bytes))
+                    }
+                    Err(_) => ClipboardItem::new_string(text),
+                };
+                options.mouse.push(Step::Paste(item));
+            }
+            "--hold" | "--drop" => {
+                let path = PathBuf::from(args.next().ok_or(USAGE)?);
+                let paths = ExternalPaths([path].into_iter().collect());
+                options.mouse.push(match arg.as_str() {
+                    "--hold" => Step::Hold(paths),
+                    _ => Step::Drop(paths),
+                });
+            }
             "--block" => {
                 let number = args.next().and_then(|number| number.parse().ok());
                 options.block = Some(number.filter(|&number| number > 0).ok_or(USAGE)?);
@@ -227,10 +248,16 @@ fn main() {
         }
     }
     // These steps can change channels, and the token can be the real one.
-    let changes =
-        |step: &Step| matches!(step, Step::Press(..) | Step::Click(_, MouseButton::Right));
+    let changes = |step: &Step| {
+        !matches!(
+            step,
+            Step::Action(_) | Step::Hover(_) | Step::Click(_, MouseButton::Left)
+        )
+    };
     if config.api == real && options.mouse.iter().any(changes) {
-        eprintln!("ashlar: --press and --menu need ASHLAR_API, the address of a server for tests");
+        eprintln!(
+            "ashlar: --press, --menu, --paste and --drop need ASHLAR_API, the address of a server for tests"
+        );
         std::process::exit(2);
     }
     if !config.models.is_empty() {
@@ -285,7 +312,7 @@ fn commands(cx: &mut App) {
             MenuItem::action("Quit Ashlar", Quit),
         ]),
         Menu::new("Channel").items([
-            MenuItem::action("Open the Copied Link", Paste),
+            MenuItem::action("Paste a Block, or Open the Copied Link", Paste),
             MenuItem::action("Back", Back),
             MenuItem::action("Refresh", Refresh),
             MenuItem::separator(),

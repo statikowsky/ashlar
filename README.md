@@ -2,7 +2,7 @@
 
 A fast native [Are.na](https://www.are.na) client for macOS and Windows, in Rust with [GPUI](https://gpui.rs).
 
-Status: it shows your channels in a sidebar, each channel as a grid of blocks, and each block in the full window. It plays uploaded videos and sound files, and on macOS also videos from YouTube and Vimeo. It searches in all your channels, connects blocks to them and removes blocks. It cannot add new blocks yet.
+Status: it shows your channels in a sidebar, each channel as a grid of blocks, and each block in the full window. It plays uploaded videos and sound files, and on macOS also videos from YouTube and Vimeo. It searches in all your channels, connects blocks to them, adds new blocks and removes blocks.
 
 ## Run
 
@@ -16,7 +16,7 @@ The argument is a channel link or a slug. Without one, Ashlar opens the last cha
 
 ## Sign in
 
-Click `Sign in`, create a [personal access token](https://www.are.na/settings/personal-access-tokens) with the permission `write`, copy it, and press ⌘V. The permission `read` is sufficient if you do not want to connect blocks. Ashlar keeps the token in the macOS Keychain or in the Windows Credential Manager. Without a sign-in, you can open public channels.
+Click `Sign in`, create a [personal access token](https://www.are.na/settings/personal-access-tokens) with the permission `write`, copy it, and press ⌘V. The permission `read` is sufficient if you do not want to change your channels. Ashlar keeps the token in the macOS Keychain or in the Windows Credential Manager. Without a sign-in, you can open public channels.
 
 `Ashlar > Sign Out` deletes the token and all local data.
 
@@ -44,6 +44,14 @@ A click on a block opens it in Ashlar, with its information at the right.
 `Also in` shows the other channels of the block. It needs one API request, so it comes only when you stay at a block.
 
 A right click on an image, in the grid or in an open block, copies the original image for other apps. The copy is a PNG, and a GIF gives its first picture.
+
+### Add blocks
+
+Open one of your channels, and press ⌘V. Ashlar shows the text, the link, the image or the files from the clipboard, and Enter adds them. You can also drop files on the grid.
+
+- A link to an Are.na channel opens this channel, as before.
+- Are.na needs some seconds for a link or a file. Until then, the block shows `In process…`.
+- ⌘Z takes the new block out of the channel. But the block stays on Are.na without a channel, because Ashlar cannot delete it there.
 
 ### Connect
 
@@ -122,7 +130,7 @@ The terms of Are.na restrict automated downloads, so do not make this faster or 
 
 | Key | Action |
 | --- | --- |
-| ⌘V | Open the channel link in the clipboard |
+| ⌘V | Add the clipboard to your open channel, or open the channel link in it |
 | ⌘←, ⌘[ or Esc | Back |
 | ⌘B | Show or hide the sidebar |
 | ⇧⌘P | Command palette: commands, your channels, and links |

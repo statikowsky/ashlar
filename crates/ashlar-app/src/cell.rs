@@ -155,5 +155,6 @@ fn kind_name(kind: Kind) -> &'static str {
         Kind::Embed => "Embed",
         Kind::Channel => "Channel",
         Kind::Other => "Not available",
+        Kind::Pending => "In process…",
     }
 }

@@ -23,8 +23,10 @@ pub enum Kind {
     Attachment,
     Embed,
     Channel,
-    /// A block in process, or a type that this version does not know.
+    /// A type that this version does not know.
     Other,
+    /// The server makes the block now.
+    Pending,
 }
 
 /// Who can see a channel, and who can add to it.
@@ -103,7 +105,20 @@ pub struct Key {
     pub is_channel: bool,
 }
 
+/// An item with a number from here on is not on the server.
+const DRAFTS: u64 = 1 << 63;
+
 impl Key {
+    /// The server does not have this item.
+    pub fn is_draft(self) -> bool {
+        self.draft_number().is_some()
+    }
+
+    /// The number of the addition: see [`Item::draft`].
+    pub fn draft_number(self) -> Option<u64> {
+        self.id.checked_sub(DRAFTS)
+    }
+
     pub fn block(id: u64) -> Self {
         Self {
             id,
@@ -113,6 +128,30 @@ impl Key {
 }
 
 impl Item {
+    /// An item that the user adds, before the server has it.
+    pub fn draft(number: u64, kind: Kind, title: Option<Arc<str>>, text: Option<Arc<str>>) -> Self {
+        Self {
+            title: title.map(|title| one_line(&title).into()),
+            text: text.map(|text| cut(text.trim(), MAX_TEXT).into()),
+            ..Self::empty(DRAFTS + number, kind)
+        }
+    }
+
+    fn empty(id: u64, kind: Kind) -> Self {
+        Self {
+            id,
+            kind,
+            title: None,
+            text: None,
+            thumb: None,
+            slug: None,
+            owner: None,
+            count: 0,
+            visibility: Visibility::default(),
+            updated: None,
+        }
+    }
+
     pub fn key(&self) -> Key {
         Key {
             id: self.id,
@@ -285,6 +324,60 @@ pub fn parse_new_channel(json: &[u8]) -> Result<Item, serde_json::Error> {
     Ok(item)
 }
 
+/// The answer to a new block.
+pub fn parse_new_block(json: &[u8]) -> Result<Item, serde_json::Error> {
+    let item = parse_item(serde_json::from_slice(json)?);
+    if item.kind == Kind::Channel || item.id == 0 {
+        return Err(serde::de::Error::custom("this is not a block"));
+    }
+    Ok(item)
+}
+
+/// Where a file goes.
+#[derive(Debug, Deserialize)]
+pub struct Place {
+    pub upload_url: String,
+    pub key: String,
+    pub content_type: String,
+}
+
+/// The answer to the request for an upload.
+pub fn parse_place(json: &[u8]) -> Result<Place, serde_json::Error> {
+    #[derive(Deserialize)]
+    struct Wire {
+        files: Vec<Place>,
+    }
+    let wire: Wire = serde_json::from_slice(json)?;
+    let first = wire.files.into_iter().next();
+    first.ok_or_else(|| serde::de::Error::custom("there is no address"))
+}
+
+/// An item of a page, with what somebody wrote into it.
+pub(crate) struct Written {
+    pub item: Item,
+    /// The number of the user who connected it.
+    pub by: Option<u64>,
+    pub source: Option<String>,
+    pub markdown: Option<String>,
+    pub plain: Option<String>,
+}
+
+pub(crate) fn parse_written(json: &[u8]) -> Result<Vec<Written>, serde_json::Error> {
+    let page: WirePage = serde_json::from_slice(json)?;
+    let written = page.data.into_iter().map(|value| {
+        let text = |path: &str| Some(value.pointer(path)?.as_str()?.to_owned());
+        let by = value.pointer("/connection/connected_by/id");
+        Written {
+            by: by.and_then(serde_json::Value::as_u64),
+            source: text("/source/url"),
+            markdown: text("/content/markdown"),
+            plain: text("/content/plain"),
+            item: parse_item(value),
+        }
+    });
+    Ok(written.collect())
+}
+
 /// The number of a new connection.
 pub fn parse_connection(json: &[u8]) -> Result<u64, serde_json::Error> {
     let list: WireList<WireId> = serde_json::from_slice(json)?;
@@ -363,6 +456,7 @@ pub(crate) fn kind_of(name: &str) -> Kind {
         "Attachment" => Kind::Attachment,
         "Embed" => Kind::Embed,
         "Channel" => Kind::Channel,
+        "PendingBlock" => Kind::Pending,
         _ => Kind::Other,
     }
 }
@@ -370,18 +464,7 @@ pub(crate) fn kind_of(name: &str) -> Kind {
 fn parse_item(value: serde_json::Value) -> Item {
     let id = value.get("id").and_then(|id| id.as_u64()).unwrap_or(0);
     let Ok(wire) = serde_json::from_value::<WireItem>(value) else {
-        return Item {
-            id,
-            kind: Kind::Other,
-            title: None,
-            text: None,
-            thumb: None,
-            slug: None,
-            owner: None,
-            count: 0,
-            visibility: Visibility::default(),
-            updated: None,
-        };
+        return Item::empty(id, Kind::Other);
     };
     let kind = kind_of(&wire.kind);
     let thumb = wire.image.and_then(|image| {

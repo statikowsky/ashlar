@@ -12,7 +12,7 @@ serde_json = { version = "1", features = ["raw_value"] }
 ureq = { version = "3", features = ["gzip"] }
 rusqlite = { version = "0.41", default-features = false, features = ["bundled", "cache"] }
 flate2 = "1"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "tiff"] }
 fast_image_resize = "5"
 fs4 = "1.1.1"
 # gpui has it too. It takes the accents from letters.

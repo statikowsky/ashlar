@@ -11,9 +11,10 @@ use std::time::{Duration, Instant};
 
 use ashlar_core::api::Error;
 use ashlar_core::{
-    Block, BlockJob, BlockOrder, Config, Describer, Engine, Event, Eyes, FileState, Groups, Item,
-    Key, Link, Linking, Missing, Model, ModelFile, Part, PictureJob, Progress, Query, Refusal,
-    Removal, Sight, Sights, Step, SyncState, Target, ThumbJob, ThumbKey, Visibility,
+    Addition, Block, BlockJob, BlockOrder, Config, Describer, Engine, Event, Eyes, FileState,
+    Groups, Item, Key, Kind, Link, Linking, Missing, Model, ModelFile, Part, PictureJob, Piece,
+    Progress, Query, Refusal, Removal, Sight, Sights, Step, SyncState, Target, ThumbJob, ThumbKey,
+    Visibility,
 };
 
 const TOKEN: &str = "good-token";
@@ -24,6 +25,9 @@ struct Request {
     method: String,
     path: String,
     body: serde_json::Value,
+    /// The body of an upload, and its type.
+    file: Vec<u8>,
+    kind: Option<String>,
     host: String,
     token: Option<String>,
     etag: Option<String>,
@@ -43,6 +47,35 @@ struct World {
     /// The channel 30, from the top: the connection and the item. The number
     /// of a channel is less than 1000.
     shelf: Vec<(u64, u64)>,
+    /// The blocks that the user made. The number of the first one is 9000.
+    blocks: Vec<New>,
+    /// The next request for the channel 30 gets no answer.
+    deaf: bool,
+}
+
+struct New {
+    value: String,
+    title: Option<String>,
+    /// The server needs this number of requests to complete the block.
+    waits: usize,
+}
+
+impl New {
+    fn json(&self) -> String {
+        let is_address = self.value.starts_with("http");
+        let mut json = match (self.waits, is_address) {
+            (0, false) => serde_json::json!({
+                "type": "Text", "content": { "plain": self.value, "markdown": self.value },
+            }),
+            (0, true) if self.value.contains("arena_images-temp") => {
+                serde_json::json!({ "type": "Image" })
+            }
+            (0, true) => serde_json::json!({ "type": "Link", "source": { "url": self.value } }),
+            _ => serde_json::json!({ "type": "PendingBlock", "state": "processing" }),
+        };
+        json["title"] = self.title.clone().into();
+        json.to_string()[1..].into()
+    }
 }
 
 /// The number of the channel of [`World::shelf`].
@@ -67,13 +100,23 @@ impl World {
         self.shelf.iter().map(|(_, item)| *item).collect()
     }
 
-    fn shelf_page(&self, query: &str) -> String {
+    fn shelf_page(&mut self, query: &str) -> String {
+        for block in &mut self.blocks {
+            block.waits = block.waits.saturating_sub(1);
+        }
         let page = query.rsplit('=').next().unwrap().parse::<usize>().unwrap();
         let start = (page - 1) * 50;
         let items = self.shelf.iter().enumerate().skip(start).take(50);
         let items = items.map(|(index, (connection, item))| {
             let kind = if *item < 1000 { "Channel" } else { "Text" };
             let position = self.shelf.len() - index;
+            if let Some(new) = item.checked_sub(9000) {
+                let new = self.blocks[new as usize].json();
+                return format!(
+                    r#"{{"id":{item},"connection":{{"id":{connection},"position":{position},
+                    "connected_by":{{"id":7}}}},{new}"#
+                );
+            }
             format!(
                 r#"{{"id":{item},"type":"{kind}","slug":"x{item}","content":{{"plain":"text {item}"}},
                 "connection":{{"id":{connection},"position":{position}}}}}"#
@@ -170,6 +213,8 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<Request>>, world: &Mutex<World>
         method: words.next().unwrap_or_default(),
         path: words.next().unwrap_or_default(),
         body: serde_json::Value::Null,
+        file: Vec::new(),
+        kind: None,
         host: String::new(),
         token: None,
         etag: None,
@@ -184,6 +229,7 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<Request>>, world: &Mutex<World>
             "authorization" => request.token = Some(value.replace("Bearer ", "")),
             "if-none-match" => request.etag = Some(value.into()),
             "range" => request.range = Some(value.into()),
+            "content-type" => request.kind = Some(value.into()),
             "content-length" => length = value.parse().unwrap(),
             _ => {}
         }
@@ -191,7 +237,14 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<Request>>, world: &Mutex<World>
     let mut body = vec![0; length];
     reader.read_exact(&mut body).unwrap();
     request.body = serde_json::from_slice(&body).unwrap_or_default();
+    if request.path.starts_with("/upload") {
+        request.file = body;
+    }
     log.lock().unwrap().push(request.clone());
+    // Time for an undo.
+    if request.path.starts_with("/upload/slow") {
+        thread::sleep(Duration::from_millis(300));
+    }
     let changed = change(&request, &mut world.lock().unwrap());
     let (mut status, mut body) = changed.unwrap_or_else(|| route(&request));
     // The connection breaks before the answer.
@@ -228,6 +281,9 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<Request>>, world: &Mutex<World>
 /// what goes wrong.
 fn change(request: &Request, world: &mut World) -> Option<(u16, Vec<u8>)> {
     let (path, body) = (request.path.as_str(), &request.body);
+    if path.starts_with("/upload/") {
+        return Some((200, Vec::new()));
+    }
     if request.token.as_deref() != Some(TOKEN) {
         return None;
     }
@@ -268,6 +324,35 @@ fn change(request: &Request, world: &mut World) -> Option<(u16, Vec<u8>)> {
             let answer = format!(r#"{{"data":[{{"id":{}}}]}}"#, world.links.len());
             Some((if block == 408 { 0 } else { 201 }, answer.into()))
         }
+        ("POST", "/v3/uploads/presign") => {
+            let file = &body["files"][0];
+            let name = file["filename"].as_str().unwrap();
+            let answer = serde_json::json!({ "files": [{
+                "upload_url": format!("http://{}/upload/{name}", request.host),
+                "key": format!("uploads/{name}"),
+                "content_type": file["content_type"],
+            }]});
+            Some((201, answer.to_string().into()))
+        }
+        ("POST", "/v3/blocks") => {
+            assert_eq!(body["channels"][0]["id"], SHELF);
+            let value = body["value"].as_str().unwrap().to_owned();
+            if value == "refused" {
+                return Some((403, b"{}".into()));
+            }
+            let id = 9000 + world.blocks.len() as u64;
+            let new = New {
+                waits: if value.starts_with("http") { 3 } else { 0 },
+                title: body["title"].as_str().map(str::to_owned),
+                value,
+            };
+            let answer = format!(r#"{{"id":{id},{}"#, new.json());
+            let is_lost = new.value.contains("lost");
+            world.deaf = new.value.contains("deaf");
+            world.blocks.push(new);
+            world.insert(id, None);
+            Some((if is_lost { 0 } else { 201 }, answer.into()))
+        }
         ("DELETE", _) => {
             let id = path.strip_prefix("/v3/connections/")?;
             let shelf = &mut world.shelf;
@@ -303,7 +388,12 @@ fn change(request: &Request, world: &mut World) -> Option<(u16, Vec<u8>)> {
                     .iter()
                     .any(|slug| path.starts_with(&format!("/v3/channels/{slug}/contents?"))) =>
         {
-            Some((200, world.shelf_page(path).into()))
+            let status = if std::mem::take(&mut world.deaf) {
+                0
+            } else {
+                200
+            };
+            Some((status, world.shelf_page(path).into()))
         }
         (_, _) if path.contains("type=Channel&sort=created_at_desc") => {
             let is_late = world.late > 0;
@@ -1663,6 +1753,179 @@ fn local(engine: &Engine, events: &Receiver<Event>, pages: usize) -> Vec<u64> {
         }));
     }
     items.iter().map(|item| item.id).collect()
+}
+
+fn addition(number: u64, piece: Piece) -> Addition {
+    Addition {
+        number,
+        piece,
+        channel: SHELF,
+        slug: "c30".into(),
+        check: false,
+        silent: false,
+    }
+}
+
+fn added(events: &Receiver<Event>) -> (u64, Result<Item, Refusal>) {
+    wait(events, |event| match event {
+        Event::Added { number, result } => Some((number, result)),
+        _ => None,
+    })
+}
+
+fn posts(server: &Server) -> usize {
+    let requests = server.requests("/v3/blocks");
+    let posts = requests.iter().filter(|request| request.method == "POST");
+    posts.count()
+}
+
+#[test]
+fn a_text_becomes_a_block() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = with_shelf(&server, dir.path(), &[1001, 1002]);
+    let on_server = || server.world.lock().unwrap().items();
+    let piece = Piece::Text("Some *words*".into());
+    engine.add(addition(1, piece.clone()));
+    let (number, item) = added(&events);
+    let item = item.unwrap();
+    assert_eq!((number, item.id, item.kind), (1, 9000, Kind::Text));
+    assert_eq!(on_server(), [9000, 1001, 1002]);
+    let post = &server.requests("/v3/blocks")[0];
+    let wanted = serde_json::json!({
+        "value": "Some *words*", "channels": [{ "id": SHELF }], "silent": false,
+    });
+    assert_eq!(post.body, wanted);
+    // The local page has it too, for the search.
+    wait(&events, |event| {
+        matches!(event, Event::Refreshed(slug) if &*slug == "c30").then_some(())
+    });
+    assert_eq!(local(&engine, &events, 1), [9000, 1001, 1002]);
+
+    // The user takes it back before the UI has its number.
+    let mut undo = removal(1, 0);
+    undo.item = piece.draft(1).key();
+    engine.remove(undo.clone());
+    unlinked(&events, 1).unwrap();
+    assert_eq!(on_server(), [1001, 1002]);
+
+    // An addition that the server refused has nothing to take back.
+    engine.add(addition(2, Piece::Text("refused".into())));
+    assert_eq!(added(&events), (2, Err(Refusal::NoAccess)));
+    (undo.number, undo.item) = (2, piece.draft(2).key());
+    engine.remove(undo);
+    engine.add(addition(3, piece));
+    assert!(added(&events).1.is_ok());
+    assert_eq!(on_server(), [9001, 1001, 1002]);
+}
+
+#[test]
+fn a_file_becomes_a_block() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = with_shelf(&server, dir.path(), &[1001]);
+    let path = dir.path().join("Žuta kuća.PNG");
+    std::fs::write(&path, WEIGHT).unwrap();
+    engine.add(addition(1, Piece::File(path.clone().into())));
+    engine.add(addition(2, Piece::Image(WEIGHT.into(), "image/webp")));
+    let kinds = [1, 2].map(|number| {
+        let (it, item) = added(&events);
+        assert_eq!(it, number);
+        item.unwrap().kind
+    });
+    assert_eq!(kinds, [Kind::Pending; 2]);
+    let uploads = server.requests("/upload/");
+    let names: Vec<_> = uploads.iter().map(|upload| &*upload.path).collect();
+    assert_eq!(names, ["/upload/uta-ku-a.png", "/upload/image.webp"]);
+    for (upload, kind) in uploads.iter().zip(["image/png", "image/webp"]) {
+        assert_eq!((upload.method.as_str(), &*upload.file), ("PUT", WEIGHT));
+        assert_eq!(upload.kind.as_deref(), Some(kind));
+        // The storage is not Are.na.
+        assert_eq!(upload.token, None);
+    }
+    let blocks = server.requests("/v3/blocks");
+    let storage = "https://s3.amazonaws.com/arena_images-temp/uploads/uta-ku-a.png";
+    assert_eq!(blocks[0].body["value"], storage);
+    assert_eq!(blocks[0].body["title"], "Žuta kuća.PNG");
+    assert_eq!(blocks[1].body["title"], serde_json::Value::Null);
+
+    // The page comes again until the server completed the blocks.
+    let kinds = || {
+        let open = engine.open("c30".into(), BlockOrder::Channel);
+        let items = wait(&events, |event| match event {
+            Event::Page {
+                open: it, items, ..
+            } if it == open => Some(items),
+            _ => None,
+        });
+        items.iter().map(|item| item.kind).collect::<Vec<_>>()
+    };
+    wait_until(|| kinds() == [Kind::Image, Kind::Image, Kind::Text]);
+
+    // These cannot be blocks.
+    let empty = dir.path().join("empty.txt");
+    std::fs::write(&empty, "").unwrap();
+    let bad = [dir.path().to_owned(), empty, dir.path().join("nothing.png")];
+    for (path, reason) in bad.into_iter().zip(["folder", "empty", "read"]) {
+        engine.add(addition(3, Piece::File(path.into())));
+        let (_, result) = added(&events);
+        let is =
+            |refusal: &Refusal| matches!(refusal, Refusal::Other(text) if text.contains(reason));
+        assert!(result.as_ref().is_err_and(is), "{result:?}");
+    }
+    assert_eq!(posts(&server), 2);
+}
+
+#[test]
+fn a_new_block_is_not_there_two_times() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = with_shelf(&server, dir.path(), &[1001]);
+    let on_server = || server.world.lock().unwrap().items();
+    // The answer is lost, and the block is there.
+    engine.add(addition(1, Piece::Text("lost words".into())));
+    assert_eq!(added(&events).1.unwrap().id, 9000);
+    // The same text again is another block.
+    engine.add(addition(2, Piece::Text("lost words".into())));
+    assert_eq!(added(&events).1.unwrap().id, 9001);
+    engine.add(addition(3, Piece::Text("https://example.com/lost".into())));
+    assert_eq!(added(&events).1.unwrap().id, 9002);
+    assert_eq!(on_server(), [9002, 9001, 9000, 1001]);
+
+    // The first try worked, but no answer came. The second try finds it.
+    let mut again = addition(4, Piece::Text("lost and deaf".into()));
+    engine.add(again.clone());
+    assert_eq!(added(&events).1, Err(Refusal::NoConnection));
+    let count = posts(&server);
+    again.check = true;
+    engine.add(again.clone());
+    assert_eq!(added(&events).1.unwrap().id, 9003);
+    assert_eq!(posts(&server), count);
+    // This one is from another addition, so it does not count.
+    again.number = 5;
+    engine.add(again);
+    assert_eq!(added(&events).1, Err(Refusal::NoConnection));
+    assert_eq!(posts(&server), count + 1);
+}
+
+#[test]
+fn an_undo_stops_an_upload() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = with_shelf(&server, dir.path(), &[1001]);
+    let path = dir.path().join("slow.png");
+    std::fs::write(&path, WEIGHT).unwrap();
+    let piece = Piece::File(path.into());
+    for number in [1, 2] {
+        engine.add(addition(number, piece.clone()));
+    }
+    wait_until(|| !server.requests("/upload/").is_empty());
+    for number in [1, 2] {
+        let mut undo = removal(number, 0);
+        undo.item = piece.draft(number).key();
+        engine.remove(undo);
+        unlinked(&events, number).unwrap();
+    }
+    engine.add(addition(3, Piece::Image(WEIGHT.into(), "image/png")));
+    assert_eq!(added(&events).0, 3);
+    assert_eq!(posts(&server), 1);
+    assert_eq!(server.requests("/upload/").len(), 2);
 }
 
 #[test]

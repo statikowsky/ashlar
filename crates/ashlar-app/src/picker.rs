@@ -28,7 +28,7 @@ const VISIBILITIES: [(Visibility, &str); 3] = [
     (Visibility::Public, "Public"),
 ];
 
-const ENTER: &str = if cfg!(target_os = "macos") {
+pub const ENTER: &str = if cfg!(target_os = "macos") {
     "↵"
 } else {
     "Enter"
@@ -43,6 +43,15 @@ const SHIFT_ENTER: &str = if cfg!(target_os = "macos") {
 } else {
     "Shift+Enter"
 };
+
+/// A key, and what it does.
+pub fn key(name: &'static str, text: &'static str, theme: &Theme) -> gpui::Div {
+    div()
+        .flex()
+        .gap(px(5.0))
+        .child(div().text_color(theme.text).child(name))
+        .child(text)
+}
 
 #[derive(Clone)]
 pub enum Choice {
@@ -398,13 +407,7 @@ impl Picker {
 
     /// The keys that work now.
     fn foot(&self, theme: &Theme) -> impl IntoElement + use<> {
-        let key = |key: &'static str, text: &'static str| {
-            div()
-                .flex()
-                .gap(px(5.0))
-                .child(div().text_color(theme.text).child(key))
-                .child(text)
-        };
+        let key = |name, text| key(name, text, theme);
         let keys = if self.makes_channel() {
             vec![
                 key(ENTER, "Create and connect"),

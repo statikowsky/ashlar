@@ -7,7 +7,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - `crates/ashlar-media`: the player for videos and sound files. It uses AVFoundation on macOS and Media Foundation on Windows, and has no UI code. On macOS, `web.rs` plays WebM files and the pages of YouTube and Vimeo in the web view of the system.
 - `crates/ashlar-vision`: finds similar images and the words in images, with the Vision framework of macOS, and runs an AI model with Core ML. On Windows it does nothing.
 - `model/make.py`: makes the files of the AI model from the model of Google. The app does not need it.
-- `crates/ashlar-app`: the GPUI interface. `browser.rs` is the main view, `browser/search.rs` is the search in it, `browser/connect.rs` connects blocks to channels, `picker.rs` is the panel for that, `browser/menu.rs` has the menus, the copy of an image and the notes, `tools.rs` has the buttons with an icon and the notes with their keys, `viewer.rs` is one block in the full window, and `player.rs` is its player.
+- `crates/ashlar-app`: the GPUI interface. `browser.rs` is the main view, `browser/search.rs` is the search in it, `browser/connect.rs` connects blocks to channels, `picker.rs` is the panel for that, `browser/add.rs` adds new blocks, `adder.rs` is the panel for that, `browser/menu.rs` has the menus, the copy of an image and the notes, `tools.rs` has the buttons with an icon and the notes with their keys, `viewer.rs` is one block in the full window, and `player.rs` is its player.
 
 ## How data moves
 1. Each frame, `Browser` tells the `Engine` which pages and images it wants, the most important ones first. The new list replaces the old one, so work that scrolled away stops.
@@ -41,6 +41,10 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - `Made::was` in `browser/connect.rs` says that the item was in the channel before, thus the change is a removal. `turn` is the order of the user's actions: use it, and not the order of `made`.
 - The grid shows a change before the server has it: `show_edits` gives the open `ChannelState` its `Edit`s. After the answer, `commit` makes the edit part of the data, and `Engine::renew` makes the answers from before the change old. Without that, a late page shows a removed block again.
 - A removed block also goes out of the local pages in all orders (`Store::take_out`) and out of the search (`Shared::hide`).
+- `add.rs` in the core makes new blocks. A file goes to the storage of Are.na first (`Client::upload`), on its own thread, so that the other changes do not wait. The token must not go to the storage. The name of a file goes there only through `plain_name`.
+- An undo of an addition is a `Removal` with its number. The engine finds the real block (`Made::added`), or stops the upload (`Shared::uploads`). It cannot delete the block on Are.na: that is why a paste asks first.
+- After a lost answer, `find_added` looks for the new block at the top of the channel, without the blocks that were there before (`Made::known`).
+- An item that the server does not have is a draft (`Item::draft`): it does not open, and nothing connects it. `Shared::watch` gets the first page again until no block is `Kind::Pending`.
 - Never send a change that the user did not make in this moment: no retry in the background, and no change from before a sign-out.
 - `Links` in `browser/connect.rs` has what the user sees (`there`) and what the server said (`on_server`). The number of blocks of a channel in the sidebar is the number of the server plus this difference.
 - Writes have their own limit, separate from the reads (`Budget`).
@@ -118,7 +122,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - In a debug build, `ASHLAR_API` is the address of another server. A release build ignores it and uses the real Are.na.
 - Do not open a normal window in a test: it takes the owner's focus. Use `--ghost`, `--measure` or `--shot`.
 - A picture of the UI: `cargo run --features shots --target-dir target/shots -- <slug> --shot out.png`.
-- `--block 3` opens the third block, for a picture of the block view. `--search "text"` opens the search; it needs a token and local pages. `--block 3 --like` finds the images like the third block, and `--block 3 --show connect` opens the channels for it. `--play` also plays its file, without sound. `--click 168,24` and `--hover 224,24` use the mouse before the picture, for a menu or the note of a button. `--menu 400,300` is a right click, and `--press cmd-z` is a key. The steps run in their order. These two can change channels, so they need `ASHLAR_API`.
+- `--block 3` opens the third block, for a picture of the block view. `--search "text"` opens the search; it needs a token and local pages. `--block 3 --like` finds the images like the third block, and `--block 3 --show connect` opens the channels for it. `--play` also plays its file, without sound. `--click 168,24` and `--hover 224,24` use the mouse before the picture, for a menu or the note of a button. `--menu 400,300` is a right click, and `--press cmd-z` is a key. The steps run in their order. `--paste text`, `--paste a.png` and `--drop a.png` add a block, `--hold a.png` holds a file over the grid. All of these except `--hover` and `--click` can change channels, so they need `ASHLAR_API`. Do not use the real clipboard in a test: the owner needs it.
 - A guest can send 30 API requests in a minute. Do not send requests in a loop.
 
 ## Rules for commits

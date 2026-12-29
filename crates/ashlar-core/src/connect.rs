@@ -2,13 +2,14 @@
 //! it. One thread sends them in their order. The UI shows a change at once,
 //! and each change gets one answer.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
 use crate::PER_PAGE;
+use crate::add::{self, Addition};
 use crate::api::{Contents, Error};
 use crate::engine::{Engine, Event, Shared};
 use crate::model::{self, Item, Key, Linked, Visibility};
@@ -80,12 +81,14 @@ pub enum Refusal {
 }
 
 pub(crate) struct Job {
-    session: u64,
-    change: Change,
+    pub session: u64,
+    pub change: Change,
 }
 
-enum Change {
+pub(crate) enum Change {
     Link(Link),
+    /// A new block, and its text or its address.
+    Add(Addition, String),
     /// Takes back the link with this number.
     Unlink(u64),
     Remove(Removal),
@@ -96,7 +99,11 @@ type Spot = (u64, Key);
 
 /// What Ashlar changed since its start.
 #[derive(Default)]
-struct Made {
+pub(crate) struct Made {
+    /// The new blocks, by the number of their addition.
+    pub added: HashMap<u64, Key>,
+    /// The blocks that were there before the first try of an addition.
+    pub known: HashMap<u64, HashSet<u64>>,
     /// The links that worked, by their number.
     links: HashMap<u64, Spot>,
     /// The connections that the server has now for them.
@@ -126,6 +133,13 @@ impl Engine {
     /// Removes an item from a channel; [`Event::Unlinked`] has the answer. A
     /// [`Link`] with the same number puts it back.
     pub fn remove(&self, removal: Removal) {
+        // A file that did not arrive is only here.
+        if self.shared.uploads().remove(&removal.number) {
+            return (self.shared.sink)(Event::Unlinked {
+                number: removal.number,
+                result: Ok(()),
+            });
+        }
         if !removal.item.is_channel {
             let (slug, block) = (&removal.slug, removal.item.id);
             self.shared.hide(slug, block, true);
@@ -133,7 +147,7 @@ impl Engine {
         self.send(Change::Remove(removal));
     }
 
-    fn send(&self, change: Change) {
+    pub(crate) fn send(&self, change: Change) {
         let session = self.shared.store.session();
         let _ = self.changes.send(Job { session, change });
     }
@@ -228,6 +242,9 @@ impl Shared {
                     channel: None,
                     result: Linking::Failed(Refusal::NoConnection),
                 },
+                Change::Add(Addition { number, .. }, _) => {
+                    add::answer(number, Err(Refusal::NoConnection))
+                }
                 Change::Unlink(number) | Change::Remove(Removal { number, .. }) => {
                     Event::Unlinked {
                         number,
@@ -269,6 +286,18 @@ impl Shared {
                 });
                 is_new
             }
+            Change::Add(addition, value) => {
+                let number = addition.number;
+                let result = self.add(&addition, &value, made, &token);
+                let is_new = result.is_ok();
+                if let Ok(item) = &result {
+                    made.added.insert(number, item.key());
+                    self.watch(&addition.slug);
+                }
+                let result = result.map_err(|error| self.refusal(error));
+                (self.sink)(add::answer(number, result));
+                is_new
+            }
             Change::Unlink(number) => {
                 // Without a connection, the link did not work.
                 let Some(&spot) = made.links.get(&number) else {
@@ -288,8 +317,17 @@ impl Shared {
                 (self.sink)(Event::Unlinked { number, result });
                 is_new
             }
-            Change::Remove(removal) => {
+            Change::Remove(mut removal) => {
                 let number = removal.number;
+                self.hide(&removal.slug, removal.item.id, false);
+                match made.added.remove(&number) {
+                    // The UI possibly did not know its number.
+                    Some(item) => removal.item = item,
+                    // The server did not make this block.
+                    None if removal.item.is_draft() => return false,
+                    None => {}
+                }
+                self.hide(&removal.slug, removal.item.id, !removal.item.is_channel);
                 let result = self.remove(&removal, made, &token);
                 let is_new = result.is_ok();
                 let result = match result {
@@ -481,7 +519,7 @@ impl Shared {
         }))
     }
 
-    fn refusal(&self, error: Error) -> Refusal {
+    pub(crate) fn refusal(&self, error: Error) -> Refusal {
         match error {
             Error::NoAccess | Error::BadToken => Refusal::NoAccess,
             Error::Network(_) => Refusal::NoConnection,

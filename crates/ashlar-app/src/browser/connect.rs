@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use ashlar_core::connect::RECENT;
 use ashlar_core::{
-    BlockOrder, Edit, Item, Key, Kind, Link, Linking, Refusal, Removal, Target, ThumbKey,
+    BlockOrder, Edit, Item, Key, Kind, Link, Linking, Piece, Refusal, Removal, Target, ThumbKey,
     Visibility, Where,
 };
 use gpui::prelude::*;
@@ -29,6 +29,10 @@ const LATE: Duration = Duration::from_secs(60);
 struct Made {
     /// The engine knows it by this number.
     number: u64,
+    /// The changes with the same group are one step for the user.
+    group: u64,
+    /// The server makes the item from this.
+    piece: Option<Piece>,
     /// The changes have the order in which they went to the engine. A second
     /// try is a later one.
     turn: u64,
@@ -89,6 +93,16 @@ impl Links {
             next: self.next,
             ..Self::default()
         };
+    }
+
+    #[cfg(all(test, feature = "shots"))]
+    pub(super) fn last_piece(&self) -> Option<Piece> {
+        self.made.last()?.piece.clone()
+    }
+
+    #[cfg(all(test, feature = "shots"))]
+    pub(super) fn next_number(&self) -> u64 {
+        self.next
     }
 
     fn find(&mut self, number: u64) -> Option<&mut Made> {
@@ -230,6 +244,13 @@ impl Browser {
 
     fn take_out(&mut self, item: Arc<Item>, channel: Item, cx: &mut Context<Self>) {
         let key = item.key();
+        if let Some(number) = key.draft_number() {
+            let made = self.links.find(number);
+            if made.is_some_and(|made| made.there) {
+                self.unlink(number, cx);
+            }
+            return;
+        }
         // The grid shows the order of the channel, so the place is known.
         let is_here = channel.slug == self.slug && self.block_order() == BlockOrder::Channel;
         let place = is_here.then(|| self.channel.place_of(key)).flatten();
@@ -241,6 +262,8 @@ impl Browser {
         let number = self.links.next;
         self.links.made.push(Made {
             number,
+            group: number,
+            piece: None,
             turn: 0,
             item,
             was: true,
@@ -296,7 +319,7 @@ impl Browser {
 
     pub(super) fn can_connect(&self, item: &Arc<Item>) -> Option<Arc<Item>> {
         // A block without a number is one that Ashlar cannot read.
-        let is_block = item.kind != Kind::Channel && item.id != 0;
+        let is_block = item.kind != Kind::Channel && item.id != 0 && !item.key().is_draft();
         (is_block && self.sidebar.is_some()).then(|| item.clone())
     }
 
@@ -439,6 +462,8 @@ impl Browser {
         let number = self.links.next;
         self.links.made.push(Made {
             number,
+            group: number,
+            piece: None,
             turn: 0,
             item: item.clone(),
             was: false,
@@ -478,12 +503,20 @@ impl Browser {
             },
         };
         let what = match made.channel {
+            Some(_) if made.piece.is_some() => "Added to",
             Some(_) if made.was => "Put back into",
             Some(_) => "Connected to",
             None => "Created and connected to",
         };
         let text = format!("{what} {}", made.title);
         let was = made.was;
+        if let (Some(piece), Some(channel)) = (made.piece.clone(), made.channel.clone()) {
+            if let Some(addition) = self.addition(number, piece, &channel, check) {
+                self.engine.add(addition);
+            }
+            self.show_link(number, true, cx);
+            return self.offer_undo(text, cx);
+        }
         let link = Link {
             number,
             item: made.item.key(),
@@ -497,7 +530,59 @@ impl Browser {
         if was {
             self.tell(text, cx);
         } else {
-            self.tell_with(text, Some(Act::Undo), Some(UNDO_TIME), cx);
+            self.offer_undo(text, cx);
+        }
+    }
+
+    pub(super) fn offer_undo(&mut self, text: String, cx: &mut Context<Self>) {
+        self.tell_with(text, Some(Act::Undo), Some(UNDO_TIME), cx);
+    }
+
+    /// Sends new blocks for a channel to the server, as one step.
+    pub(super) fn make(&mut self, pieces: Vec<Piece>, channel: &Item, cx: &mut Context<Self>) {
+        let group = self.links.next + 1;
+        for piece in pieces {
+            self.links.next += 1;
+            let number = self.links.next;
+            self.links.made.push(Made {
+                number,
+                group,
+                item: Arc::new(piece.draft(number)),
+                piece: Some(piece),
+                turn: 0,
+                was: false,
+                place: None,
+                is_new: false,
+                born: None,
+                title: channel.title.clone().unwrap_or_default(),
+                visibility: channel.visibility,
+                channel: Some(channel.clone()),
+                there: false,
+                on_server: false,
+                unsure: false,
+            });
+            self.link(number, false, cx);
+        }
+    }
+
+    /// The server made the block. The user can take it back before this.
+    pub(super) fn take_new_block(&mut self, number: u64, item: Item, cx: &mut Context<Self>) {
+        if let Some(made) = self.links.find(number) {
+            made.item = Arc::new(item);
+            self.settle(number, true, cx);
+            self.offer_failed(cx);
+        }
+    }
+
+    /// The server did not take a change.
+    pub(super) fn take_refusal(&mut self, number: u64, refusal: Refusal, cx: &mut Context<Self>) {
+        if let Some(made) = self.links.find(number) {
+            made.unsure = true;
+            // The user can take it back before this answer.
+            if made.there {
+                self.show_link(number, false, cx);
+                self.fail(number, refusal, cx);
+            }
         }
     }
 
@@ -530,7 +615,7 @@ impl Browser {
     /// The channels of the connections that are there, the last one first.
     fn find_recent(&mut self) {
         let made = self.links.made.iter().rev();
-        let made = made.filter(|made| made.there && !made.was);
+        let made = made.filter(|made| made.there && !made.was && made.piece.is_none());
         let made = made.filter_map(|made| Some(made.channel.as_ref()?.id));
         let mut recent: Vec<u64> = Vec::new();
         for channel in made.chain(self.links.old.iter().copied()) {
@@ -548,9 +633,17 @@ impl Browser {
     pub(super) fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
         let made = self.links.made.iter();
         let made = made.filter(|made| made.there != made.was);
-        let last = made.max_by_key(|made| made.turn);
+        let last = made.clone().max_by_key(|made| made.turn);
+        let group = last.map(|last| last.group);
+        let group = made.filter(|made| Some(made.group) == group);
+        let group: Vec<u64> = group.map(|made| made.number).collect();
         match last.map(|made| (made.number, made.was)) {
-            Some((number, false)) => self.unlink(number, cx),
+            Some((number, false)) if group.len() < 2 => self.unlink(number, cx),
+            Some((_, false)) => {
+                let count = group.len();
+                group.iter().for_each(|number| self.unlink(*number, cx));
+                self.tell(format!("Removed {count} blocks"), cx);
+            }
             Some((number, true)) => {
                 self.links.failed.retain(|failed| *failed != number);
                 self.link(number, false, cx);
@@ -563,11 +656,16 @@ impl Browser {
         let Some(made) = self.links.find(number) else {
             return;
         };
-        let text = match made.is_new {
-            true => format!("Removed from {}. The new channel stays.", made.title),
-            false => format!("Removed from {}", made.title),
-        };
-        let removal = made.channel.as_ref().filter(|_| made.was);
+        let mut text = format!("Removed from {}", made.title);
+        if made.is_new {
+            text += ". The new channel stays.";
+        } else if made.piece.is_some() && made.on_server {
+            text += ". The block stays on Are.na, without a channel.";
+        }
+        let was = made.was;
+        // The engine does not know the connection of a new block.
+        let is_removal = was || made.piece.is_some();
+        let removal = made.channel.as_ref().filter(|_| is_removal);
         let removal = removal.and_then(|channel| {
             Some(Removal {
                 number,
@@ -577,15 +675,14 @@ impl Browser {
             })
         });
         self.links.failed.retain(|failed| *failed != number);
-        let is_removal = removal.is_some();
         match removal {
             Some(removal) => self.engine.remove(removal),
             None => self.engine.disconnect(number),
         }
         self.show_link(number, false, cx);
         self.ask_search(false, cx);
-        if is_removal {
-            self.tell_with(text, Some(Act::Undo), Some(UNDO_TIME), cx);
+        if was {
+            self.offer_undo(text, cx);
         } else {
             self.tell(text, cx);
         }
@@ -641,14 +738,7 @@ impl Browser {
                 self.refresh_picker(cx);
                 self.tell(format!("Already in {title}"), cx);
             }
-            Linking::Failed(refusal) => {
-                made.unsure = true;
-                // The user can take it back before this answer.
-                if made.there {
-                    self.show_link(number, false, cx);
-                    self.fail(number, refusal, cx);
-                }
-            }
+            Linking::Failed(refusal) => self.take_refusal(number, refusal, cx),
         }
     }
 
@@ -729,6 +819,7 @@ impl Browser {
         match (failed.len(), made.next()) {
             (1, Some(made)) if made.on_server => format!("Not removed from {}", made.title),
             (1, Some(made)) if made.was => format!("Not put back into {}", made.title),
+            (1, Some(made)) if made.piece.is_some() => format!("Not added to {}", made.title),
             (1, Some(made)) => format!("Not connected to {}", made.title),
             (count, _) => format!("{count} changes are not on Are.na"),
         }
@@ -1275,7 +1366,7 @@ mod tests {
         press("remove", cx);
         assert_eq!(ids(&browser, cx), [100, 101, 102, 104]);
         // The channels of other people stay as they are.
-        paste("some-channel", cx);
+        paste("https://www.are.na/ana/some-channel", cx);
         fill_kinds(&browser, &[Kind::Image], 1, 1, cx);
         right_click("block-0", cx);
         assert!(cx.debug_bounds("connect").is_some());

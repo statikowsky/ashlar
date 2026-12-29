@@ -3,6 +3,7 @@
 //! Each frame does the same small work at any channel size: it draws the
 //! visible rows, and it tells the engine which pages and images it wants.
 
+mod add;
 mod connect;
 mod menu;
 mod search;
@@ -22,13 +23,14 @@ use ashlar_core::{
 };
 use async_channel::Receiver;
 use gpui::{
-    Action, ClickEvent, Context, DispatchPhase, Entity, FocusHandle, Focusable, HitboxBehavior,
-    IntoElement, KeyContext, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
-    PinchEvent, Pixels, Point, PromptLevel, Render, ScrollEvent, SharedString, StyleRefinement,
-    Styled, Task, TouchPhase, UniformListScrollHandle, Window, actions, canvas, div, point,
-    prelude::*, px, relative, uniform_list,
+    Action, ClickEvent, Context, DispatchPhase, Entity, ExternalPaths, FocusHandle, Focusable,
+    HitboxBehavior, IntoElement, KeyContext, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ParentElement, PinchEvent, Pixels, Point, PromptLevel, Render, ScrollEvent, SharedString,
+    StyleRefinement, Styled, Task, TouchPhase, UniformListScrollHandle, Window, actions, canvas,
+    div, point, prelude::*, px, relative, uniform_list,
 };
 
+use crate::adder::Adder;
 use crate::cell::{self, Sides};
 use crate::field::{Changed, Field};
 use crate::look::Rect;
@@ -208,6 +210,10 @@ pub struct Browser {
     block_order_spot: Spot,
     settings_open: bool,
     palette: Option<Entity<Palette>>,
+    /// The panel for a pasted block.
+    adder: Option<Entity<Adder>>,
+    /// The user holds files from another app over the window.
+    holds_files: bool,
     /// What had the keys before the palette.
     before_palette: Option<FocusHandle>,
     sync: SyncState,
@@ -336,6 +342,8 @@ impl Browser {
             block_order_spot: Spot::default(),
             settings_open: false,
             palette: None,
+            adder: None,
+            holds_files: false,
             before_palette: None,
             sync: SyncState::Off,
             mark: Mark::default(),
@@ -591,7 +599,13 @@ impl Browser {
                 self.set_channels(channels, cx);
                 self.ask_search(false, cx);
             }
-            Event::Refreshed => self.ask_search(false, cx),
+            Event::Refreshed(slug) => {
+                if self.slug.as_ref() == Some(&slug) {
+                    self.channel.mark_stale();
+                }
+                self.ask_search(false, cx);
+            }
+            Event::Added { number, result } => self.take_added(number, result, cx),
             Event::Results { number, results } => self.take_results(number, results, cx),
             Event::Sync(sync) => self.set_sync(sync, cx),
             Event::Sights(sights) => self.set_sights(sights, cx),
@@ -616,7 +630,7 @@ impl Browser {
                 self.leave_block(cx);
                 self.viewer.update(cx, |viewer, _| viewer.clear());
                 (self.message, self.menu, self.note) = (None, None, None);
-                if self.links.picker.is_some() {
+                if self.links.picker.is_some() || self.adder.is_some() {
                     self.close_palette(window, cx);
                 }
                 self.links.clear();
@@ -981,6 +995,8 @@ impl Browser {
         };
         match (&item.slug, item.kind) {
             (Some(slug), Kind::Channel) => self.open(slug.clone(), cx),
+            // The server does not have it yet.
+            _ if item.key().is_draft() => {}
             _ if outside => {
                 self.outside = Some(item.id);
                 self.engine.want_blocks(vec![self.job(index, &item)]);
@@ -1048,7 +1064,7 @@ impl Browser {
                 return None;
             }
             let item = self.list().item(index);
-            if item.is_none_or(|item| item.kind != Kind::Channel) {
+            if item.is_none_or(|item| item.kind != Kind::Channel && !item.key().is_draft()) {
                 return Some(index);
             }
         }
@@ -1221,28 +1237,6 @@ impl Browser {
         viewer.update(cx, |viewer, cx| viewer.frame(scene, window, cx));
     }
 
-    fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
-        let text = cx
-            .read_from_clipboard()
-            .and_then(|clipboard| clipboard.text());
-        let text = text.as_deref().unwrap_or_default().trim();
-        match (&self.sign_in, links::channel_slug(text)) {
-            (SignInPanel::Checking, _) => {}
-            (SignInPanel::Open(_), _) if links::is_token(text) => {
-                self.sign_in = SignInPanel::Checking;
-                self.engine.sign_in(text.to_owned());
-            }
-            (SignInPanel::Open(_), _) => {
-                self.sign_in = SignInPanel::Open(Some("The clipboard has no token".into()));
-            }
-            (SignInPanel::Closed, Some(slug)) => self.open(slug.into(), cx),
-            (SignInPanel::Closed, None) => {
-                self.message = Some("The clipboard has no Are.na channel link".into());
-            }
-        }
-        cx.notify();
-    }
-
     pub fn open_sign_in(&mut self, _: &SignIn, _: &mut Window, cx: &mut Context<Self>) {
         if self.sign_in == SignInPanel::Closed {
             self.leave_block(cx);
@@ -1321,8 +1315,12 @@ impl Browser {
     /// The commands that make sense now, for the palette.
     fn commands(&self, cx: &gpui::App) -> Vec<(&'static str, Box<dyn Action>)> {
         let signed_in = self.sidebar.is_some();
+        let paste = match self.channel_to_fill(cx) {
+            Some(_) => "Add from the Clipboard",
+            None => "Open the Copied Link",
+        };
         let mut commands: Vec<(&'static str, Box<dyn Action>)> = vec![
-            ("Open the Copied Link", Box::new(Paste)),
+            (paste, Box::new(Paste)),
             ("Refresh", Box::new(Refresh)),
             ("Larger Blocks", Box::new(ZoomIn)),
             ("Smaller Blocks", Box::new(ZoomOut)),
@@ -1425,7 +1423,7 @@ impl Browser {
         if self.palette.is_some() {
             return self.close_palette(window, cx);
         }
-        if self.links.picker.is_some() {
+        if self.has_panel() {
             self.close_palette(window, cx);
         }
         let commands = self.commands(cx);
@@ -1476,9 +1474,14 @@ impl Browser {
         cx.notify();
     }
 
-    /// Closes the palette, or the panel with the channels for a block.
+    /// A panel lies over the window, and has the keys.
+    fn has_panel(&self) -> bool {
+        self.palette.is_some() || self.links.picker.is_some() || self.adder.is_some()
+    }
+
+    /// Closes the panel over the window.
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        (self.palette, self.links.picker) = (None, None);
+        (self.palette, self.links.picker, self.adder) = (None, None, None);
         let field = self.field.focus_handle(cx);
         let before = self.before_palette.take();
         let focus = before.filter(|before| *before == field);
@@ -1490,7 +1493,7 @@ impl Browser {
         if self.menu.take().is_some() {
             return cx.notify();
         }
-        if self.palette.is_some() || self.links.picker.is_some() {
+        if self.has_panel() {
             return self.close_palette(window, cx);
         }
         // This note stays until the user saw it.
@@ -2041,7 +2044,11 @@ impl Browser {
                     key_for(&Paste, cx).unwrap_or_default()
                 )
                 .into(),
-                (None, Some(_)) if self.channel.is_loaded() => "This channel is empty".into(),
+                (None, Some(_)) if self.channel.is_loaded() => match self.channel_to_fill(cx) {
+                    Some(_) => "This channel is empty. Paste something, or drop files here.",
+                    None => "This channel is empty",
+                }
+                .into(),
                 (None, Some(_)) => "".into(),
             };
             return center()
@@ -2155,10 +2162,7 @@ impl Render for Browser {
             window.focus(&self.focus, cx);
         }
         // The scroll keys must not take the space key from the palette.
-        let covered = self.palette.is_some()
-            || self.links.picker.is_some()
-            || self.settings_open
-            || self.sign_in != SignInPanel::Closed;
+        let covered = self.has_panel() || self.settings_open || self.sign_in != SignInPanel::Closed;
         let mut keys = KeyContext::default();
         keys.add(match (covered, block) {
             (true, _) => "Page",
@@ -2177,6 +2181,26 @@ impl Render for Browser {
         {
             keys.add("Undo");
         }
+        // It shows only while the user holds files over the grid.
+        self.holds_files &= cx.has_active_drag();
+        let target = self.channel_to_fill(cx).filter(|_| self.holds_files);
+        let target = target.map(|channel| {
+            let title = channel.title.unwrap_or_default();
+            div()
+                .debug_selector(|| "drop-target".into())
+                .absolute()
+                .top(px(HEADER))
+                .bottom_2()
+                .left_2()
+                .right_2()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(theme.background.opacity(0.8))
+                .border_1()
+                .border_color(theme.line_hover)
+                .child(format!("Add to {title}"))
+        });
         let main = (!covers).then(|| {
             let header = match searches {
                 true => self.search_header(&theme, cx).into_any_element(),
@@ -2189,9 +2213,15 @@ impl Render for Browser {
                 .h_full()
                 .flex()
                 .flex_col()
+                .relative()
+                .on_drag_move(cx.listener(Self::hold_files))
+                .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                    this.drop_files(paths, cx);
+                }))
                 .child(header)
                 .children(bars)
                 .child(self.body(&theme, window, cx))
+                .children(target)
         });
         div()
             .size_full()
@@ -2268,6 +2298,7 @@ impl Render for Browser {
             .children(main)
             .children(viewer)
             .children(self.palette.clone())
+            .children(self.adder.clone())
             .children(self.links.picker.as_ref().map(|(picker, _)| picker.clone()))
             .children(self.note(&theme, cx))
             .children(self.menu(&theme, cx))
