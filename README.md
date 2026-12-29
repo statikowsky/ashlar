@@ -61,6 +61,8 @@ GIFs move in the grid too, if you turn on `Always play moving images` in the set
 
 ⌘F searches in all your channels, from each place in the app. The results come while you type, and it sends nothing to the network: Ashlar searches in its local data. With the offline copy, that is all your blocks. Without it, that is only what you opened before.
 
+⇧⌘F, or the filter button above the grid, opens the search with only the blocks of the open channel. It works for your own channels.
+
 The buttons below the field select a type, a channel, a shape and a color. You can also type:
 
 | Text | Finds |
@@ -123,6 +125,7 @@ The terms of Are.na restrict automated downloads, so do not make this faster or 
 | ⌘B | Show or hide the sidebar |
 | ⇧⌘P | Command palette: commands, your channels, and links |
 | ⌘F | Search in your channels |
+| ⇧⌘F | Filter the open channel |
 | ⌘L | More images like the open block or the selected result (macOS) |
 | ⌘C | Copy the image of the open block or of the selected result |
 | K | Connect the block below the mouse, the selected result or the open block to a channel |

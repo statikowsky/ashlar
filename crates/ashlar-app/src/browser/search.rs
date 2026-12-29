@@ -171,6 +171,27 @@ impl Browser {
         cx.notify();
     }
 
+    /// The open channel, if it is one of the user: the search has no others.
+    pub(super) fn own_channel(&self, cx: &App) -> Option<Arc<str>> {
+        let channels = self.sidebar.as_ref()?.read(cx).channels();
+        let mine = channels.iter().any(|channel| channel.slug == self.slug);
+        self.slug.clone().filter(|_| mine)
+    }
+
+    /// Opens the search with only the blocks of the open channel.
+    pub(super) fn filter_channel(
+        &mut self,
+        _: &FilterChannel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(slug) = self.own_channel(cx) else {
+            return self.tell("Open one of your channels first, to filter it", cx);
+        };
+        self.open_search(&OpenSearch, window, cx);
+        self.filter(|query| query.channel = Some(slug), cx);
+    }
+
     /// Opens the search with this text, for pictures of the app.
     pub fn search_for(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.open_search(&OpenSearch, window, cx);
@@ -1542,6 +1563,43 @@ mod tests {
         let results = Results::default();
         give(&browser, Event::Results { number, results }, cx);
         assert_eq!(query(&browser, cx), None);
+    }
+
+    #[gpui::test]
+    fn the_open_channel_has_a_filter(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        let filter = if cfg!(target_os = "macos") {
+            "cmd-shift-f"
+        } else {
+            "ctrl-shift-f"
+        };
+        sign_in(&browser, cx);
+        let channel = |cx: &mut VisualTestContext| {
+            browser.read_with(cx, |b, _| Some(b.search.as_ref()?.query.channel.clone()))
+        };
+        // The search does not have the channels of other people.
+        paste("some-channel", cx);
+        fill(&browser, 50, cx);
+        assert!(cx.debug_bounds("tool-filter").is_none());
+        cx.simulate_keystrokes(filter);
+        assert_eq!(channel(cx), None);
+
+        paste("c3", cx);
+        fill(&browser, 50, cx);
+        press("tool-filter", cx);
+        assert_eq!(channel(cx), Some(Some("c3".into())));
+        assert!(browser.read_with(cx, |b, _| b.block_order() == BlockOrder::Channel));
+        // The field has the keys.
+        cx.simulate_input("red");
+        let text = browser.read_with(cx, |b, _| b.search.as_ref().unwrap().query.text.clone());
+        assert_eq!(text, "red");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(slug(&browser, cx).as_deref(), Some("c3"));
+        // In a search of all channels, the key selects this channel.
+        cx.simulate_keystrokes(SEARCH);
+        assert_eq!(channel(cx), Some(None));
+        cx.simulate_keystrokes(filter);
+        assert_eq!(channel(cx), Some(Some("c3".into())));
     }
 
     #[gpui::test]

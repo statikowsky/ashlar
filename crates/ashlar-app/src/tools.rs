@@ -30,6 +30,7 @@ pub const SIDEBAR: &str = icon!(
     r#"<path d="M1.5 3h13v10h-13zM6.5 3v10"/><path stroke-width="1" d="M3 5.5h2M3 7.5h2M3 9.5h2"/>"#
 );
 pub const LENS: &str = icon!(r#"<circle cx="7" cy="7" r="4.5"/><path d="M10.2 10.2l4 4"/>"#);
+pub const FILTER: &str = icon!(r#"<path d="M1.5 4h13M4 8h8M6.5 12h3"/>"#);
 pub const ORDER: &str = icon!(r#"<path d="M5 13.5v-11M2 5.5l3-3 3 3M11 2.5v11M8 10.5l3 3 3-3"/>"#);
 /// The commands. Only a Mac has the key ⌘.
 pub const COMMANDS: &str = if cfg!(target_os = "macos") {

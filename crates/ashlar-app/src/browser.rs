@@ -73,6 +73,7 @@ actions!(
         OpenSettings,
         OpenPalette,
         OpenSearch,
+        FilterChannel,
         MoreLikeThis,
         CopyImage,
         Connect,
@@ -115,7 +116,7 @@ pub const WINDOW_BUTTONS: f32 = if cfg!(target_os = "macos") {
 };
 const SLIDER: f32 = 112.0;
 /// A narrower header has no space for the slider.
-const SLIDER_SPACE: f32 = 500.0;
+const SLIDER_SPACE: f32 = 540.0;
 /// How fast the mouse wheel changes the size.
 pub const WHEEL_SPEED: f32 = 0.004;
 /// The trackpad sends scroll events after the fingers left it. Those of a
@@ -1336,6 +1337,9 @@ impl Browser {
             ("Settings", Box::new(OpenSettings)),
             ("Show the Data Folder", Box::new(ShowDataFolder)),
         ];
+        if self.search.is_none() && self.own_channel(cx).is_some() {
+            commands.insert(0, ("Filter This Channel", Box::new(FilterChannel)));
+        }
         if signed_in {
             commands.insert(0, ("Search in Your Channels", Box::new(OpenSearch)));
         }
@@ -1600,7 +1604,13 @@ impl Browser {
                     .text_color(theme.text_muted)
                     .child(text)
             }))
-            .children(self.block_order_button(theme, cx).map(control))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .children(self.filter_button(theme, cx).map(control))
+                    .children(self.block_order_button(theme, cx).map(control)),
+            )
             .children(self.zoom_control(theme, cx).map(control))
             .children(self.sign_in_button(theme, cx).map(control))
     }
@@ -1656,6 +1666,15 @@ impl Browser {
     /// The order can change. An open block would lose its neighbors.
     fn has_block_order(&self, cx: &gpui::App) -> bool {
         self.shows_channel() && !self.block_is_open(cx)
+    }
+
+    fn filter_button(&self, theme: &Theme, cx: &gpui::App) -> Option<impl IntoElement + use<>> {
+        let show = self.shows_channel() && self.own_channel(cx).is_some();
+        show.then(|| {
+            tool("tool-filter", tools::FILTER, false, theme)
+                .tooltip(tip_for("Filter this channel", FilterChannel))
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(FilterChannel), cx))
+        })
     }
 
     fn block_order_button(
@@ -2188,6 +2207,7 @@ impl Render for Browser {
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::open_palette))
             .on_action(cx.listener(Self::open_search))
+            .on_action(cx.listener(Self::filter_channel))
             .on_action(cx.listener(Self::more_like_this))
             .on_action(cx.listener(Self::copy_image))
             .on_action(cx.listener(Self::connect))
@@ -2303,6 +2323,7 @@ pub fn keep_keys(view: &gpui::NativeView) {
     view.reserve_action::<ToggleInfo>();
     view.reserve_action::<OpenPalette>();
     view.reserve_action::<OpenSearch>();
+    view.reserve_action::<FilterChannel>();
     view.reserve_action::<MoreLikeThis>();
     view.reserve_action::<Connect>();
     view.reserve_action::<Undo>();
@@ -2525,18 +2546,17 @@ mod tests {
     fn the_header_fits_in_a_small_window(cx: &mut TestAppContext) {
         let (browser, cx) = window(cx);
         sign_in(&browser, cx);
-        paste("some-channel", cx);
+        paste("c3", cx);
         fill(&browser, 50, cx);
         cx.dispatch_action(ToggleSidebar);
         for width in (360..1000).step_by(20) {
             cx.simulate_resize(size(px(width as f32), px(500.0)));
             cx.run_until_parked();
             let tools = cx.debug_bounds("tool-commands").unwrap();
-            let last = cx
-                .debug_bounds("larger")
-                .or_else(|| cx.debug_bounds("total"));
-            let last = last.unwrap();
-            assert!(tools.right() < last.left(), "{width}");
+            let total = cx.debug_bounds("total").unwrap();
+            let last = cx.debug_bounds("larger");
+            let last = last.or_else(|| cx.debug_bounds("tool-blocks")).unwrap();
+            assert!(tools.right() < total.left(), "{width}");
             assert!(last.right() <= px(width as f32), "{width}");
         }
     }

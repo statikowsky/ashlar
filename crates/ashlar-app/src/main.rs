@@ -39,9 +39,9 @@ use gpui::{
 };
 
 use crate::browser::{
-    Back, Bottom, Browser, Connect, CopyImage, JumpBack, JumpForward, MoreLikeThis, NextBlock,
-    OpenPalette, OpenSearch, OpenSettings, OrderBlocks, OrderChannels, PageDown, PageUp, Paste,
-    PlayOrScroll, PreviousBlock, Quit, Refresh, ShowDataFolder, SignIn, SignOut, ToggleInfo,
+    Back, Bottom, Browser, Connect, CopyImage, FilterChannel, JumpBack, JumpForward, MoreLikeThis,
+    NextBlock, OpenPalette, OpenSearch, OpenSettings, OrderBlocks, OrderChannels, PageDown, PageUp,
+    Paste, PlayOrScroll, PreviousBlock, Quit, Refresh, ShowDataFolder, SignIn, SignOut, ToggleInfo,
     TogglePlay, ToggleSidebar, ToggleSound, ToggleSync, Top, Undo, ZoomIn, ZoomOut, ZoomReset,
     order_blocks, order_channels,
 };
@@ -265,6 +265,7 @@ fn commands(cx: &mut App) {
             MenuItem::action("Refresh", Refresh),
             MenuItem::separator(),
             MenuItem::action("Search in Your Channels…", OpenSearch),
+            MenuItem::action("Filter This Channel…", FilterChannel),
             MenuItem::action("More Like This Image", MoreLikeThis),
             MenuItem::action("Connect to a Channel…", Connect),
             MenuItem::action("Undo the Last Connection", Undo),
@@ -339,6 +340,7 @@ fn shortcuts() -> Vec<KeyBinding> {
         KeyBinding::new(main_key!(","), OpenSettings, None),
         KeyBinding::new(main_key!("shift-p"), OpenPalette, None),
         KeyBinding::new(main_key!("f"), OpenSearch, None),
+        KeyBinding::new(main_key!("shift-f"), FilterChannel, None),
         KeyBinding::new(main_key!("l"), MoreLikeThis, None),
         KeyBinding::new(main_key!("c"), CopyImage, None),
         KeyBinding::new("down", browser::Down, Some("Search")),

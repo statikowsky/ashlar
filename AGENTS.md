@@ -48,6 +48,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - Are.na sorts the blocks (`sort`), because only the visible pages are here. Each order has its own local pages with their own ETags: `BlockOrder::key` is their name in the table `pages`. Give a `BlockJob` the order of its grid, or its full data is not found.
 - When all pages in the order of the channel are here, `Shared::arrange` makes the pages in the other orders from them. It must give the same order as the server: `created_at` in the API is the time of the connection (`connected_at`).
 - `updated_at` in the API is the time when a connection changed, and not its block. Do not show it as "last changed".
+- The filter button is the search with one channel selected (`FilterChannel`). It shows only for the user's own channels, because the search has no others.
 
 ## Rules for the block view
 - `browser.rs` says in each frame which block is open (`prepare_block`), and `viewer.rs` loads and draws it. The grid follows the open block, so its pages and small images load as usual.
