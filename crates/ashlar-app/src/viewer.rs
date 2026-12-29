@@ -1084,7 +1084,6 @@ impl Viewer {
             .children(title)
             .children(description)
             .child(div().flex().flex_col().gap_1p5().children(rows))
-            .children(self.other_channels(id, theme, cx))
             .children(self.open_file(theme, cx))
             .child(
                 div()
@@ -1112,7 +1111,9 @@ impl Viewer {
                                 window.dispatch_action(Box::new(MoreLikeThis), cx);
                             })
                     })),
-            );
+            )
+            // This list comes late, so it must not move the buttons.
+            .children(self.other_channels(id, theme, cx));
         div()
             .id("information")
             .debug_selector(|| "information".into())

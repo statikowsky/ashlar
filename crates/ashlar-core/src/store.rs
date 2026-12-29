@@ -14,7 +14,7 @@ use flate2::write::GzEncoder;
 use rusqlite::{Connection, OptionalExtension, Result, params};
 
 use crate::PER_PAGE;
-use crate::model::{Account, ChannelInfo, Item};
+use crate::model::{self, Account, ChannelInfo, Item};
 use crate::sight::Sight;
 use crate::thumbs::ThumbKey;
 
@@ -209,7 +209,9 @@ impl Store {
     /// The cached list of the user's channels.
     pub fn my_channels(&self) -> Result<Vec<Item>> {
         let pages = pages(&self.db(), MY_CHANNELS)?;
-        Ok(pages.into_iter().flat_map(|(_, items)| items).collect())
+        let mut channels: Vec<Item> = pages.into_iter().flat_map(|(_, items)| items).collect();
+        model::last_changed_first(&mut channels);
+        Ok(channels)
     }
 
     pub fn save_info(&self, session: u64, info: &ChannelInfo) -> Result<()> {
@@ -889,10 +891,11 @@ mod tests {
         let channels = list(&[mine("a", "1"), mine("b", "2")]);
         store.save_page(0, MY_CHANNELS, 1, &channels, b"").unwrap();
         assert_eq!(due(&store, 100), ["b"]);
-        assert_eq!(due(&store, 100 + FULL_CHECK), ["a", "b"]);
+        // The last changed channel is the first one.
+        assert_eq!(due(&store, 100 + FULL_CHECK), ["b", "a"]);
         // Off and on again: the images are possibly not there now.
         store.set_sync(0, false).unwrap();
-        assert_eq!(due(&store, 100), ["a", "b"]);
+        assert_eq!(due(&store, 100), ["b", "a"]);
     }
 
     #[test]

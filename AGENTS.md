@@ -36,6 +36,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 ## Rules for changes on Are.na
 - `connect.rs` in the core sends the changes. One thread sends them, one after the other, so an undo never comes before its connection. The UI gives each change a number and shows it at once; `Linked` and `Unlinked` are the answers.
 - The API has no key against double requests. After a lost answer, and before a second try, ask the server first (`check`): a block must never be two times in a channel, and a channel must never exist two times. The tests in `engine.rs` prove this.
+- The list of the user's channels comes from the search of Are.na. It can be some seconds late after a change, and the rows of a page have the opposite order of `sort`. Thus `last_changed_first` sorts it, `Links::correct` keeps a new channel, `late_channel` looks more than one time, and the list comes two times after a change.
 - A connection that was there before (`WasThere`) is not ours: an undo must not remove it.
 - Never send a change that the user did not make in this moment: no retry in the background, and no change from before a sign-out.
 - `Links` in `browser/connect.rs` has what the user sees (`there`) and what the server said (`on_server`). The number of blocks of a channel in the sidebar is the number of the server plus this difference.

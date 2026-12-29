@@ -241,8 +241,10 @@ impl Client {
         self.page(&format!("/channels/{slug}/contents?"), page, etag)
     }
 
-    /// The channels of a user, the last changed one first. With the token of
-    /// that user, the private ones too.
+    /// The channels of a user, the last changed ones on the first page. With
+    /// the token of that user, the private ones too. The list comes from the
+    /// search of Are.na: it can be some seconds late, and the rows of a page
+    /// have the opposite order.
     pub fn channels_of(&self, user: u64, page: u32, etag: Option<&str>) -> Result<Contents, Error> {
         let path = format!("/users/{user}/contents?type=Channel&sort=updated_at_desc&");
         self.page(&path, page, etag)
@@ -270,7 +272,7 @@ impl Client {
         model::parse_linked(&answer.body).map_err(bad_json)
     }
 
-    /// The newest channels of the user, and never an old answer.
+    /// The newest channels of the user. The list can be some seconds late.
     pub fn newest_channels(&self, user: u64, token: &str) -> Result<Vec<Item>, Error> {
         let path = format!("/users/{user}/contents?type=Channel&sort=created_at_desc&per=10");
         let answer = self.get(&path, None, Some(token))?;

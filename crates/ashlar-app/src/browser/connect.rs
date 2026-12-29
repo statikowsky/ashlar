@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ashlar_core::connect::RECENT;
 use ashlar_core::{Item, Kind, Link, Linking, Refusal, Target, ThumbKey, Visibility};
@@ -19,6 +19,9 @@ use crate::zoom::GAP;
 /// A note with "Undo" stays longer than other ones.
 const UNDO_TIME: Duration = Duration::from_secs(6);
 
+/// The list of the server can be without a new channel for this time.
+const LATE: Duration = Duration::from_secs(60);
+
 /// A connection that the user made since the start of the app.
 struct Made {
     /// The engine knows it by this number.
@@ -28,6 +31,8 @@ struct Made {
     channel: Option<Item>,
     /// Ashlar made the channel for this connection.
     is_new: bool,
+    /// The time when the new channel came.
+    born: Option<Instant>,
     title: Arc<str>,
     visibility: Visibility,
     /// The block is in the channel, as the user sees it.
@@ -80,7 +85,19 @@ impl Links {
     }
 
     /// Adds the changes that the server does not know to its list.
-    pub(super) fn correct(&self, channels: &mut [Item]) {
+    pub(super) fn correct(&self, channels: &mut Vec<Item>) {
+        for made in &self.made {
+            let is_late = made.born.is_some_and(|born| born.elapsed() < LATE);
+            if let Some(channel) = made.channel.as_ref().filter(|_| is_late)
+                && channels.iter().all(|old| old.id != channel.id)
+            {
+                let mut channel = channel.clone();
+                let all = self.made.iter().filter(|made| made.on_server);
+                let ids = all.filter_map(|made| Some(made.channel.as_ref()?.id));
+                channel.count = ids.filter(|id| *id == channel.id).count() as u32;
+                channels.insert(0, channel);
+            }
+        }
         for made in &self.made {
             let id = made.channel.as_ref().map(|channel| channel.id);
             let channel = channels.iter_mut().find(|channel| Some(channel.id) == id);
@@ -272,6 +289,7 @@ impl Browser {
             number,
             block: item.id,
             is_new: channel.is_none(),
+            born: None,
             channel,
             title,
             visibility,
@@ -396,6 +414,7 @@ impl Browser {
             // The new channel is in no list until now.
             channel.count = 0;
             made.channel = Some(channel.clone());
+            made.born = Some(Instant::now());
             let there = std::mem::take(&mut made.there);
             if let Some(sidebar) = &self.sidebar {
                 sidebar.update(cx, |sidebar, cx| sidebar.put(channel, cx));
@@ -736,8 +755,12 @@ mod tests {
             (channel.title, channel.slug) = (Some("Seats".into()), Some("seats".into()));
             channel
         };
+        let list = browser.read_with(cx, |b, cx| b.my_channels(cx));
         let channel = new(&browser, cx);
         answer(&browser, 1, Some(channel), Linking::Done, cx);
+        assert_eq!(count(&browser, 900, cx), Some(1));
+        // The list of the server can be late.
+        give(&browser, Event::Channels(list), cx);
         assert_eq!(count(&browser, 900, cx), Some(1));
         assert_eq!(rows(&browser, cx), ["Seats ✓"]);
         cx.simulate_keystrokes(UNDO);

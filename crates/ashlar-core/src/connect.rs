@@ -136,16 +136,23 @@ impl Engine {
 
 pub(crate) fn work(shared: &Arc<Shared>, jobs: &Receiver<Job>) {
     let mut made = Made::new();
-    let mut changed = false;
+    // The list of the channels can be late on the server, so it comes two
+    // times after the last change.
+    let mut lists = 0;
     loop {
-        let job = match changed {
-            true => jobs.recv_timeout(shared.settle),
-            false => jobs.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        let job = match lists {
+            2 => jobs.recv_timeout(shared.settle),
+            1 => jobs.recv_timeout(shared.settle * 10),
+            _ => jobs.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         match job {
-            Ok(job) => changed |= shared.change(job, &mut made),
+            Ok(job) => {
+                if shared.change(job, &mut made) {
+                    lists = 2;
+                }
+            }
             Err(RecvTimeoutError::Timeout) => {
-                changed = false;
+                lists -= 1;
                 let shared = shared.clone();
                 // The list can wait for the limit of the server, and the next
                 // change must not. An error is no problem: the next check of
@@ -271,12 +278,24 @@ impl Shared {
             return Ok(channel);
         }
         match self.client.create_channel(title, visibility, token) {
-            Err(Error::Network(error)) => match self.new_channel(title, token) {
+            Err(Error::Network(error)) => match self.late_channel(title, token) {
                 Ok(Some(channel)) => Ok(channel),
                 _ => Err(Error::Network(error)),
             },
             result => result,
         }
+    }
+
+    /// Looks for a new channel some times, because the list can be late. An
+    /// error means that there is no network, and ends it at once.
+    fn late_channel(&self, title: &str, token: &str) -> Result<Option<Item>, Error> {
+        for wait in 1..=3 {
+            if let Some(channel) = self.new_channel(title, token)? {
+                return Ok(Some(channel));
+            }
+            thread::sleep(self.settle * wait);
+        }
+        self.new_channel(title, token)
     }
 
     /// A channel with this title that the local list does not have.

@@ -38,6 +38,8 @@ struct World {
     links: Vec<Option<(u64, u64)>>,
     /// The titles of the new channels. The number of the first one is 1000.
     channels: Vec<String>,
+    /// The newest channel is not in this number of the next lists.
+    late: usize,
 }
 
 struct Server {
@@ -223,7 +225,10 @@ fn change(request: &Request, world: &mut World) -> Option<(u16, Vec<u8>)> {
             Some((if link.take().is_some() { 204 } else { 404 }, Vec::new()))
         }
         (_, _) if path.contains("sort=created_at_desc") => {
-            let channels = world.channels.iter().enumerate();
+            let is_late = world.late > 0;
+            world.late = world.late.saturating_sub(1);
+            let known = world.channels.len() - usize::from(is_late);
+            let channels = world.channels[..known].iter().enumerate();
             let channels = channels.map(|(index, title)| channel(index, title));
             let list = channels.collect::<Vec<_>>().join(",");
             Some((
@@ -1355,7 +1360,9 @@ fn a_new_channel_gets_the_block() {
     assert_eq!(changes[0].body, sent);
     assert_eq!(changes[1].body["channels"][0]["id"], 1000);
 
-    // The answer is lost, but the channel is there: no second one.
+    // The answer is lost, but the channel is there: no second one. The list
+    // of the server does not have it immediately.
+    server.world.lock().unwrap().late = 2;
     engine.connect(link(2, 50, new("Lost")));
     let (channel, result) = linked(&events, 2);
     assert_eq!((channel.unwrap().id, result), (1001, Linking::Done));

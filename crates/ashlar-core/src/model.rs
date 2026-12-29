@@ -206,6 +206,11 @@ struct WireChannel {
     counts: Option<WireCounts>,
 }
 
+/// The server gives the rows of a page in the opposite order.
+pub fn last_changed_first(channels: &mut [Item]) {
+    channels.sort_by(|a, b| b.updated.cmp(&a.updated));
+}
+
 /// Parses one page of channel contents: the items and the total count. An
 /// item that does not parse becomes [`Kind::Other`], so that the items after
 /// it keep their positions.
@@ -354,6 +359,25 @@ fn cut(text: &str, max: usize) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_changed_channel_is_the_first_one() {
+        let row = |id: u64, time: &str| {
+            format!(r#"{{"id":{id},"type":"Channel","slug":"c{id}","updated_at":"{time}"}}"#)
+        };
+        let rows = [
+            row(1, "2026-04-02T14:35:24Z"),
+            row(2, "2026-12-29T17:09:59Z"),
+            row(3, "2026-12-29T17:25:30Z"),
+        ];
+        let json = format!(
+            r#"{{"data":[{}],"meta":{{"total_count":3}}}}"#,
+            rows.join(",")
+        );
+        let (mut channels, _) = parse_page(json.as_bytes()).unwrap();
+        last_changed_first(&mut channels);
+        assert_eq!(channels.iter().map(|c| c.id).collect::<Vec<_>>(), [3, 2, 1]);
+    }
 
     #[test]
     fn a_page_keeps_the_position_of_a_bad_item() {

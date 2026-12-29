@@ -17,7 +17,7 @@ use crate::block::Block;
 use crate::channel::INFO_PAGE;
 use crate::connect::{self, Linking, Refusal};
 use crate::describe::{Describer, Home, Reader};
-use crate::model::{Account, ChannelInfo, Item};
+use crate::model::{self, Account, ChannelInfo, Item};
 use crate::moving::Reels;
 use crate::originals::{Folder, Originals};
 use crate::queue::{Job, Queue};
@@ -642,6 +642,7 @@ impl Shared {
             }
             let last = data.items.is_empty() || page as usize * PER_PAGE >= data.total;
             channels.extend(data.items);
+            model::last_changed_first(&mut channels);
             if last {
                 (self.sink)(Event::Channels(channels));
                 self.sync.ring();
