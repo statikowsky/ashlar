@@ -55,6 +55,12 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - `--block 3` opens the third block, for a picture of the block view.
 - A guest can send 30 API requests in a minute. Do not send requests in a loop.
 
+## Rules for commits
+- Commit and push all finished work to `origin` when `./check.sh` passes. Do not ask before each push.
+- Ask the owner before a force push, a new remote, or a change that makes the repository public.
+- Before a commit, read `git status`: no temporary code, no tokens and no private data.
+- A push starts the Windows checks. A Mac cannot run them, so look at their result.
+
 ## Dependencies
 - `gpui` and `gpui_platform` have an exact version, because GPUI is not at 1.0.
 - The Rust version is in `rust-toolchain.toml`.
