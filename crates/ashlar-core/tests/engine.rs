@@ -1,6 +1,6 @@
 //! The engine with a small local server in place of Are.na.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 
 use ashlar_core::api::Error;
 use ashlar_core::{
-    Block, BlockJob, Config, Describer, Engine, Event, Eyes, FileState, Groups, Item, Missing,
-    Model, ModelFile, Part, PictureJob, Progress, Query, Sight, Sights, Step, SyncState, ThumbJob,
-    ThumbKey,
+    Block, BlockJob, Config, Describer, Engine, Event, Eyes, FileState, Groups, Item, Link,
+    Linking, Missing, Model, ModelFile, Part, PictureJob, Progress, Query, Refusal, Sight, Sights,
+    Step, SyncState, Target, ThumbJob, ThumbKey, Visibility,
 };
 
 const TOKEN: &str = "good-token";
@@ -21,16 +21,29 @@ const WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug)]
 struct Request {
+    method: String,
     path: String,
+    body: serde_json::Value,
     host: String,
     token: Option<String>,
     etag: Option<String>,
     range: Option<String>,
 }
 
+/// What changes on the server.
+#[derive(Default)]
+struct World {
+    /// The block and the channel of each connection. The number of the first
+    /// one is 1.
+    links: Vec<Option<(u64, u64)>>,
+    /// The titles of the new channels. The number of the first one is 1000.
+    channels: Vec<String>,
+}
+
 struct Server {
     address: String,
     requests: Arc<Mutex<Vec<Request>>>,
+    world: Arc<Mutex<World>>,
 }
 
 impl Server {
@@ -39,13 +52,26 @@ impl Server {
         let address = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
         let log = requests.clone();
+        let world = Arc::new(Mutex::new(World::default()));
+        let state = world.clone();
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                let log = log.clone();
-                thread::spawn(move || answer(stream, &log));
+                let (log, state) = (log.clone(), state.clone());
+                thread::spawn(move || answer(stream, &log, &state));
             }
         });
-        Self { address, requests }
+        Self {
+            address,
+            requests,
+            world,
+        }
+    }
+
+    /// The requests that change something.
+    fn changes(&self) -> Vec<Request> {
+        let mut requests = self.requests("/v3/");
+        requests.retain(|request| request.method != "GET");
+        requests
     }
 
     fn requests(&self, part: &str) -> Vec<Request> {
@@ -89,14 +115,16 @@ impl Server {
     }
 }
 
-fn answer(mut stream: TcpStream, log: &Mutex<Vec<Request>>) {
-    let mut lines = BufReader::new(stream.try_clone().unwrap())
-        .lines()
-        .map_while(Result::ok);
+fn answer(mut stream: TcpStream, log: &Mutex<Vec<Request>>, world: &Mutex<World>) {
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut lines = reader.by_ref().lines().map_while(Result::ok);
     let Some(first) = lines.next() else { return };
-    let path = first.split(' ').nth(1).unwrap_or_default().to_owned();
+    let mut words = first.split(' ').map(str::to_owned);
+    let mut length = 0;
     let mut request = Request {
-        path,
+        method: words.next().unwrap_or_default(),
+        path: words.next().unwrap_or_default(),
+        body: serde_json::Value::Null,
         host: String::new(),
         token: None,
         etag: None,
@@ -111,11 +139,20 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<Request>>) {
             "authorization" => request.token = Some(value.replace("Bearer ", "")),
             "if-none-match" => request.etag = Some(value.into()),
             "range" => request.range = Some(value.into()),
+            "content-length" => length = value.parse().unwrap(),
             _ => {}
         }
     }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).unwrap();
+    request.body = serde_json::from_slice(&body).unwrap_or_default();
     log.lock().unwrap().push(request.clone());
-    let (mut status, mut body) = route(&request);
+    let changed = change(&request, &mut world.lock().unwrap());
+    let (mut status, mut body) = changed.unwrap_or_else(|| route(&request));
+    // The connection breaks before the answer.
+    if status == 0 {
+        return;
+    }
     let range = request.range.as_deref();
     if let Some(start) = range.and_then(|range| range[6..].strip_suffix('-')) {
         body.drain(..start.parse::<usize>().unwrap());
@@ -140,6 +177,73 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<Request>>) {
         body.truncate(WEIGHT.len() / 2 * usize::from(range.is_none()));
     }
     let _ = stream.write_all(&body);
+}
+
+/// The changes, and the requests that show them. The number of the block says
+/// what goes wrong.
+fn change(request: &Request, world: &mut World) -> Option<(u16, Vec<u8>)> {
+    let (path, body) = (request.path.as_str(), &request.body);
+    if request.token.as_deref() != Some(TOKEN) {
+        return None;
+    }
+    let channel = |index: usize, title: &str| {
+        let id = 1000 + index;
+        serde_json::json!({
+            "id": id, "type": "Channel", "slug": format!("n{id}"),
+            "title": title, "visibility": "private",
+        })
+        .to_string()
+    };
+    match (request.method.as_str(), path) {
+        ("POST", "/v3/channels") => {
+            let title = body["title"].as_str().unwrap();
+            world.channels.push(title.into());
+            let answer = channel(world.channels.len() - 1, title);
+            let status = if title == "Lost" { 0 } else { 201 };
+            Some((status, answer.into()))
+        }
+        ("POST", "/v3/connections") => {
+            let block = body["connectable_id"].as_u64().unwrap();
+            let error = |message| format!(r#"{{"details":{{"message":"{message}"}}}}"#).into();
+            match block {
+                403 => return Some((403, b"{}".into())),
+                422 => return Some((422, error("No more blocks."))),
+                429 => return Some((429, b"{}".into())),
+                500 => return Some((0, Vec::new())),
+                _ => {}
+            }
+            let to = body["channels"][0]["id"].as_u64().unwrap();
+            world.links.push(Some((block, to)));
+            let answer = format!(r#"{{"data":[{{"id":{}}}]}}"#, world.links.len());
+            Some((if block == 408 { 0 } else { 201 }, answer.into()))
+        }
+        ("DELETE", _) => {
+            let id = path.strip_prefix("/v3/connections/")?;
+            let link = world.links.get_mut(id.parse::<usize>().ok()? - 1)?;
+            Some((if link.take().is_some() { 204 } else { 404 }, Vec::new()))
+        }
+        (_, _) if path.contains("sort=created_at_desc") => {
+            let channels = world.channels.iter().enumerate();
+            let channels = channels.map(|(index, title)| channel(index, title));
+            let list = channels.collect::<Vec<_>>().join(",");
+            Some((
+                200,
+                format!(r#"{{"data":[{list}],"meta":{{"total_count":1}}}}"#).into(),
+            ))
+        }
+        (_, _) if path.contains("/connections?filter=OWN") => {
+            let block = path.split('/').nth(3)?.parse::<u64>().ok()?;
+            let links = world.links.iter().enumerate();
+            let links = links.filter_map(|(index, link)| {
+                let channel = link.filter(|link| link.0 == block)?.1;
+                let id = index + 1;
+                Some(format!(r#"{{"id":{channel},"connection":{{"id":{id}}}}}"#))
+            });
+            let list = links.collect::<Vec<_>>().join(",");
+            Some((200, format!(r#"{{"data":[{list}]}}"#).into()))
+        }
+        _ => None,
+    }
 }
 
 /// A user with 120 private channels. Channel 1 has a text, channel 9 gives an
@@ -471,6 +575,7 @@ fn the_offline_copy_works_without_a_server() {
     let offline = Server {
         address: "http://127.0.0.1:1".into(),
         requests: Arc::default(),
+        world: Arc::default(),
     };
     let (engine, events) = offline.engine(dir.path());
     engine.set_token(Some(TOKEN.into()));
@@ -1163,4 +1268,172 @@ fn a_pause_stops_the_work_on_images() {
     let done = |progress: Progress| progress.done == 117;
     wait_for_sights(&events, |sights| sights.alike.is_some_and(done));
     assert_eq!(looks.load(Ordering::Relaxed), 117);
+}
+
+/// An engine with a signed-in user, and a function that connects a block.
+fn signed_in(server: &Server, dir: &Path) -> (Engine, Receiver<Event>) {
+    let (engine, events) = server.start_engine(Config {
+        settle: Duration::from_millis(50),
+        ..Config::new(dir.into())
+    });
+    engine.sign_in(TOKEN.into());
+    wait_for_channels(&events, 120);
+    (engine, events)
+}
+
+fn link(number: u64, block: u64, to: Target) -> Link {
+    Link {
+        number,
+        block,
+        to,
+        check: false,
+        silent: false,
+    }
+}
+
+fn linked(events: &Receiver<Event>, wanted: u64) -> (Option<Item>, Linking) {
+    wait(events, |event| match event {
+        Event::Linked {
+            number,
+            channel,
+            result,
+        } if number == wanted => Some((channel, result)),
+        _ => None,
+    })
+}
+
+fn unlinked(events: &Receiver<Event>, wanted: u64) -> Result<(), Refusal> {
+    wait(events, |event| match event {
+        Event::Unlinked { number, result } if number == wanted => Some(result),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_block_goes_into_a_channel_and_out_of_it() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = signed_in(&server, dir.path());
+    let lists = server.requests("/users/7/").len();
+    engine.connect(Link {
+        silent: true,
+        ..link(1, 50, Target::Channel(4))
+    });
+    // The user takes it back before the answer.
+    engine.disconnect(1);
+    assert_eq!(linked(&events, 1), (None, Linking::Done));
+    assert_eq!(unlinked(&events, 1), Ok(()));
+    let changes = server.changes();
+    let sent = serde_json::json!({
+        "connectable_id": 50, "connectable_type": "Block",
+        "channels": [{ "id": 4 }], "silent": true,
+    });
+    assert_eq!(changes[0].body, sent);
+    assert_eq!(
+        (&*changes[1].method, &*changes[1].path),
+        ("DELETE", "/v3/connections/1")
+    );
+    assert_eq!(server.world.lock().unwrap().links, [None]);
+    // Then the list of the channels comes again, one time.
+    wait_for_channels(&events, 120);
+    assert_eq!(server.requests("/users/7/").len(), lists + 3);
+}
+
+#[test]
+fn a_new_channel_gets_the_block() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = signed_in(&server, dir.path());
+    let new = |title: &str| Target::New {
+        title: title.into(),
+        visibility: Visibility::Private,
+    };
+    engine.connect(link(1, 50, new("Seat \"9\"")));
+    let (channel, result) = linked(&events, 1);
+    assert_eq!(result, Linking::Done);
+    assert_eq!(channel.unwrap().title.as_deref(), Some("Seat \"9\""));
+    let sent = serde_json::json!({ "title": "Seat \"9\"", "visibility": "private" });
+    let changes = server.changes();
+    assert_eq!(changes[0].body, sent);
+    assert_eq!(changes[1].body["channels"][0]["id"], 1000);
+
+    // The answer is lost, but the channel is there: no second one.
+    engine.connect(link(2, 50, new("Lost")));
+    let (channel, result) = linked(&events, 2);
+    assert_eq!((channel.unwrap().id, result), (1001, Linking::Done));
+    assert_eq!(server.world.lock().unwrap().channels.len(), 2);
+
+    // The channel is there, and the connection is not.
+    engine.connect(link(3, 422, new("Rooms")));
+    let (channel, result) = linked(&events, 3);
+    assert_eq!(channel.unwrap().id, 1002);
+    let reason = Refusal::Other("No more blocks".into());
+    assert_eq!(result, Linking::Failed(reason));
+}
+
+#[test]
+fn a_block_is_never_two_times_in_a_channel() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = signed_in(&server, dir.path());
+    // The server has the change, but its answer is lost.
+    engine.connect(link(1, 408, Target::Channel(4)));
+    assert_eq!(linked(&events, 1).1, Linking::Done);
+    let again = Link {
+        check: true,
+        ..link(2, 408, Target::Channel(4))
+    };
+    engine.connect(again);
+    assert_eq!(linked(&events, 2).1, Linking::WasThere);
+    assert_eq!(server.changes().len(), 1);
+    engine.find_my_channels(408);
+    let channels = wait(&events, |event| match event {
+        Event::MyChannelsWith { block, channels } => Some((block, channels)),
+        _ => None,
+    });
+    assert_eq!(channels, (408, vec![4]));
+    // The number of the connection is known, so the user can take it back.
+    engine.disconnect(1);
+    assert_eq!(unlinked(&events, 1), Ok(()));
+    assert_eq!(server.world.lock().unwrap().links, [None]);
+}
+
+#[test]
+fn a_refused_change_has_its_reason() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = signed_in(&server, dir.path());
+    let refusal = |number, block| {
+        engine.connect(link(number, block, Target::Channel(4)));
+        match linked(&events, number).1 {
+            Linking::Failed(refusal) => refusal,
+            result => panic!("{result:?}"),
+        }
+    };
+    assert_eq!(refusal(1, 403), Refusal::NoAccess);
+    assert_eq!(refusal(2, 422), Refusal::Other("No more blocks".into()));
+    assert_eq!(refusal(3, 500), Refusal::NoConnection);
+    let limit = Refusal::Other("Are.na allows no more changes for 1 minute".into());
+    assert_eq!(refusal(4, 429), limit);
+    // During the limit, Ashlar asks the server for nothing.
+    let count = server.changes().len();
+    assert_eq!(refusal(5, 50), limit);
+    assert_eq!(server.changes().len(), count);
+}
+
+#[test]
+fn a_sign_out_stops_the_changes() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = signed_in(&server, dir.path());
+    engine.save_recent_channels(vec![9, 4]);
+    let end = Instant::now() + WAIT;
+    while engine.recent_channels() != [9, 4] {
+        assert!(Instant::now() < end);
+        thread::sleep(Duration::from_millis(5));
+    }
+    engine.sign_out();
+    wait(&events, |event| {
+        matches!(event, Event::SignedOut).then_some(())
+    });
+    assert!(engine.recent_channels().is_empty());
+    engine.connect(link(1, 50, Target::Channel(4)));
+    let refusal = Linking::Failed(Refusal::NoConnection);
+    assert_eq!(linked(&events, 1).1, refusal);
+    assert!(server.changes().is_empty());
 }

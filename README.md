@@ -2,7 +2,7 @@
 
 A fast native [Are.na](https://www.are.na) client for macOS and Windows, in Rust with [GPUI](https://gpui.rs).
 
-Status: it shows your channels in a sidebar, each channel as a grid of blocks, and each block in the full window. It plays uploaded videos and sound files, and on macOS also videos from YouTube and Vimeo. It searches in all your channels. It cannot add blocks yet.
+Status: it shows your channels in a sidebar, each channel as a grid of blocks, and each block in the full window. It plays uploaded videos and sound files, and on macOS also videos from YouTube and Vimeo. It searches in all your channels, and connects blocks to them. It cannot add new blocks yet.
 
 ## Run
 
@@ -16,7 +16,7 @@ The argument is a channel link or a slug. Without one, Ashlar opens the last cha
 
 ## Sign in
 
-Click `Sign in`, create a [personal access token](https://www.are.na/settings/personal-access-tokens) with the permission `read`, copy it, and press ⌘V. Ashlar keeps the token in the macOS Keychain or in the Windows Credential Manager. Without a sign-in, you can open public channels.
+Click `Sign in`, create a [personal access token](https://www.are.na/settings/personal-access-tokens) with the permission `write`, copy it, and press ⌘V. The permission `read` is sufficient if you do not want to connect blocks. Ashlar keeps the token in the macOS Keychain or in the Windows Credential Manager. Without a sign-in, you can open public channels.
 
 `Ashlar > Sign Out` deletes the token and all local data.
 
@@ -36,6 +36,16 @@ A click on a block opens it in Ashlar, with its information at the right.
 `Also in` shows the other channels of the block. It needs one API request, so it comes only when you stay at a block.
 
 A right click on an image, in the grid or in an open block, copies the original image for other apps. The copy is a PNG, and a GIF gives its first picture.
+
+### Connect
+
+K connects a block to your channels: the block below the mouse, the selected result, or the open block. You can also right-click a block, or use the button in the information of an open block.
+
+- Type a part of the name, and press Enter. ⇧Enter connects the block and keeps the panel for more channels. The channels that you used last are at the top, and `✓ Connected` marks the channels that have the block.
+- A name that does not exist gives the row `New channel`. Tab selects who can see it: private (the start value), closed or public.
+- ⌘Z takes back the last connection, and then the ones before it. It goes back only to the start of the app, and it removes only connections that you made in Ashlar. A new channel stays.
+- The change shows at once. If Are.na does not accept it, it goes back, and a note tells the reason. Ashlar does not keep changes for later when there is no network.
+- The people who follow you see a new connection to a public or closed channel in their feed. `Show my connections in the feed` in the settings turns this off.
 
 GIFs move in the grid too, if you turn on `Always play moving images` in the settings. It is off at the start, because it needs more power.
 
@@ -107,6 +117,8 @@ The terms of Are.na restrict automated downloads, so do not make this faster or 
 | ⌘F | Search in your channels |
 | ⌘L | More images like the open block or the selected result (macOS) |
 | ⌘C | Copy the image of the open block or of the selected result |
+| K | Connect the block below the mouse, the selected result or the open block to a channel |
+| ⌘Z | Take back the last connection |
 | ↓ or Enter | In the search field: go to the first block |
 | ←, →, ↑, ↓ and Enter | In the results: select a block and open it |
 | ⌘, | Settings |

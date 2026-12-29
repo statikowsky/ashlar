@@ -20,7 +20,7 @@ use gpui::{
     div, img, point, prelude::*, px, relative, rgb,
 };
 
-use crate::browser::{HEADER, MoreLikeThis, WHEEL_SPEED, WINDOW_BUTTONS, button, control};
+use crate::browser::{Connect, HEADER, MoreLikeThis, WHEEL_SPEED, WINDOW_BUTTONS, button, control};
 use crate::look::{Look, Rect, ease, mix};
 use crate::player::{Open, Player, clock, detach, sign};
 use crate::rich;
@@ -94,6 +94,8 @@ pub struct Scene {
     pub image: Rect,
     /// The search can find images like this one.
     pub can_like: bool,
+    /// The user can connect this block to a channel.
+    pub can_connect: bool,
 }
 
 /// A movement from one value to another one.
@@ -147,6 +149,9 @@ pub struct Viewer {
     errors: HashMap<u64, SharedString>,
     /// The other channels of a block, and the number of all of them.
     also: HashMap<u64, (Vec<Item>, usize)>,
+    /// The changes of the user to `also`: the block, a channel, and if the
+    /// block is in it now.
+    changed: Vec<(u64, Item, bool)>,
     /// The images that fit in the window, and (`true`) the full ones.
     pictures: HashMap<(ThumbKey, bool), Loaded>,
     failed: HashSet<ThumbKey>,
@@ -200,6 +205,7 @@ impl Viewer {
             blocks: HashMap::new(),
             errors: HashMap::new(),
             also: HashMap::new(),
+            changed: Vec::new(),
             pictures: HashMap::new(),
             failed: HashSet::new(),
             playing: None,
@@ -476,6 +482,7 @@ impl Viewer {
     pub fn clear(&mut self) {
         self.shut();
         self.also.clear();
+        self.changed.clear();
     }
 
     /// Prepares a frame. The browser calls this before it draws.
@@ -658,10 +665,24 @@ impl Viewer {
                 channels,
                 total,
             } => {
-                self.also.insert(block, (channels, total));
+                let mut also = (channels, total);
+                let changed = self.changed.iter().filter(|(id, ..)| *id == block);
+                changed.for_each(|(_, channel, there)| change(&mut also, channel, *there));
+                self.also.insert(block, also);
             }
             _ => {}
         }
+    }
+
+    /// The user connected a block to a channel, or took it back.
+    pub fn put_channel(&mut self, block: u64, channel: &Item, there: bool, cx: &mut Context<Self>) {
+        let same = |(id, old, _): &(u64, Item, bool)| *id == block && old.id == channel.id;
+        self.changed.retain(|changed| !same(changed));
+        self.changed.push((block, channel.clone(), there));
+        if let Some(also) = self.also.get_mut(&block) {
+            change(also, channel, there);
+        }
+        cx.notify();
     }
 
     fn put(&mut self, key: ThumbKey, px: u32, image: Decoded) {
@@ -1070,6 +1091,16 @@ impl Viewer {
                     .flex()
                     .flex_wrap()
                     .gap_2()
+                    .children(self.scene.can_connect.then(|| {
+                        button("block-connect", "Connect…", theme)
+                            .debug_selector(|| "block-connect".into())
+                            .flex()
+                            .gap_2()
+                            .child(div().text_color(muted).child("K"))
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(Connect), cx);
+                            })
+                    }))
                     .child(
                         button("open-on-arena", "Open on Are.na", theme)
                             .on_click(move |_, _, cx| cx.open_url(&links::block_url(id))),
@@ -1594,6 +1625,22 @@ impl Viewer {
                 .border_color(theme.line_hover)
                 .opacity(1.0 - self.open)
         })
+    }
+}
+
+/// Puts a channel into the list of a block, or takes it out.
+fn change((list, total): &mut (Vec<Item>, usize), channel: &Item, there: bool) {
+    let place = list.iter().position(|old| old.id == channel.id);
+    match (place, there) {
+        (None, true) => {
+            list.insert(0, channel.clone());
+            *total += 1;
+        }
+        (Some(place), false) => {
+            list.remove(place);
+            *total = total.saturating_sub(1);
+        }
+        _ => {}
     }
 }
 

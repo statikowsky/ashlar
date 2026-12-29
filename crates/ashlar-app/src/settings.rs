@@ -11,7 +11,7 @@ use gpui::{
 
 use crate::browser::{
     FetchModel, PauseSights, ShowDataFolder, SignIn, SignOut, ToggleAlike, ToggleOriginals,
-    TogglePlay, ToggleScenes, ToggleSync, ToggleWords, button,
+    TogglePlay, ToggleScenes, ToggleSilent, ToggleSync, ToggleWords, button,
 };
 use crate::theme::Theme;
 
@@ -23,6 +23,8 @@ pub struct Settings<'a> {
     pub plays: bool,
     /// The system asks for less movement.
     pub still: bool,
+    /// New connections do not show in the feed.
+    pub silent: bool,
     pub sync: &'a SyncState,
     pub originals: Option<Originals>,
     /// The search in images.
@@ -198,7 +200,8 @@ impl Settings<'_> {
                     )),
             )
             .when(signed_in, |page| {
-                page.child(offline(self.sync, self.originals, theme))
+                page.child(connections(self.silent, theme))
+                    .child(offline(self.sync, self.originals, theme))
                     .children(in_images)
             })
             .child(
@@ -273,6 +276,22 @@ fn switch(
         .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
         .child(square)
         .child(label)
+}
+
+fn connections(silent: bool, theme: &Theme) -> gpui::Div {
+    section("Connections", theme)
+        .child(switch(
+            "feed",
+            !silent,
+            "Show my connections in the feed",
+            || Box::new(ToggleSilent),
+            theme,
+        ))
+        .child(note(
+            "The people who follow you see when you connect a block to a public or closed channel. \
+             This is the normal way of Are.na.",
+            theme,
+        ))
 }
 
 /// How much the original images and files are.

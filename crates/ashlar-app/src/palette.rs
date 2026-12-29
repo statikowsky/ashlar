@@ -18,8 +18,8 @@ use crate::theme::Theme;
 actions!(palette, [Up, Down, Run]);
 
 const WIDTH: f32 = 560.0;
-const ROW: f32 = 32.0;
-const MAX_ROWS: usize = 12;
+pub const ROW: f32 = 32.0;
+pub const MAX_ROWS: usize = 12;
 
 pub enum Choice {
     Command(Box<dyn Action>),
@@ -84,7 +84,7 @@ impl EventEmitter<Closed> for Palette {}
 
 /// How well `text` matches; a smaller number is better. Each word of the
 /// query must be in the text, in any order.
-fn rank(text: &str, query: &str) -> Option<u8> {
+pub fn rank(text: &str, query: &str) -> Option<u8> {
     let starts = |word: &str| {
         text.match_indices(word)
             .any(|(at, _)| !text[..at].ends_with(char::is_alphanumeric))
@@ -98,6 +98,39 @@ fn rank(text: &str, query: &str) -> Option<u8> {
     } else {
         None
     }
+}
+
+/// The space around a panel. It covers the full window.
+pub fn veil() -> gpui::Div {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .occlude()
+        .flex()
+        .justify_center()
+        .items_start()
+        .pt(px(96.0))
+        .px_4()
+}
+
+/// A panel over the window.
+pub fn board(id: &'static str, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .occlude()
+        .w(px(WIDTH))
+        .max_w_full()
+        .flex()
+        .flex_col()
+        .bg(theme.sidebar)
+        .border_1()
+        .border_color(theme.line_hover)
+        .shadow_lg()
+        .text_size(px(13.0))
+        .text_color(theme.text)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
 /// The first shortcut of a command, as the system writes it.
@@ -287,20 +320,7 @@ impl Render for Palette {
             .py_2()
             .text_color(theme.text_muted)
             .child("Nothing found");
-        let panel = div()
-            .id("palette")
-            .occlude()
-            .w(px(WIDTH))
-            .max_w_full()
-            .flex()
-            .flex_col()
-            .bg(theme.sidebar)
-            .border_1()
-            .border_color(theme.line_hover)
-            .shadow_lg()
-            .text_size(px(13.0))
-            .text_color(theme.text)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        let panel = board("palette", &theme)
             .child(
                 div()
                     .h(px(46.0))
@@ -314,12 +334,7 @@ impl Render for Palette {
                     .child(self.field.clone()),
             )
             .child(if count > 0 { results } else { nothing });
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .occlude()
+        veil()
             .key_context("Palette")
             .on_action(cx.listener(|this, _: &Up, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &Down, _, cx| this.step(1, cx)))
@@ -328,11 +343,6 @@ impl Render for Palette {
                 MouseButton::Left,
                 cx.listener(|_, _, _, cx| cx.emit(Closed(None))),
             )
-            .flex()
-            .justify_center()
-            .items_start()
-            .pt(px(96.0))
-            .px_4()
             .child(panel)
     }
 }

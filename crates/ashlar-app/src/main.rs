@@ -12,6 +12,7 @@ mod ghost;
 mod look;
 mod measure;
 mod palette;
+mod picker;
 mod player;
 mod rich;
 mod scrollbar;
@@ -32,15 +33,15 @@ use std::time::Instant;
 
 use ashlar_core::{Config, Engine, Event, links};
 use gpui::{
-    App, AppContext as _, Bounds, Focusable as _, KeyBinding, Menu, MenuItem, TitlebarOptions,
-    WindowBounds, WindowOptions, point, px, size,
+    Action, App, AppContext as _, Bounds, Focusable as _, KeyBinding, Menu, MenuItem,
+    TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
 };
 
 use crate::browser::{
-    Back, Bottom, Browser, CopyImage, JumpBack, JumpForward, MoreLikeThis, NextBlock, OpenPalette,
-    OpenSearch, OpenSettings, PageDown, PageUp, Paste, PlayOrScroll, PreviousBlock, Quit, Refresh,
-    ShowDataFolder, SignIn, SignOut, ToggleInfo, TogglePlay, ToggleSidebar, ToggleSound,
-    ToggleSync, Top, ZoomIn, ZoomOut, ZoomReset,
+    Back, Bottom, Browser, Connect, CopyImage, JumpBack, JumpForward, MoreLikeThis, NextBlock,
+    OpenPalette, OpenSearch, OpenSettings, PageDown, PageUp, Paste, PlayOrScroll, PreviousBlock,
+    Quit, Refresh, ShowDataFolder, SignIn, SignOut, ToggleInfo, TogglePlay, ToggleSidebar,
+    ToggleSound, ToggleSync, Top, Undo, ZoomIn, ZoomOut, ZoomReset,
 };
 
 /// A shortcut with ⌘ on macOS and Ctrl on the other systems.
@@ -61,7 +62,7 @@ macro_rules! main_key {
 /// app does not show the option.
 const MODELS: &str = "https://github.com/statikowsky/ashlar-model/releases/download/v1";
 
-const USAGE: &str = "usage: ashlar [channel link or slug] [--show grid|sign-in|settings|commands] \
+const USAGE: &str = "usage: ashlar [channel link or slug] [--show grid|sign-in|settings|commands|connect] \
      [--search text] [--block number] [--play] [--like] [--ghost] [--measure] [--shot file.png]";
 
 /// What the window shows at the start, for pictures of the app.
@@ -72,6 +73,8 @@ enum Page {
     SignIn,
     Settings,
     Commands,
+    /// The channels for the open block, only for a picture.
+    Connect,
 }
 
 #[derive(Default)]
@@ -104,6 +107,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
                     Some("sign-in") => Page::SignIn,
                     Some("settings") => Page::Settings,
                     Some("commands") => Page::Commands,
+                    Some("connect") => Page::Connect,
                     _ => return Err(USAGE.into()),
                 });
             }
@@ -244,6 +248,8 @@ fn commands(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Search in Your Channels…", OpenSearch),
             MenuItem::action("More Like This Image", MoreLikeThis),
+            MenuItem::action("Connect to a Channel…", Connect),
+            MenuItem::action("Undo the Last Connection", Undo),
             MenuItem::action("Copy the Image", CopyImage),
         ]),
         Menu::new("View").items([
@@ -334,6 +340,15 @@ fn shortcuts() -> Vec<KeyBinding> {
         KeyBinding::new("up", palette::Up, Some("Palette")),
         KeyBinding::new("down", palette::Down, Some("Palette")),
         KeyBinding::new("enter", palette::Run, Some("Palette")),
+        KeyBinding::new("shift-enter", picker::Stay, Some("Picker")),
+        KeyBinding::new("tab", picker::NextVisibility, Some("Picker")),
+        KeyBinding::new("shift-tab", picker::PreviousVisibility, Some("Picker")),
+        KeyBinding::new("k", Connect, Some("Grid")),
+        KeyBinding::new("k", Connect, Some("Block")),
+        KeyBinding::new(main_key!("z"), Undo, Some("Grid")),
+        KeyBinding::new(main_key!("z"), Undo, Some("Block")),
+        KeyBinding::new(main_key!("z"), Undo, Some("Picker")),
+        KeyBinding::new(main_key!("z"), Undo, Some("Undo")),
         KeyBinding::new("left", field::Left, FIELD),
         KeyBinding::new("right", field::Right, FIELD),
         KeyBinding::new("shift-left", field::SelectLeft, FIELD),
@@ -431,13 +446,18 @@ fn open_window(
                 Some(Page::SignIn) => browser.open_sign_in(&SignIn, window, cx),
                 Some(Page::Settings) => browser.open_settings(&OpenSettings, window, cx),
                 Some(Page::Commands) => browser.open_palette(&OpenPalette, window, cx),
-                None => {}
+                Some(Page::Connect) | None => {}
             }
         });
         if options.measure {
             measure::run(browser.clone(), start, window, cx);
         } else if let Some(path) = options.shot {
-            measure::shoot(browser.clone(), path, options.like, start, window);
+            let then: Option<Box<dyn Action>> = match options.show {
+                Some(Page::Connect) => Some(Box::new(Connect)),
+                _ if options.like => Some(Box::new(MoreLikeThis)),
+                _ => None,
+            };
+            measure::shoot(browser.clone(), path, then, start, window);
         }
         window.on_next_frame(move |_, _| engine.tidy());
         browser
@@ -492,6 +512,7 @@ mod tests {
         assert!(parse(&["--measure"]).unwrap().ghost);
         assert!(parse(&["x", "--shot", "a.png"]).unwrap().ghost);
         assert!(parse(&["--show", "settings"]).unwrap().show == Some(Page::Settings));
+        assert!(parse(&["--show", "connect"]).unwrap().show == Some(Page::Connect));
         assert!(parse(&["--show", "x"]).is_err());
         assert!(parse(&["--shot"]).is_err());
         assert_eq!(parse(&["--block", "3"]).unwrap().block, Some(3));

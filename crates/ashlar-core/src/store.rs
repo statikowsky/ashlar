@@ -471,6 +471,48 @@ impl Store {
         })
     }
 
+    /// True when new connections do not show in the feed.
+    pub fn is_silent(&self) -> Result<bool> {
+        self.setting("silent")
+    }
+
+    pub fn set_silent(&self, on: bool) -> Result<()> {
+        self.db().execute_batch(if on {
+            "REPLACE INTO settings (name) VALUES ('silent')"
+        } else {
+            "DELETE FROM settings WHERE name = 'silent'"
+        })
+    }
+
+    /// The numbers of the channels that got the last blocks from the user.
+    pub fn recent_channels(&self) -> Result<Vec<u64>> {
+        self.db()
+            .prepare(
+                "SELECT value FROM settings
+                 WHERE name LIKE 'recent channel %' ORDER BY name",
+            )?
+            .query_map([], |row| Ok(row.get::<_, f64>(0)? as u64))?
+            .collect()
+    }
+
+    pub fn set_recent_channels(&self, session: u64, channels: &[u64]) -> Result<()> {
+        let Some(mut db) = self.db_in(session) else {
+            return Ok(());
+        };
+        let change = db.transaction()?;
+        change.execute(
+            "DELETE FROM settings WHERE name LIKE 'recent channel %'",
+            [],
+        )?;
+        for (place, channel) in channels.iter().take(9).enumerate() {
+            change.execute(
+                "INSERT INTO settings (name, value) VALUES (?1, ?2)",
+                params![format!("recent channel {place}"), *channel as f64],
+            )?;
+        }
+        change.commit()
+    }
+
     /// True when the user does not want the offer of [`Sight::Scenes`].
     pub fn declined_scenes(&self) -> Result<bool> {
         self.setting("declined scenes")

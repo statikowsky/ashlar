@@ -10,6 +10,8 @@ use crate::color;
 
 /// The longest text that a grid cell can show, in characters.
 const MAX_TEXT: usize = 600;
+/// The longest error text of the server that shows, in characters.
+const MAX_REASON: usize = 160;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
@@ -32,6 +34,25 @@ pub enum Visibility {
     /// Everybody can see it.
     Closed,
     Private,
+}
+
+impl Visibility {
+    /// The name in the API.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Public => "public",
+            Self::Closed => "closed",
+            Self::Private => "private",
+        }
+    }
+}
+
+/// A channel that has a block.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Linked {
+    pub channel: u64,
+    /// The number of the connection, if the server gives it.
+    pub connection: Option<u64>,
 }
 
 /// The user who signed in. The API also sends the email address; Ashlar does
@@ -140,6 +161,32 @@ struct WireMe {
 }
 
 #[derive(Deserialize)]
+struct WireId {
+    id: u64,
+}
+
+#[derive(Deserialize)]
+struct WireLinked {
+    id: u64,
+    connection: Option<WireId>,
+}
+
+#[derive(Deserialize)]
+struct WireList<T> {
+    data: Vec<T>,
+}
+
+#[derive(Deserialize)]
+struct WireDetails {
+    message: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WireError {
+    details: Option<WireDetails>,
+}
+
+#[derive(Deserialize)]
 struct WireMeta {
     total_count: usize,
 }
@@ -185,6 +232,41 @@ pub fn parse_me(json: &[u8]) -> Result<Account, serde_json::Error> {
         id: wire.id,
         name: wire.name.unwrap_or_default().into(),
     })
+}
+
+/// The channels that have a block.
+pub fn parse_linked(json: &[u8]) -> Result<Vec<Linked>, serde_json::Error> {
+    let list: WireList<WireLinked> = serde_json::from_slice(json)?;
+    let linked = list.data.into_iter().map(|channel| Linked {
+        channel: channel.id,
+        connection: channel.connection.map(|connection| connection.id),
+    });
+    Ok(linked.collect())
+}
+
+/// The answer to a new channel.
+pub fn parse_new_channel(json: &[u8]) -> Result<Item, serde_json::Error> {
+    let item = parse_item(serde_json::from_slice(json)?);
+    if item.kind != Kind::Channel || item.slug.is_none() {
+        return Err(serde::de::Error::custom("this is not a channel"));
+    }
+    Ok(item)
+}
+
+/// The number of a new connection.
+pub fn parse_connection(json: &[u8]) -> Result<u64, serde_json::Error> {
+    let list: WireList<WireId> = serde_json::from_slice(json)?;
+    let first = list.data.first();
+    first
+        .map(|connection| connection.id)
+        .ok_or_else(|| serde::de::Error::custom("there is no connection"))
+}
+
+/// Why the server refused a change, in its own words.
+pub fn parse_reason(json: &[u8]) -> Option<String> {
+    let error: WireError = serde_json::from_slice(json).ok()?;
+    let text = one_line(&error.details?.message?);
+    (!text.is_empty()).then(|| cut(&text, MAX_REASON).to_owned())
 }
 
 pub(crate) fn kind_of(name: &str) -> Kind {
@@ -295,6 +377,29 @@ mod tests {
         assert_eq!(items[3].title, None);
         assert_eq!(items[3].text.as_deref(), Some("hello"));
         assert!(items[4].thumb.is_none());
+    }
+
+    #[test]
+    fn the_answers_to_changes() {
+        let linked = parse_linked(
+            br#"{"data":[{"id":4,"slug":"a","connection":{"id":9}},{"id":5,"connection":null}]}"#,
+        );
+        let of = |channel, connection| Linked {
+            channel,
+            connection,
+        };
+        assert_eq!(linked.unwrap(), [of(4, Some(9)), of(5, None)]);
+        assert_eq!(parse_connection(br#"{"data":[{"id":7}]}"#).unwrap(), 7);
+        assert!(parse_connection(br#"{"data":[]}"#).is_err());
+        let channel = parse_new_channel(
+            br#"{"id":3,"type":"Channel","slug":"s","title":"S","visibility":"closed"}"#,
+        );
+        assert_eq!(channel.unwrap().visibility, Visibility::Closed);
+        assert!(parse_new_channel(br#"{"id":3,"type":"Text"}"#).is_err());
+        let reason = parse_reason(br#"{"code":422,"details":{"message":"No\n more blocks"}}"#);
+        assert_eq!(reason.as_deref(), Some("No more blocks"));
+        assert_eq!(parse_reason(br#"{"details":{"message":" "}}"#), None);
+        assert_eq!(parse_reason(b"<html>"), None);
     }
 
     #[test]

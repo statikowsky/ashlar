@@ -61,6 +61,24 @@ impl Sidebar {
         }
     }
 
+    /// Changes the number of blocks in a channel.
+    pub fn add(&mut self, channel: u64, by: i32, cx: &mut Context<Self>) {
+        let mut channels = self.channels.iter_mut().flatten();
+        if let Some(item) = channels.find(|item| item.id == channel) {
+            item.count = item.count.saturating_add_signed(by);
+            cx.notify();
+        }
+    }
+
+    /// Puts a new channel at the top.
+    pub fn put(&mut self, channel: Item, cx: &mut Context<Self>) {
+        let channels = self.channels.get_or_insert_default();
+        if channels.iter().all(|item| item.id != channel.id) {
+            channels.insert(0, channel);
+            cx.notify();
+        }
+    }
+
     pub fn channels(&self) -> &[Item] {
         self.channels.as_deref().unwrap_or_default()
     }

@@ -1,15 +1,17 @@
-//! The menu of an image, and the copy of the image for other apps.
+//! The menu of a block, the copy of its image for other apps, and the notes
+//! at the bottom of the window.
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use ashlar_core::BlockJob;
+use ashlar_core::{BlockJob, Item};
 use gpui::prelude::*;
 use gpui::{
     ClipboardEntry, ClipboardItem, Context, Image, ImageFormat, MouseButton, Pixels, Point,
     SharedString, Task, Window, anchored, div, px,
 };
 
-use super::{Browser, CopyImage, SignInPanel};
+use super::{Browser, Connect, CopyImage, SignInPanel, Undo};
 use crate::theme::Theme;
 
 /// A note about something that is done goes away after this time.
@@ -19,24 +21,51 @@ const COPY_KEY: &str = if cfg!(target_os = "macos") {
 } else {
     "Ctrl+C"
 };
+const UNDO_KEY: &str = if cfg!(target_os = "macos") {
+    "⌘Z"
+} else {
+    "Ctrl+Z"
+};
 
-/// The menu after a right click on an image.
+/// The menu after a right click on a block.
 pub struct Menu {
-    /// The list can change while the menu is open, so this is not a place.
-    block: BlockJob,
+    /// The list can change while the menu is open, so these are not places.
+    pub(super) item: Arc<Item>,
+    /// If the block has an image.
+    image: Option<BlockJob>,
     at: Point<Pixels>,
+}
+
+/// What the button of a note does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Act {
+    Undo,
+    TryAgain,
+    NewToken,
 }
 
 /// A short text over all other parts.
 pub struct Note {
     text: SharedString,
+    pub(super) act: Option<Act>,
     /// Removes the note.
     _end: Option<Task<()>>,
 }
 
+#[cfg(all(test, feature = "shots"))]
+impl Note {
+    pub(super) fn text(&self) -> String {
+        self.text.to_string()
+    }
+}
+
 impl Browser {
     pub(super) fn open_menu(&mut self, index: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
-        self.menu = self.image_of(index).map(|block| Menu { block, at });
+        let image = self.image_of(index);
+        let item = self.list().item(index);
+        let item = item.filter(|item| image.is_some() || self.can_connect(item).is_some());
+        let item = item.cloned();
+        self.menu = item.map(|item| Menu { item, image, at });
         cx.notify();
     }
 
@@ -49,7 +78,7 @@ impl Browser {
     /// The image of the menu, of the open block, or of the selected result.
     pub(super) fn image_to_copy(&self, cx: &gpui::App) -> Option<BlockJob> {
         if let Some(menu) = &self.menu {
-            return Some(menu.block.clone());
+            return menu.image.clone();
         }
         if self.settings_open || self.sign_in != SignInPanel::Closed {
             return None;
@@ -67,7 +96,7 @@ impl Browser {
         self.menu = None;
         if let Some(block) = block {
             self.engine.copy_image(block);
-            self.tell("Copies the image…", false, cx);
+            self.tell_with("Copies the image…", None, None, cx);
         }
         cx.notify();
     }
@@ -75,7 +104,7 @@ impl Browser {
     pub(super) fn take_copy(&mut self, image: Result<Vec<u8>, String>, cx: &mut Context<Self>) {
         let bytes = match image {
             Ok(bytes) => bytes,
-            Err(error) => return self.tell(error, true, cx),
+            Err(error) => return self.tell(error, cx),
         };
         let image = Image {
             format: ImageFormat::Png,
@@ -84,13 +113,24 @@ impl Browser {
         };
         let entries = vec![ClipboardEntry::Image(image)];
         cx.write_to_clipboard(ClipboardItem { entries });
-        self.tell("Image copied", true, cx);
+        self.tell("Image copied", cx);
     }
 
-    fn tell(&mut self, text: impl Into<SharedString>, ends: bool, cx: &mut Context<Self>) {
-        let end = ends.then(|| {
+    pub(super) fn tell(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.tell_with(text, None, Some(NOTE_TIME), cx);
+    }
+
+    /// Without `time`, the note stays until the next one, or until Esc.
+    pub(super) fn tell_with(
+        &mut self,
+        text: impl Into<SharedString>,
+        act: Option<Act>,
+        time: Option<Duration>,
+        cx: &mut Context<Self>,
+    ) {
+        let end = time.map(|time| {
             cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(NOTE_TIME).await;
+                cx.background_executor().timer(time).await;
                 let _ = this.update(cx, |this, cx| {
                     this.note = None;
                     cx.notify();
@@ -99,6 +139,7 @@ impl Browser {
         });
         self.note = Some(Note {
             text: text.into(),
+            act,
             _end: end,
         });
         cx.notify();
@@ -111,27 +152,40 @@ impl Browser {
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let menu = self.menu.as_ref()?;
-        let over = theme.selected;
-        let copy = div()
-            .id("copy-image")
-            .debug_selector(|| "copy-image".into())
-            .px_3()
-            .py_1()
-            .flex()
-            .gap_6()
-            .cursor_pointer()
-            .hover(move |style| style.bg(over))
-            .on_click(cx.listener(|this, _, window, cx| this.copy_image(&CopyImage, window, cx)))
-            .child("Copy image")
-            .child(div().text_color(theme.text_muted).child(COPY_KEY));
+        let (over, muted) = (theme.selected, theme.text_muted);
+        let line = |id: &'static str, name: &'static str, key: &'static str| {
+            div()
+                .id(id)
+                .debug_selector(|| id.into())
+                .px_3()
+                .py_1()
+                .flex()
+                .justify_between()
+                .gap_6()
+                .cursor_pointer()
+                .hover(move |style| style.bg(over))
+                .child(name)
+                .child(div().text_color(muted).child(key))
+        };
+        let connect = self.can_connect(&menu.item).map(|_| {
+            line("connect", "Connect…", "K")
+                .on_click(cx.listener(|this, _, window, cx| this.connect(&Connect, window, cx)))
+        });
+        let copy = menu.image.as_ref().map(|_| {
+            line("copy-image", "Copy image", COPY_KEY).on_click(
+                cx.listener(|this, _, window, cx| this.copy_image(&CopyImage, window, cx)),
+            )
+        });
         let list = div()
             .py_1()
+            .min_w(px(180.0))
             .bg(theme.sidebar)
             .border_1()
             .border_color(theme.line_hover)
             .text_size(px(13.0))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(copy);
+            .children(connect)
+            .children(copy);
         let place = anchored().position(menu.at);
         let close = |this: &mut Self, cx: &mut Context<Self>| {
             this.menu = None;
@@ -155,23 +209,59 @@ impl Browser {
         )
     }
 
-    pub(super) fn note(&self, theme: &Theme) -> Option<impl IntoElement + use<>> {
+    fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+        match act {
+            Act::Undo => self.undo(&Undo, window, cx),
+            Act::TryAgain => self.try_again(cx),
+            Act::NewToken => self.ask_for_token(window, cx),
+        }
+    }
+
+    pub(super) fn note(
+        &self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
         let note = self.note.as_ref()?;
+        let button = note.act.map(|act| {
+            let name = match act {
+                Act::Undo => format!("Undo {UNDO_KEY}"),
+                Act::TryAgain => "Try again".into(),
+                Act::NewToken => "New token…".into(),
+            };
+            div()
+                .id("act")
+                .debug_selector(|| "act".into())
+                .flex_none()
+                .cursor_pointer()
+                .underline()
+                .text_decoration_color(theme.line_hover)
+                .on_click(cx.listener(move |this, _, window, cx| this.act(act, window, cx)))
+                .child(name)
+        });
         let text = div()
             .debug_selector(|| "note".into())
+            .occlude()
+            .max_w_full()
             .px_3()
             .py_1()
+            .flex()
+            .gap_4()
             .bg(theme.sidebar)
             .border_1()
             .border_color(theme.line_hover)
             .text_size(px(13.0))
-            .child(note.text.clone());
+            // A click here must not close the panel below.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(div().min_w_0().truncate().child(note.text.clone()))
+            .children(button);
         Some(
             div()
                 .absolute()
                 .bottom(px(24.0))
                 .left_0()
                 .w_full()
+                .px_4()
                 .flex()
                 .justify_center()
                 .child(text),
@@ -207,6 +297,7 @@ mod tests {
         // A text has no image. The first click outside only closes the menu.
         right_click("block-1", cx);
         assert!(!has_menu(cx));
+        cx.simulate_keystrokes("escape");
         right_click("block-0", cx);
         assert!(has_menu(cx));
         let text = cx.debug_bounds("block-1").unwrap().center();

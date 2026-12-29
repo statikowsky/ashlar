@@ -4,6 +4,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -14,6 +15,7 @@ use crate::PER_PAGE;
 use crate::api::{self, Client, Contents, Error};
 use crate::block::Block;
 use crate::channel::INFO_PAGE;
+use crate::connect::{self, Linking, Refusal};
 use crate::describe::{Describer, Home, Reader};
 use crate::model::{Account, ChannelInfo, Item};
 use crate::moving::Reels;
@@ -44,6 +46,9 @@ pub struct Config {
     pub api: String,
     /// The time between two requests of the offline copy.
     pub pace: Duration,
+    /// The time between the last change of the user and a new list of the
+    /// channels.
+    pub settle: Duration,
     /// How to look at images, if the system can do that.
     pub eyes: Option<Box<dyn Eyes>>,
     /// How to run the model for the search with a description.
@@ -58,6 +63,7 @@ impl Config {
             data,
             api: api::BASE.into(),
             pace: sync::PACE,
+            settle: connect::SETTLE,
             eyes: None,
             describer: None,
             models: String::new(),
@@ -145,6 +151,24 @@ pub enum Event {
         channels: Vec<Item>,
         total: usize,
     },
+    /// The channels in which the user has a block, after
+    /// [`Engine::find_my_channels`].
+    MyChannelsWith {
+        block: u64,
+        channels: Vec<u64>,
+    },
+    /// The answer to [`Engine::connect`], and the channel that it made.
+    Linked {
+        number: u64,
+        channel: Option<Item>,
+        result: Linking,
+    },
+    /// The answer to [`Engine::disconnect`]. There is none if the link did
+    /// not work.
+    Unlinked {
+        number: u64,
+        result: Result<(), Refusal>,
+    },
     /// An image as a PNG file, after [`Engine::copy_image`], or why there is
     /// none.
     Copied(Result<Vec<u8>, String>),
@@ -189,6 +213,7 @@ pub(crate) struct Shared {
     pub(crate) opened: Opened,
     pub(crate) sync: Switch,
     pub(crate) pace: Duration,
+    pub(crate) settle: Duration,
     pages: Queue<PageJob, 1>,
     thumbs: Queue<ThumbJob, 2>,
     pub(crate) blocks: Queue<BlockJob, 1>,
@@ -214,6 +239,8 @@ pub struct Engine {
     data: PathBuf,
     opens: AtomicU64,
     pub(crate) searches: AtomicU64,
+    /// The changes of the user, in their order.
+    pub(crate) changes: Sender<connect::Job>,
 }
 
 impl Engine {
@@ -249,6 +276,7 @@ impl Engine {
             opened: Opened::new(&config.data),
             sync,
             pace: config.pace,
+            settle: config.settle,
             pages: Queue::default(),
             thumbs: Queue::default(),
             blocks: Queue::default(),
@@ -289,8 +317,15 @@ impl Engine {
                 shared.work_on_moving(player);
             });
         }
+        let (changes, jobs) = mpsc::channel();
+        let worker = shared.clone();
+        thread::Builder::new()
+            .name("changes".into())
+            .spawn(move || connect::work(&worker, &jobs))
+            .map_err(|error| format!("No thread for the changes: {error}"))?;
         Ok(Self {
             shared,
+            changes,
             data: config.data,
             opens: AtomicU64::new(0),
             searches: AtomicU64::new(0),

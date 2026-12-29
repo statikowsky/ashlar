@@ -3,6 +3,7 @@
 //! Each frame does the same small work at any channel size: it draws the
 //! visible rows, and it tells the engine which pages and images it wants.
 
+mod connect;
 mod menu;
 mod search;
 
@@ -41,6 +42,8 @@ use crate::thumbs::Thumbs;
 use crate::viewer::{Go, Scene, Viewer};
 use crate::zoom::{At, GAP, Layout, Space, Zoom};
 
+use connect::Links;
+use menu::Act;
 use search::{BARS, Search};
 pub use search::{Down, Left, Open, Right, Up};
 
@@ -68,6 +71,9 @@ actions!(
         OpenSearch,
         MoreLikeThis,
         CopyImage,
+        Connect,
+        Undo,
+        ToggleSilent,
         ToggleScenes,
         ToggleAlike,
         ToggleWords,
@@ -168,9 +174,13 @@ pub struct Browser {
     message: Option<SharedString>,
     menu: Option<menu::Menu>,
     note: Option<menu::Note>,
+    /// The connections that the user made.
+    links: Links,
     /// There is no token, so the header offers the sign-in.
     guest: bool,
     sign_in: SignInPanel,
+    /// The panel asks for a token that can write.
+    needs_write: bool,
     /// The channels of the user who is signed in.
     sidebar: Option<Entity<Sidebar>>,
     sidebar_open: bool,
@@ -232,6 +242,7 @@ impl Browser {
         .detach();
         let zoom = Zoom::new(engine.block_size());
         let (plays, declined) = (engine.plays_grid(), engine.declined_scenes());
+        let links = Links::new(engine.recent_channels(), engine.is_silent());
         let focus = cx.focus_handle();
         let viewer = cx.new(|_| Viewer::new(engine.clone(), focus.clone()));
         cx.subscribe(&viewer, |this, _, go: &Go, cx| match go {
@@ -290,8 +301,10 @@ impl Browser {
             message: None,
             menu: None,
             note: None,
+            links,
             guest: false,
             sign_in: SignInPanel::Closed,
+            needs_write: false,
             sidebar: None,
             sidebar_open: true,
             settings_open: false,
@@ -412,10 +425,12 @@ impl Browser {
         }
     }
 
-    fn set_channels(&mut self, channels: Vec<Item>, cx: &mut Context<Self>) {
+    fn set_channels(&mut self, mut channels: Vec<Item>, cx: &mut Context<Self>) {
+        self.links.correct(&mut channels);
         if let Some(sidebar) = &self.sidebar {
             sidebar.update(cx, |sidebar, cx| sidebar.set_channels(channels, cx));
         }
+        self.refresh_picker(cx);
     }
 
     fn select_in_sidebar(&self, cx: &mut Context<Self>) {
@@ -505,7 +520,11 @@ impl Browser {
             Event::SignedIn { account, new_token } => {
                 if let Some(token) = new_token {
                     // Another account can have another sidebar.
-                    self.sidebar = None;
+                    let old = self.sidebar.take();
+                    if old.is_some_and(|old| old.read(cx).account().id != account.id) {
+                        self.links.clear();
+                    }
+                    self.offer_failed(cx);
                     self.save_token(token, cx);
                     // A private channel can be available now.
                     self.channel.mark_stale();
@@ -554,6 +573,10 @@ impl Browser {
                 self.leave_block(cx);
                 self.viewer.update(cx, |viewer, _| viewer.clear());
                 (self.message, self.menu, self.note) = (None, None, None);
+                if self.links.picker.is_some() {
+                    self.close_palette(window, cx);
+                }
+                self.links.clear();
                 window.set_window_title("Ashlar");
             }
             Event::Thumb {
@@ -573,6 +596,13 @@ impl Browser {
             }
             Event::File { block, state } => self.take_file(block, state, cx),
             Event::Copied(image) => self.take_copy(image, cx),
+            Event::MyChannelsWith { block, channels } => self.take_my_channels(block, channels, cx),
+            Event::Linked {
+                number,
+                channel,
+                result,
+            } => self.take_link(number, channel, result, cx),
+            Event::Unlinked { number, result } => self.take_unlink(number, result, cx),
             Event::Block(_)
             | Event::BlockFailed { .. }
             | Event::Picture { .. }
@@ -1131,6 +1161,7 @@ impl Browser {
             cell,
             image,
             can_like: self.can_like() && key.is_some(),
+            can_connect: self.item_to_connect(None, cx).is_some(),
         };
         viewer.update(cx, |viewer, cx| viewer.frame(scene, window, cx));
     }
@@ -1160,7 +1191,7 @@ impl Browser {
     pub fn open_sign_in(&mut self, _: &SignIn, _: &mut Window, cx: &mut Context<Self>) {
         if self.sign_in == SignInPanel::Closed {
             self.leave_block(cx);
-            self.sign_in = SignInPanel::Open(None);
+            (self.sign_in, self.needs_write) = (SignInPanel::Open(None), false);
             cx.notify();
         }
     }
@@ -1261,6 +1292,9 @@ impl Browser {
         if self.item_to_like(cx).is_some() {
             commands.insert(0, ("More Like This Image", Box::new(MoreLikeThis)));
         }
+        if self.item_to_connect(None, cx).is_some() {
+            commands.insert(0, ("Connect to a Channel…", Box::new(Connect)));
+        }
         if self.image_to_copy(cx).is_some() {
             commands.insert(0, ("Copy the Image", Box::new(CopyImage)));
         }
@@ -1318,6 +1352,9 @@ impl Browser {
         if self.palette.is_some() {
             return self.close_palette(window, cx);
         }
+        if self.links.picker.is_some() {
+            self.close_palette(window, cx);
+        }
         let commands = self.commands(cx);
         let channels = self.my_channels(cx);
         let palette = cx.new(|cx| Palette::new(commands, &channels, cx));
@@ -1366,8 +1403,9 @@ impl Browser {
         cx.notify();
     }
 
+    /// Closes the palette, or the panel with the channels for a block.
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.palette = None;
+        (self.palette, self.links.picker) = (None, None);
         let field = self.field.focus_handle(cx);
         let before = self.before_palette.take();
         let focus = before.filter(|before| *before == field);
@@ -1379,8 +1417,14 @@ impl Browser {
         if self.menu.take().is_some() {
             return cx.notify();
         }
-        if self.palette.is_some() {
+        if self.palette.is_some() || self.links.picker.is_some() {
             return self.close_palette(window, cx);
+        }
+        // This note stays until the user saw it.
+        let fails = |note: &mut menu::Note| matches!(note.act, Some(Act::TryAgain | Act::NewToken));
+        if self.note.take_if(fails).is_some() {
+            self.forget_failed();
+            return cx.notify();
         }
         if self.sign_in != SignInPanel::Closed {
             self.sign_in = SignInPanel::Closed;
@@ -1612,7 +1656,23 @@ impl Browser {
         let note: SharedString = match &self.sign_in {
             SignInPanel::Checking => "Ashlar checks the token…".into(),
             SignInPanel::Open(Some(error)) => error.clone(),
+            _ if self.needs_write => "Your local data stays.".into(),
             _ => "The token stays on this computer, in the password store of the system.".into(),
+        };
+        let (title, reason, first) = match self.needs_write {
+            true => (
+                "Ashlar cannot change your channels",
+                Some(
+                    "Are.na refused the change. Usually the reason is a token that can only read.",
+                ),
+                "1. Create a new token on are.na with the permission “write”.",
+            ),
+            false => (
+                "Sign in to Are.na",
+                None,
+                "1. Create a personal access token on are.na. With the permission “write”, you can \
+                 connect blocks to your channels. “Read” is sufficient to look at them.",
+            ),
         };
         let panel = div()
             .w(px(380.0))
@@ -1621,10 +1681,9 @@ impl Browser {
             .items_start()
             .gap_3()
             .text_size(px(13.0))
-            .child(div().text_size(px(20.0)).child("Sign in to Are.na"))
-            .child(step(
-                "1. Create a personal access token on are.na. The permission “read” is sufficient.",
-            ))
+            .child(div().text_size(px(20.0)).child(title))
+            .children(reason.map(step))
+            .child(step(first))
             .child(
                 button("create-token", "Open are.na", theme)
                     .on_click(|_, _, cx| cx.open_url(links::TOKENS_URL)),
@@ -1749,6 +1808,7 @@ impl Browser {
                 account: sidebar.map(|sidebar| sidebar.read(cx).account().name.clone().into()),
                 plays: self.plays,
                 still: !moves(cx),
+                silent: self.links.silent,
                 sync: &self.sync,
                 originals: self.originals,
                 sights: self.sights,
@@ -1847,6 +1907,7 @@ impl Render for Browser {
         self.warm_search();
         self.ask(window.scale_factor(), cx);
         self.prepare_block(window, cx);
+        self.prepare_picker(cx);
         self.play(cx);
         let viewer = self.viewer.read(cx);
         let (block, covers) = (viewer.is_open(), viewer.covers());
@@ -1897,8 +1958,10 @@ impl Render for Browser {
             window.focus(&self.focus, cx);
         }
         // The scroll keys must not take the space key from the palette.
-        let covered =
-            self.palette.is_some() || self.settings_open || self.sign_in != SignInPanel::Closed;
+        let covered = self.palette.is_some()
+            || self.links.picker.is_some()
+            || self.settings_open
+            || self.sign_in != SignInPanel::Closed;
         let mut keys = KeyContext::default();
         keys.add(match (covered, block) {
             (true, _) => "Page",
@@ -1908,6 +1971,14 @@ impl Render for Browser {
         });
         if searches && !covered && !block {
             keys.add("Results");
+        }
+        // The note offers the key, so it must work in a field too.
+        if self
+            .note
+            .as_ref()
+            .is_some_and(|note| note.act == Some(Act::Undo))
+        {
+            keys.add("Undo");
         }
         let main = (!covers).then(|| {
             let header = match searches {
@@ -1947,6 +2018,13 @@ impl Render for Browser {
             .on_action(cx.listener(Self::open_search))
             .on_action(cx.listener(Self::more_like_this))
             .on_action(cx.listener(Self::copy_image))
+            .on_action(cx.listener(Self::connect))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(|this, _: &ToggleSilent, _, cx| {
+                this.links.silent = !this.links.silent;
+                this.engine.set_silent(this.links.silent);
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &ToggleScenes, _, cx| {
                 let on = this.sights.scenes.is_some();
                 this.deleted = on;
@@ -1989,7 +2067,8 @@ impl Render for Browser {
             .children(main)
             .children(viewer)
             .children(self.palette.clone())
-            .children(self.note(&theme))
+            .children(self.links.picker.as_ref().map(|(picker, _)| picker.clone()))
+            .children(self.note(&theme, cx))
             .children(self.menu(&theme, cx))
             .when(searches && !block, |root| {
                 root.on_action(cx.listener(|this, _: &Left, window, cx| {
@@ -2051,6 +2130,8 @@ pub fn keep_keys(view: &gpui::NativeView) {
     view.reserve_action::<OpenPalette>();
     view.reserve_action::<OpenSearch>();
     view.reserve_action::<MoreLikeThis>();
+    view.reserve_action::<Connect>();
+    view.reserve_action::<Undo>();
 }
 
 /// A part of the title bar that does not move the window.

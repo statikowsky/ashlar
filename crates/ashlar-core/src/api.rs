@@ -5,18 +5,23 @@ use std::io::{self, Read as _, Seek as _, SeekFrom};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use serde_json::{Value, json};
 use ureq::http::{HeaderMap, Response};
 use ureq::{Agent, Body};
 
 use crate::PER_PAGE;
 use crate::block::{self, Block};
-use crate::model::{self, Account, ChannelInfo, Item};
+use crate::model::{self, Account, ChannelInfo, Item, Linked, Visibility};
 
 pub const BASE: &str = "https://api.are.na/v3";
 const USER_AGENT: &str = concat!("Ashlar/", env!("CARGO_PKG_VERSION"));
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// The shortest time to wait after the answer 429, in seconds.
 const REFUSED_WAIT: u64 = 10;
+/// The longest limit of the server is for one hour.
+const MAX_WAIT: u64 = 60 * 60;
+/// The largest page that the server gives.
+const MAX_PER_PAGE: u32 = 100;
 const MAX_IMAGE_BYTES: u64 = 32 << 20;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -26,6 +31,8 @@ pub enum Error {
     /// The token is not valid.
     BadToken,
     RateLimited,
+    /// The answer did not come. The server can have the request.
+    Network(String),
     Other(String),
 }
 
@@ -36,6 +43,7 @@ impl std::fmt::Display for Error {
             Error::NoAccess => f.write_str("You do not have access to this channel."),
             Error::BadToken => f.write_str("Are.na does not accept this token."),
             Error::RateLimited => f.write_str("Are.na received too many requests. Ashlar waits."),
+            Error::Network(error) => write!(f, "No connection to Are.na: {error}"),
             Error::Other(text) => f.write_str(text),
         }
     }
@@ -43,7 +51,7 @@ impl std::fmt::Display for Error {
 
 impl From<ureq::Error> for Error {
     fn from(error: ureq::Error) -> Self {
-        Error::Other(format!("No connection to Are.na: {error}"))
+        Error::Network(error.to_string())
     }
 }
 
@@ -100,9 +108,17 @@ impl Budget {
 
     /// The server refused a request. Without this, an answer that has no
     /// budget headers would cause a fast loop of requests.
-    fn refused(&mut self, now: u64) {
+    fn refused(&mut self, now: u64, wait: Option<u64>) {
         self.remaining = Some(0);
-        self.reset = self.reset.max(now + REFUSED_WAIT);
+        let wait = wait.unwrap_or(0).clamp(REFUSED_WAIT, MAX_WAIT);
+        self.reset = self.reset.max(now + wait);
+    }
+
+    /// The time until the budget is full again, if it has no more than
+    /// `reserve` requests.
+    fn wait(&self, reserve: u32, now: u64) -> Option<Duration> {
+        (self.remaining.is_some_and(|left| left <= reserve) && now < self.reset)
+            .then(|| Duration::from_secs(self.reset - now))
     }
 
     /// Takes one request, or gives the time to wait.
@@ -135,6 +151,8 @@ pub struct Client {
     auth: Mutex<Auth>,
     auth_known: Condvar,
     budget: Mutex<Budget>,
+    /// Changes have their own limits.
+    writes: Mutex<Budget>,
 }
 
 impl Client {
@@ -165,6 +183,7 @@ impl Client {
             auth: Mutex::default(),
             auth_known: Condvar::new(),
             budget: Mutex::default(),
+            writes: Mutex::default(),
         }
     }
 
@@ -172,6 +191,7 @@ impl Client {
         *lock(&self.auth) = Some(token.map(Into::into));
         // Another account has another budget.
         *lock(&self.budget) = Budget::default();
+        *lock(&self.writes) = Budget::default();
         self.auth_known.notify_all();
     }
 
@@ -196,9 +216,12 @@ impl Client {
     /// The time to wait before the next API request, if the budget has no more
     /// than `reserve` requests.
     pub fn wait_time(&self, reserve: u32) -> Option<Duration> {
-        let budget = lock(&self.budget);
-        (budget.remaining.is_some_and(|left| left <= reserve) && now() < budget.reset)
-            .then(|| Duration::from_secs(budget.reset - now()))
+        lock(&self.budget).wait(reserve, now())
+    }
+
+    /// The time to wait before the next change.
+    pub fn wait_to_write(&self) -> Option<Duration> {
+        lock(&self.writes).wait(0, now())
     }
 
     /// The account of `token`. This does not use or change the token of the
@@ -237,6 +260,108 @@ impl Client {
         let path = format!("/blocks/{block}/connections?per={PER_PAGE}");
         let answer = self.get(&path, None, self.token().as_deref())?;
         model::parse_page(&answer.body).map_err(bad_json)
+    }
+
+    /// The channels that the user connected the block to, each one with the
+    /// number of the connection. A block has one page of them, or less.
+    pub fn my_channels_with(&self, block: u64, token: &str) -> Result<Vec<Linked>, Error> {
+        let path = format!("/blocks/{block}/connections?filter=OWN&per={MAX_PER_PAGE}");
+        let answer = self.get(&path, None, Some(token))?;
+        model::parse_linked(&answer.body).map_err(bad_json)
+    }
+
+    /// The newest channels of the user, and never an old answer.
+    pub fn newest_channels(&self, user: u64, token: &str) -> Result<Vec<Item>, Error> {
+        let path = format!("/users/{user}/contents?type=Channel&sort=created_at_desc&per=10");
+        let answer = self.get(&path, None, Some(token))?;
+        let (channels, _) = model::parse_page(&answer.body).map_err(bad_json)?;
+        Ok(channels)
+    }
+
+    pub fn create_channel(
+        &self,
+        title: &str,
+        visibility: Visibility,
+        token: &str,
+    ) -> Result<Item, Error> {
+        let body = json!({ "title": title, "visibility": visibility.name() });
+        let answer = self.write("/channels", &body, token)?;
+        model::parse_new_channel(&answer).map_err(bad_json)
+    }
+
+    /// Connects a block to a channel, and gives the number of the connection.
+    /// `silent` keeps it out of the feed.
+    pub fn connect(
+        &self,
+        block: u64,
+        channel: u64,
+        silent: bool,
+        token: &str,
+    ) -> Result<u64, Error> {
+        let body = json!({
+            "connectable_id": block,
+            "connectable_type": "Block",
+            "channels": [{ "id": channel }],
+            "silent": silent,
+        });
+        let answer = self.write("/connections", &body, token)?;
+        model::parse_connection(&answer).map_err(bad_json)
+    }
+
+    /// Removes a connection. The block stays on Are.na.
+    pub fn disconnect(&self, connection: u64, token: &str) -> Result<(), Error> {
+        self.take_write()?;
+        let request = self
+            .agent
+            .delete(format!("{}/connections/{connection}", self.base));
+        let answer = request
+            .header("Authorization", format!("Bearer {token}"))
+            .call()?;
+        self.written(answer).map(|_| ())
+    }
+
+    fn write(&self, path: &str, body: &Value, token: &str) -> Result<Vec<u8>, Error> {
+        self.take_write()?;
+        let request = self.agent.post(format!("{}{path}", self.base));
+        let answer = request
+            .header("Authorization", format!("Bearer {token}"))
+            .content_type("application/json")
+            .send(body.to_string())?;
+        self.written(answer)
+    }
+
+    fn take_write(&self) -> Result<(), Error> {
+        let taken = lock(&self.writes).take(now());
+        taken.map_err(|_| Error::RateLimited)
+    }
+
+    /// The body of the answer to a change, or why the server refused it.
+    fn written(&self, mut answer: Response<Body>) -> Result<Vec<u8>, Error> {
+        let headers = answer.headers();
+        let remaining = number(headers, "x-ratelimit-remaining").map(|n| n as u32);
+        lock(&self.writes).update(remaining, number(headers, "x-ratelimit-reset"));
+        let wait = number(headers, "retry-after");
+        let status = answer.status().as_u16();
+        // A gateway that waited too long does not know what the server did.
+        if matches!(status, 408 | 502..=504) {
+            return Err(Error::Network(format!("status {status}")));
+        }
+        let body = answer.body_mut().read_to_vec();
+        match status {
+            200..=299 => Ok(body?),
+            401 => Err(Error::BadToken),
+            403 => Err(Error::NoAccess),
+            404 => Err(Error::NotFound),
+            429 => {
+                lock(&self.writes).refused(now(), wait);
+                Err(Error::RateLimited)
+            }
+            _ => {
+                let reason = body.ok().and_then(|body| model::parse_reason(&body));
+                let text = reason.unwrap_or_else(|| format!("Are.na gave the error {status}."));
+                Err(Error::Other(text))
+            }
+        }
     }
 
     fn page(&self, path: &str, page: u32, etag: Option<&str>) -> Result<Contents, Error> {
@@ -283,7 +408,7 @@ impl Client {
             403 => Err(Error::NoAccess),
             404 => Err(Error::NotFound),
             429 => {
-                lock(&self.budget).refused(now());
+                lock(&self.budget).refused(now(), None);
                 Err(Error::RateLimited)
             }
             status => Err(Error::Other(format!("Are.na gave the error {status}."))),
@@ -428,8 +553,11 @@ mod tests {
     #[test]
     fn a_refused_request_always_causes_a_wait() {
         let mut budget = Budget::default();
-        budget.refused(100);
+        budget.refused(100, None);
         assert_eq!(budget.take(100), Err(Duration::from_secs(REFUSED_WAIT)));
+        budget.refused(100, Some(37));
+        assert_eq!(budget.wait(0, 100), Some(Duration::from_secs(37)));
+        assert_eq!(budget.wait(0, 137), None);
     }
 
     #[test]

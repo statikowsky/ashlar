@@ -92,7 +92,7 @@ pub(super) struct Search {
     /// The block for the keys.
     pub(super) cursor: Option<usize>,
     /// The user moved the cursor with the keys, so it shows.
-    with_keys: bool,
+    pub(super) with_keys: bool,
     /// The scroll position of the channel below.
     behind: f32,
     /// The search before "More like this", and its scroll position.
@@ -143,7 +143,7 @@ impl Browser {
 
     /// Opens the search, or goes back to its field.
     pub fn open_search(&mut self, _: &OpenSearch, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.is_some() {
+        if self.palette.is_some() || self.links.picker.is_some() {
             self.close_palette(window, cx);
         }
         if self.guest {
