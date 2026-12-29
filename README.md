@@ -62,7 +62,7 @@ Accents and capital letters do not matter: `casa` finds `Čaša`. A block that i
 
 On macOS, Ashlar can also look into the images. The options are in the settings, and they are off at the start:
 
-- `Find images by description`: write what an image shows, such as `a red gate`. Use English. Below the blocks with these words come the images that look like it. If Ashlar is not sure about an image, `Show less certain results` shows it.
+- `Find images by description`: write what an image shows, such as `a red gate`. Use English. Below the blocks with these words come the images that look like it. If Ashlar is not sure about an image, `Show less certain results` shows it. It works only for the images that are on your Mac: the offline copy gets all of them.
 - `Find similar images`: `More like this` on an image (or ⌘L) finds the images that look like it, the most similar ones first. You can add words and filters. Esc goes back one step.
 - `Read the words in images`: the words of the search also find posters, book pages and screenshots.
 

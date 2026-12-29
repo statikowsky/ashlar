@@ -371,6 +371,19 @@ impl Engine {
         self.shared.home.as_ref().map_or(0, Home::total)
     }
 
+    /// True when the user closed the offer of the search with a description.
+    pub fn declined_scenes(&self) -> bool {
+        self.shared.store.declined_scenes().unwrap_or(false)
+    }
+
+    pub fn decline_scenes(&self) {
+        self.in_background(|shared| {
+            if let Err(error) = shared.store.decline_scenes() {
+                eprintln!("ashlar: the setting is not saved: {error}");
+            }
+        });
+    }
+
     /// Continues a download that stopped.
     pub fn fetch_model(&self) {
         self.in_background(|shared| {

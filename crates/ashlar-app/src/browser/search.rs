@@ -315,11 +315,13 @@ impl Browser {
         }
     }
 
-    /// True when the words can describe an image, but the option is off.
+    /// True when the words can describe an image, but the option is off. The
+    /// offer does not come back after a "no": the option is in the settings.
     fn offers(&self) -> bool {
         let query = self.search.as_ref().map(|search| &search.query);
         self.engine.has_describer()
             && self.sights.scenes.is_none()
+            && !self.declined
             && query.is_some_and(|query| query.description().is_some())
     }
 
@@ -483,6 +485,10 @@ impl Browser {
             .hover(|style| style.opacity(0.85))
             .on_click(cx.listener(|this, _, window, cx| this.ask_for_model(window, cx)))
             .child("Turn on…");
+        let not_now = button("decline", "Not now", theme)
+            .debug_selector(|| "decline".into())
+            .tooltip(tip("You can turn it on later in the settings".into()))
+            .on_click(cx.listener(|this, _, _, cx| this.decline_scenes(cx)));
         let words = div()
             .flex_1()
             .min_w_0()
@@ -505,16 +511,36 @@ impl Browser {
             .border_1()
             .border_color(theme.line)
             .child(words)
-            .child(turn_on)
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .gap_2()
+                    .child(not_now)
+                    .child(turn_on),
+            )
+    }
+
+    /// Closes the offer. It does not come back.
+    pub(super) fn decline_scenes(&mut self, cx: &mut Context<Self>) {
+        self.declined = true;
+        self.engine.decline_scenes();
+        cx.notify();
     }
 
     /// Nothing downloads before the answer to this question.
     fn ask_for_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let size = megabytes(self.engine.model_bytes());
+        let which = if self.sync == SyncState::Off {
+            "Now these are the images that you saw in Ashlar. For the images of all your \
+             channels, turn on the offline copy in the settings."
+        } else {
+            "Your offline copy is on, so it saves the images of all your channels for this."
+        };
         let detail = format!(
-            "Ashlar downloads a small AI model once ({size} MB). Then it looks at each of your \
-             images on this computer. This can take some minutes, but you can search during that \
-             time.\n\n\
+            "Ashlar downloads a small AI model once ({size} MB). Then the model must look at each \
+             image. This can take some minutes, but you can search during that time.\n\n\
+             It works only for offline images. {which}\n\n\
              Your images do not leave this computer. If you turn this off in the settings, Ashlar \
              deletes the model and what it found."
         );
@@ -527,8 +553,11 @@ impl Browser {
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
-            if answer.await == Ok(0) {
-                let _ = this.update(cx, |this, cx| {
+            let yes = answer.await == Ok(0);
+            let _ = this.update(cx, |this, cx| {
+                if !yes {
+                    this.decline_scenes(cx);
+                } else {
                     this.engine.set_sight(Sight::Scenes, true);
                     let sights = Sights {
                         scenes: Some(Progress::default()),
@@ -541,8 +570,8 @@ impl Browser {
                     };
                     this.set_sights(sights, cx);
                     cx.notify();
-                });
-            }
+                }
+            });
         })
         .detach();
     }
@@ -1482,10 +1511,22 @@ mod tests {
         let offer = cx.debug_bounds("offer").unwrap();
         assert!(offer.top() > cx.debug_bounds("result-channel-0").unwrap().bottom());
 
+        // A "no" closes the offer, and only the settings have the option then.
+        let again = |cx: &mut VisualTestContext| {
+            assert!(cx.debug_bounds("offer").is_none() && !is_on(cx));
+            browser.update(cx, |b, cx| {
+                b.declined = false;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        press("decline", cx);
+        cx.run_until_parked();
+        again(cx);
         press("describe", cx);
         cx.simulate_prompt_answer("Not Now");
         cx.run_until_parked();
-        assert!(!is_on(cx));
+        again(cx);
         press("describe", cx);
         cx.simulate_prompt_answer("Download 197 MB");
         cx.run_until_parked();

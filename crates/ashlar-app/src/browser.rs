@@ -184,6 +184,8 @@ pub struct Browser {
     /// The user turned off the search with a description, and Ashlar deleted
     /// its model.
     deleted: bool,
+    /// The user does not want the offer of the search with a description.
+    declined: bool,
     /// The block below the mouse, if it can show "More like this".
     over: Option<usize>,
     /// The size of the local data, in bytes.
@@ -225,7 +227,7 @@ impl Browser {
         })
         .detach();
         let zoom = Zoom::new(engine.block_size());
-        let plays = engine.plays_grid();
+        let (plays, declined) = (engine.plays_grid(), engine.declined_scenes());
         let focus = cx.focus_handle();
         let viewer = cx.new(|_| Viewer::new(engine.clone(), focus.clone()));
         cx.subscribe(&viewer, |this, _, go: &Go, cx| match go {
@@ -257,6 +259,7 @@ impl Browser {
             restore: None,
             warm: false,
             deleted: false,
+            declined,
             grid: Grid {
                 bands: Bands::NONE,
                 columns: 1,
@@ -539,6 +542,7 @@ impl Browser {
                 self.thumbs.clear(window);
                 // The sign-out deleted the settings too.
                 self.plays = false;
+                self.declined = false;
                 self.sights = Sights::default();
                 self.leave_block(cx);
                 self.viewer.update(cx, |viewer, _| viewer.clear());
@@ -1921,9 +1925,12 @@ impl Render for Browser {
             .on_action(cx.listener(Self::open_palette))
             .on_action(cx.listener(Self::open_search))
             .on_action(cx.listener(Self::more_like_this))
-            .on_action(cx.listener(|this, _: &ToggleScenes, _, _| {
+            .on_action(cx.listener(|this, _: &ToggleScenes, _, cx| {
                 let on = this.sights.scenes.is_some();
                 this.deleted = on;
+                if on {
+                    this.decline_scenes(cx);
+                }
                 this.engine.set_sight(Sight::Scenes, !on);
             }))
             .on_action(cx.listener(|this, _: &FetchModel, _, _| this.engine.fetch_model()))

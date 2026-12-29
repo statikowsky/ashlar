@@ -363,7 +363,7 @@ fn time_left(seconds: u64) -> String {
 const SLOW: u64 = 3600;
 
 /// The search for what the images show, and its model.
-fn scenes(sights: Sights, bytes: u64, deleted: bool, theme: &Theme) -> gpui::Div {
+fn scenes(sights: Sights, bytes: u64, deleted: bool, has_copy: bool, theme: &Theme) -> gpui::Div {
     let part = |done: u64, total: u64| bar(done as f32 / total.max(1) as f32, theme);
     let small = |id: &'static str, name: &'static str, action: fn() -> Box<dyn Action>| {
         button(id, name, theme)
@@ -423,9 +423,17 @@ fn scenes(sights: Sights, bytes: u64, deleted: bool, theme: &Theme) -> gpui::Div
     } else {
         format!(
             "Search for “a foggy concrete staircase”. Ashlar downloads a small AI model once \
-             ({} MB).",
+             ({} MB). Then the model must look at each image. This can take some minutes, and \
+             you can search during that time.",
             megabytes(bytes)
         )
+    };
+    let which = if has_copy {
+        "Only for offline images. Your offline copy is on, so it saves the images of all your \
+         channels for this."
+    } else {
+        "Only for offline images: now these are the images that you saw in Ashlar. For the images \
+         of all your channels, turn on the offline copy."
     };
     div()
         .flex()
@@ -439,12 +447,15 @@ fn scenes(sights: Sights, bytes: u64, deleted: bool, theme: &Theme) -> gpui::Div
             theme,
         ))
         .child(note(text, theme))
+        .child(note(which, theme))
         .children(state)
 }
 
 impl Settings<'_> {
     fn images(&self, theme: &Theme) -> gpui::Div {
-        let some = if *self.sync == SyncState::Off {
+        let has_copy = *self.sync != SyncState::Off;
+        // The search with a description says this itself.
+        let some = if !has_copy && self.model.is_none() {
             " It works for the images that are on this computer: the offline copy gets all of them."
         } else {
             ""
@@ -454,7 +465,7 @@ impl Settings<'_> {
         } else {
             ""
         };
-        let scenes = |bytes| scenes(self.sights, bytes, self.deleted, theme);
+        let scenes = |bytes| scenes(self.sights, bytes, self.deleted, has_copy, theme);
         let scenes = self.model.map(scenes);
         let has_scenes = scenes.is_some();
         let text = format!(

@@ -471,6 +471,16 @@ impl Store {
         })
     }
 
+    /// True when the user does not want the offer of [`Sight::Scenes`].
+    pub fn declined_scenes(&self) -> Result<bool> {
+        self.setting("declined scenes")
+    }
+
+    pub fn decline_scenes(&self) -> Result<()> {
+        self.db()
+            .execute_batch("REPLACE INTO settings (name) VALUES ('declined scenes')")
+    }
+
     /// The user's channels with all their blocks here, but not all files.
     pub fn channels_without_originals(&self) -> Result<Vec<Item>> {
         let mut channels = self.my_channels()?;
@@ -905,5 +915,8 @@ mod tests {
             store.set_plays_grid(on).unwrap();
             assert_eq!(store.plays_grid().unwrap(), on);
         }
+        assert!(!store.declined_scenes().unwrap());
+        store.decline_scenes().unwrap();
+        assert!(store.declined_scenes().unwrap());
     }
 }
