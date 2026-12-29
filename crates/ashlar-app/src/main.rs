@@ -5,6 +5,7 @@
 
 mod browser;
 mod cell;
+mod describer;
 mod eyes;
 mod field;
 mod ghost;
@@ -55,6 +56,10 @@ macro_rules! main_key {
         concat!("ctrl-", $key)
     };
 }
+
+/// The address of the files of the AI model for descriptions. Without it, the
+/// app does not show the option.
+const MODELS: &str = "";
 
 const USAGE: &str = "usage: ashlar [channel link or slug] [--show grid|sign-in|settings|commands] \
      [--search text] [--block number] [--play] [--like] [--ghost] [--measure] [--shot file.png]";
@@ -172,10 +177,17 @@ fn main() {
     let (sender, events) = async_channel::unbounded();
     let mut config = Config::new(data_dir(options.measure));
     config.eyes = eyes::of_system();
-    if cfg!(debug_assertions)
-        && let Ok(api) = std::env::var("ASHLAR_API")
-    {
-        config.api = api;
+    config.models = MODELS.into();
+    if cfg!(debug_assertions) {
+        if let Ok(api) = std::env::var("ASHLAR_API") {
+            config.api = api;
+        }
+        if let Ok(models) = std::env::var("ASHLAR_MODELS") {
+            config.models = models;
+        }
+    }
+    if !config.models.is_empty() {
+        config.describer = describer::of_system();
     }
     let engine = Engine::start(config, move |event| {
         let _ = sender.try_send(event);

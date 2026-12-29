@@ -3,15 +3,15 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use ashlar_core::{Missing, Originals, Part, Progress, Sights, SyncState};
+use ashlar_core::{Missing, Model, Originals, Part, Progress, Sights, Step, SyncState};
 use gpui::{
     Action, AnyElement, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px,
     relative,
 };
 
 use crate::browser::{
-    PauseSights, ShowDataFolder, SignIn, SignOut, ToggleAlike, ToggleOriginals, TogglePlay,
-    ToggleSync, ToggleWords, button,
+    FetchModel, PauseSights, ShowDataFolder, SignIn, SignOut, ToggleAlike, ToggleOriginals,
+    TogglePlay, ToggleScenes, ToggleSync, ToggleWords, button,
 };
 use crate::theme::Theme;
 
@@ -25,14 +25,20 @@ pub struct Settings<'a> {
     pub still: bool,
     pub sync: &'a SyncState,
     pub originals: Option<Originals>,
-    /// The search in images, if the system can do it.
-    pub sights: Option<Sights>,
+    /// The search in images.
+    pub sights: Sights,
+    /// The system can find similar images and words.
+    pub has_eyes: bool,
+    /// The size of the model for descriptions, if the system can run it.
+    pub model: Option<u64>,
+    /// The model was here, and the user turned it off.
+    pub deleted: bool,
     /// The size of the local data, in bytes.
     pub storage: Option<u64>,
     pub folder: &'a Path,
 }
 
-fn plural(count: usize, name: &str) -> String {
+pub fn plural(count: usize, name: &str) -> String {
     let end = if count == 1 { "" } else { "s" };
     format!("{count} {name}{end}")
 }
@@ -135,9 +141,15 @@ pub fn size(bytes: u64) -> String {
     }
 }
 
+/// The number of megabytes, for a text such as "86 of 197 MB".
+pub fn megabytes(bytes: u64) -> u64 {
+    (bytes + 500_000) / 1_000_000
+}
+
 impl Settings<'_> {
     pub fn show(self, theme: &Theme) -> AnyElement {
         let signed_in = self.account.is_some();
+        let in_images = (self.has_eyes || self.model.is_some()).then(|| self.images(theme));
         let account = match self.account {
             Some(name) => line(
                 name,
@@ -155,6 +167,7 @@ impl Settings<'_> {
         let data = line(
             format!("{storage} on this computer"),
             button("show-folder", "Show the folder", theme)
+                .debug_selector(|| "show-folder".into())
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowDataFolder), cx)),
         );
         let page = div()
@@ -186,7 +199,7 @@ impl Settings<'_> {
             )
             .when(signed_in, |page| {
                 page.child(offline(self.sync, self.originals, theme))
-                    .children(self.sights.map(|sights| images(sights, self.sync, theme)))
+                    .children(in_images)
             })
             .child(
                 section("Local data", theme)
@@ -200,6 +213,8 @@ impl Settings<'_> {
             .min_h_0()
             .overflow_y_scroll()
             .flex()
+            // The page keeps its full height. If not, there is nothing to scroll.
+            .items_start()
             .justify_center()
             .px_6()
             .py_8()
@@ -335,7 +350,128 @@ pub fn looks(progress: Progress) -> String {
     }
 }
 
-fn images(sights: Sights, sync: &SyncState, theme: &Theme) -> gpui::Div {
+/// The time that the first pass still needs.
+fn time_left(seconds: u64) -> String {
+    match seconds {
+        0..90 => "about a minute left".into(),
+        90..5400 => format!("about {} minutes left", (seconds + 30) / 60),
+        _ => format!("about {} hours left", (seconds + 1800) / 3600),
+    }
+}
+
+/// A computer that needs more time than this is slow for the model.
+const SLOW: u64 = 3600;
+
+/// The search for what the images show, and its model.
+fn scenes(sights: Sights, bytes: u64, deleted: bool, theme: &Theme) -> gpui::Div {
+    let part = |done: u64, total: u64| bar(done as f32 / total.max(1) as f32, theme);
+    let small = |id: &'static str, name: &'static str, action: fn() -> Box<dyn Action>| {
+        button(id, name, theme)
+            .debug_selector(|| id.into())
+            .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
+    };
+    let again = |name| small("fetch-model", name, || Box::new(FetchModel));
+    let off = |name| small("stop-scenes", name, || Box::new(ToggleScenes));
+    let Model { step, done, total } = sights.model;
+    let (here, all) = (megabytes(done), megabytes(total));
+    let block = div().flex().flex_col().gap_2();
+    let state = sights.scenes.map(|progress| match step {
+        Step::Off | Step::Loads => block
+            .child(part(done, total))
+            .child(line(format!("{here} of {all} MB"), off("Cancel"))),
+        Step::NoConnection => block.child(part(done, total)).child(line(
+            format!("No connection. {here} of {all} MB are here."),
+            again("Continue"),
+        )),
+        Step::NoSpace(free) => {
+            let (needs, free) = (megabytes(total - done), megabytes(free));
+            let text = format!("This needs {needs} MB, but only {free} MB are free.");
+            block.child(line(text, again("Try again")))
+        }
+        Step::Broken => block.child(line(
+            "The model does not work. Ashlar can download it again.",
+            again("Try again"),
+        )),
+        Step::Ready if progress.done < progress.total => {
+            let name = if sights.paused { "Continue" } else { "Pause" };
+            let pause = small("pause-scenes", name, || Box::new(PauseSights));
+            let left = sights.left.filter(|_| !sights.paused);
+            let slow = left.is_some_and(|left| left >= SLOW);
+            let left = left.map(|left| format!(", {}", time_left(left)));
+            let text = looks(progress) + &left.unwrap_or_default();
+            let control = div().flex().gap_2().child(pause);
+            let control = control.children(slow.then(|| off("Turn off")));
+            block
+                .child(part(progress.done as u64, progress.total as u64))
+                .child(line(text, control))
+                .child(note(
+                    if slow {
+                        "This computer needs more time than most. You can search now."
+                    } else {
+                        "You can search now."
+                    },
+                    theme,
+                ))
+        }
+        Step::Ready => block.child(looks(progress)).child(note(
+            format!("The model uses {all} MB on this computer."),
+            theme,
+        )),
+    });
+    let text = if deleted && sights.scenes.is_none() {
+        "Ashlar deleted the model and what it found. You can turn it on again at any time.".into()
+    } else {
+        format!(
+            "Search for “a foggy concrete staircase”. Ashlar downloads a small AI model once \
+             ({} MB).",
+            megabytes(bytes)
+        )
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(switch(
+            "scenes",
+            sights.scenes.is_some(),
+            "Find images by description",
+            || Box::new(ToggleScenes),
+            theme,
+        ))
+        .child(note(text, theme))
+        .children(state)
+}
+
+impl Settings<'_> {
+    fn images(&self, theme: &Theme) -> gpui::Div {
+        let some = if *self.sync == SyncState::Off {
+            " It works for the images that are on this computer: the offline copy gets all of them."
+        } else {
+            ""
+        };
+        let model = if self.model.is_some() {
+            " Ashlar uses the network only to download the model."
+        } else {
+            ""
+        };
+        let scenes = |bytes| scenes(self.sights, bytes, self.deleted, theme);
+        let scenes = self.model.map(scenes);
+        let has_scenes = scenes.is_some();
+        let text = format!(
+            "All of this happens on this computer. Your images do not go to the \
+             network.{model}{some}"
+        );
+        section("Search in images", theme)
+            .children(scenes)
+            .when(self.has_eyes, |section| {
+                section.child(system(self.sights, theme).when(has_scenes, |part| part.pt_3()))
+            })
+            .child(note(text, theme).pt_3())
+    }
+}
+
+/// What the system finds in images without a model.
+fn system(sights: Sights, theme: &Theme) -> gpui::Div {
     let state = |id: &'static str, progress: Progress| {
         let works = progress.done < progress.total;
         let part = progress.done as f32 / progress.total.max(1) as f32;
@@ -388,21 +524,7 @@ fn images(sights: Sights, sync: &SyncState, theme: &Theme) -> gpui::Div {
             theme,
         ))
         .children(sights.words.map(|progress| state("pause-words", progress)));
-    let some = if *sync == SyncState::Off {
-        " It works for the images that are on this computer: the offline copy gets all of them."
-    } else {
-        ""
-    };
-    section("Search in images", theme)
-        .child(alike)
-        .child(words)
-        .child(
-            note(
-                format!("All of this happens on your Mac. Nothing goes to the network.{some}"),
-                theme,
-            )
-            .pt_3(),
-        )
+    div().flex().flex_col().gap_2().child(alike).child(words)
 }
 
 fn progress(sync: &SyncState) -> Option<f32> {

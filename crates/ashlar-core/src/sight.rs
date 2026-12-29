@@ -1,18 +1,24 @@
-//! The search in the contents of images, as an option: images that look
-//! alike, and the words in them. The system looks once at each image of the
-//! user's channels that is on this computer. Nothing goes to the network.
+//! The search in the contents of images, as an option: what they show, the
+//! images that look alike, and the words in them. The system looks once at
+//! each image of the user's channels that is on this computer. Nothing goes
+//! to the network.
 
 use std::collections::HashSet;
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use crate::engine::{Engine, Event, Shared};
+use fast_image_resize::Resizer;
+
+use crate::describe::{self, Model, Step};
+use crate::engine::{Engine, Event, Shared, Sink};
 use crate::thumbs::ThumbKey;
 
 /// After this time, Ashlar looks for new images.
 const CHECK_AGAIN: Duration = Duration::from_secs(60);
+/// The first images say nothing about the time that is left.
+const WARM_UP: usize = 8;
 /// The UI does not need more reports than this.
-const REPORT: Duration = Duration::from_millis(250);
+pub(crate) const REPORT: Duration = Duration::from_millis(250);
 
 /// How the system looks at images. The core has no code of a system.
 pub trait Eyes: Send + Sync {
@@ -28,6 +34,8 @@ pub trait Eyes: Send + Sync {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sight {
+    /// What the images show, for a search with a description.
+    Scenes,
     /// Images that look alike.
     Alike,
     /// The words in the images.
@@ -38,10 +46,15 @@ pub enum Sight {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Sights {
     /// `None` is off.
+    pub scenes: Option<Progress>,
     pub alike: Option<Progress>,
     pub words: Option<Progress>,
     /// Until the user continues, or until the next start.
     pub paused: bool,
+    /// The model for `scenes`.
+    pub model: Model,
+    /// The time until `scenes` is complete, in seconds.
+    pub left: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -54,6 +67,7 @@ pub struct Progress {
 impl Sights {
     pub fn get(&self, sight: Sight) -> Option<Progress> {
         match sight {
+            Sight::Scenes => self.scenes,
             Sight::Alike => self.alike,
             Sight::Words => self.words,
         }
@@ -61,18 +75,50 @@ impl Sights {
 
     fn set(&mut self, sight: Sight, progress: Option<Progress>) {
         match sight {
+            Sight::Scenes => self.scenes = progress,
             Sight::Alike => self.alike = progress,
             Sight::Words => self.words = progress,
         }
     }
 
     fn works(&self) -> bool {
-        !self.paused && (self.alike.is_some() || self.words.is_some())
+        !self.paused && Sight::ALL.iter().any(|sight| self.has_work(*sight))
+    }
+
+    /// The option is on, and the worker has all that it needs.
+    fn has_work(&self, sight: Sight) -> bool {
+        self.get(sight).is_some() && (sight != Sight::Scenes || self.model.step == Step::Ready)
+    }
+}
+
+/// What the user wants from the thread of the model.
+#[derive(Clone, Copy)]
+pub(crate) struct Wish {
+    pub number: u64,
+    pub on: bool,
+    /// First delete the files that are here.
+    pub again: bool,
+}
+
+/// The versions of the numbers that this system makes.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Versions {
+    pub scenes: Option<u32>,
+    pub alike: Option<u32>,
+}
+
+impl Versions {
+    pub fn of(self, sight: Sight) -> Option<u32> {
+        match sight {
+            Sight::Scenes => self.scenes,
+            Sight::Alike => self.alike,
+            Sight::Words => None,
+        }
     }
 }
 
 impl Sight {
-    pub const ALL: [Self; 2] = [Self::Alike, Self::Words];
+    pub const ALL: [Self; 3] = [Self::Scenes, Self::Alike, Self::Words];
 }
 
 /// The numbers of an image, with one byte for each: 38,000 images need 30 MB.
@@ -125,6 +171,12 @@ struct State {
     /// Changes with each option, so that the old work stops.
     run: u64,
     due: bool,
+    /// Changes when the user turns the model on or off, or tries again.
+    wish: u64,
+    /// The thread of the model did not see the last wish.
+    asked: bool,
+    /// The files of the model are not correct, so they come again.
+    again: bool,
 }
 
 #[derive(Default)]
@@ -134,14 +186,19 @@ pub(crate) struct Gaze {
 }
 
 impl Gaze {
-    pub fn new(on: impl Fn(Sight) -> bool) -> Self {
+    /// `model` is what is on the disk.
+    pub fn new(on: impl Fn(Sight) -> bool, model: Model) -> Self {
         let gaze = Self::default();
         let mut state = gaze.lock();
         for sight in Sight::ALL {
             let progress = on(sight).then(Progress::default);
             state.sights.set(sight, progress);
         }
-        state.due = true;
+        if state.sights.scenes.is_some() {
+            state.sights.model = model;
+        }
+        // Files of a model without the option go away.
+        (state.due, state.asked) = (true, true);
         drop(state);
         gaze
     }
@@ -179,8 +236,76 @@ impl Gaze {
         let mut state = self.lock();
         *state = State {
             run: state.run + 1,
+            wish: state.wish + 1,
+            asked: true,
             ..State::default()
         };
+        self.changed.notify_all();
+    }
+
+    /// Waits until the user turns the model on or off, or tries again.
+    pub fn wait_for_model(&self) -> Wish {
+        let mut state = self.lock();
+        while !std::mem::take(&mut state.asked) {
+            let waited = self.changed.wait(state);
+            state = waited.unwrap_or_else(|poison| poison.into_inner());
+        }
+        Wish {
+            number: state.wish,
+            on: state.sights.scenes.is_some(),
+            again: std::mem::take(&mut state.again),
+        }
+    }
+
+    /// Tells the thread of the model that the option changed.
+    fn ask_for_model(&self) {
+        let mut state = self.lock();
+        (state.wish, state.asked) = (state.wish + 1, true);
+        self.changed.notify_all();
+    }
+
+    /// The system cannot use the files of the model.
+    fn model_fails(&self, run: u64, sink: &Sink) {
+        let mut state = self.lock();
+        if state.run == run {
+            state.sights.model.step = Step::Broken;
+            state.run += 1;
+            state.due = true;
+            sink(Event::Sights(state.sights));
+        }
+    }
+
+    pub fn wants_model(&self, wish: u64) -> bool {
+        self.lock().wish == wish
+    }
+
+    /// Starts the download again.
+    pub fn want_model(&self, model: Model, sink: &Sink) {
+        let mut state = self.lock();
+        if state.sights.scenes.is_some() {
+            state.again = state.sights.model.step == Step::Broken;
+            state.sights.model = Model {
+                step: Step::Loads,
+                ..model
+            };
+            (state.wish, state.asked) = (state.wish + 1, true);
+            sink(Event::Sights(state.sights));
+            self.changed.notify_all();
+        }
+    }
+
+    /// What the thread of the model did for this wish.
+    pub fn put_model(&self, wish: u64, model: Model, sink: &Sink) {
+        let mut state = self.lock();
+        if state.wish != wish || state.sights.model == model {
+            return;
+        }
+        state.sights.model = model;
+        if model.step == Step::Ready {
+            (state.run, state.due) = (state.run + 1, true);
+            self.changed.notify_all();
+        }
+        sink(Event::Sights(state.sights));
     }
 }
 
@@ -209,11 +334,21 @@ impl Shared {
         true
     }
 
+    /// The time that is left for [`Sight::Scenes`].
+    fn report_left(&self, run: u64, left: Option<u64>) {
+        let mut state = self.gaze.lock();
+        if state.run == run {
+            state.sights.left = left;
+        }
+    }
+
     pub(crate) fn work_on_sights(&self) {
-        let Some(eyes) = &self.eyes else {
-            return;
-        };
-        eyes.begin();
+        match &self.eyes {
+            Some(eyes) => eyes.begin(),
+            None if self.describer.is_none() => return,
+            None => {}
+        }
+        let mut resizer = Resizer::new();
         // The state of the database when all images were here and done.
         let mut complete = None;
         loop {
@@ -222,7 +357,7 @@ impl Shared {
             if !due && complete == Some(changes) {
                 continue;
             }
-            complete = match self.look(&**eyes, run) {
+            complete = match self.look(run, &mut resizer) {
                 Ok(all) => all.then_some(changes),
                 Err(error) => {
                     eprintln!("ashlar: the images have no search: {error}");
@@ -233,19 +368,19 @@ impl Shared {
     }
 
     /// Looks at all images that are new. Gives true when none is left.
-    fn look(&self, eyes: &dyn Eyes, run: u64) -> rusqlite::Result<bool> {
+    fn look(&self, run: u64, resizer: &mut Resizer) -> rusqlite::Result<bool> {
         let session = self.store.session();
         let sights = self.gaze.sights();
         let images = {
             let mut index = self.index();
-            index.refresh(&self.store, Some(eyes))?;
+            index.refresh(&self.store, self.versions())?;
             index.images()
         };
         let here = images.iter().copied().filter(|key| self.disk.has(*key));
         let here: Vec<ThumbKey> = here.collect();
         let works = Sight::ALL
             .into_iter()
-            .filter(|sight| sights.get(*sight).is_some());
+            .filter(|sight| sights.has_work(*sight));
         let works: Vec<_> = works
             .map(|sight| {
                 let index = self.index();
@@ -262,17 +397,12 @@ impl Shared {
             }
         }
         for (sight, new) in works {
-            let first = total - new.len();
-            let mut last = Instant::now();
-            for (index, key) in new.into_iter().enumerate() {
-                if !self.look_at(eyes, run, sight, key)? {
-                    return Ok(false);
-                }
-                let done = first + index + 1;
-                if done == total || last.elapsed() >= REPORT {
-                    last = Instant::now();
-                    self.report_sight(run, sight, Progress { done, total });
-                }
+            let result = self.look_at_all(run, sight, new, total, resizer);
+            if let (Sight::Scenes, Some(describer)) = (sight, &self.describer) {
+                describer.forget_images();
+            }
+            if !result? {
+                return Ok(false);
             }
         }
         let keep: HashSet<ThumbKey> = images.iter().copied().collect();
@@ -282,26 +412,69 @@ impl Shared {
         Ok(here.len() == images.len())
     }
 
+    /// Gives false when the work must stop.
+    fn look_at_all(
+        &self,
+        run: u64,
+        sight: Sight,
+        new: Vec<ThumbKey>,
+        total: usize,
+        resizer: &mut Resizer,
+    ) -> rusqlite::Result<bool> {
+        let (first, count) = (total - new.len(), new.len());
+        let start = Instant::now();
+        let mut last = start;
+        for (index, key) in (1..).zip(new) {
+            if !self.look_at(run, sight, key, resizer)? {
+                return Ok(false);
+            }
+            let done = first + index;
+            if done == total || last.elapsed() >= REPORT {
+                last = Instant::now();
+                if sight == Sight::Scenes {
+                    let left = start.elapsed().as_secs() * (count - index) as u64 / index as u64;
+                    let knows = index >= WARM_UP && done < total;
+                    self.report_left(run, knows.then_some(left));
+                }
+                self.report_sight(run, sight, Progress { done, total });
+            }
+        }
+        Ok(true)
+    }
+
     /// Gives false when the work must stop. An image that the system cannot
     /// read gets an empty result, so that it does not come again.
     fn look_at(
         &self,
-        eyes: &dyn Eyes,
         run: u64,
         sight: Sight,
         key: ThumbKey,
+        resizer: &mut Resizer,
     ) -> rusqlite::Result<bool> {
         let session = self.store.session();
         let Some(file) = self.disk.read(key) else {
             return Ok(true);
         };
         let (mut print, mut words) = (None, String::new());
-        match sight {
-            Sight::Alike => {
+        match (sight, &self.eyes, &self.describer, &self.home) {
+            (Sight::Scenes, _, Some(describer), Some(home)) => {
+                if let Ok(pixels) = describe::square(&file, resizer) {
+                    match describer.image(home.path(), &pixels) {
+                        Ok(numbers) => print = Print::new(&numbers),
+                        Err(error) => {
+                            eprintln!("ashlar: the model does not work: {error}");
+                            self.gaze.model_fails(run, &self.sink);
+                            return Ok(false);
+                        }
+                    }
+                }
+            }
+            (Sight::Alike, Some(eyes), ..) => {
                 let numbers = eyes.print(&file).unwrap_or_default();
                 print = Print::new(&numbers);
             }
-            Sight::Words => words = eyes.words(&file).unwrap_or_default(),
+            (Sight::Words, Some(eyes), ..) => words = eyes.words(&file).unwrap_or_default(),
+            _ => return Ok(false),
         }
         // With the lock: nothing comes back after "off" or a sign-out.
         let state = self.gaze.lock();
@@ -309,11 +482,12 @@ impl Shared {
             return Ok(false);
         }
         match sight {
-            Sight::Alike => {
+            Sight::Scenes | Sight::Alike => {
                 let bytes = print.as_ref().map(Print::bytes).unwrap_or_default();
+                let version = self.versions().of(sight).unwrap_or_default();
                 self.store
-                    .save_print(session, key, eyes.version(), &bytes)?;
-                self.index().put_print(key, print);
+                    .save_print(session, sight, key, version, &bytes)?;
+                self.index().put_print(sight, key, print);
             }
             Sight::Words => {
                 self.store.save_words(session, key, &words)?;
@@ -323,11 +497,18 @@ impl Shared {
         Ok(true)
     }
 
+    pub(crate) fn versions(&self) -> Versions {
+        Versions {
+            scenes: self.describer.as_ref().map(|d| d.version()),
+            alike: self.eyes.as_ref().map(|eyes| eyes.version()),
+        }
+    }
+
     /// The print of an image for a search. It can be from another user's
     /// channel, and the worker does not look at those.
     pub(crate) fn print_of(&self, url: &str) -> Option<Print> {
         let key = ThumbKey::new(url);
-        if let Some(print) = self.index().print(key) {
+        if let Some(print) = self.index().print(Sight::Alike, key) {
             return print;
         }
         let file = self.disk.read(key)?;
@@ -356,7 +537,15 @@ impl Engine {
                 let old = sights.get(sight).unwrap_or_default();
                 sights.set(sight, on.then_some(old));
                 sights.paused = false;
+                if sight == Sight::Scenes {
+                    let model = shared.home.as_ref().filter(|_| on);
+                    sights.model = model.map(|home| home.look()).unwrap_or_default();
+                    sights.left = None;
+                }
             });
+            if sight == Sight::Scenes {
+                shared.gaze.ask_for_model();
+            }
         });
     }
 

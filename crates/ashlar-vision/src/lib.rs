@@ -1,5 +1,6 @@
-//! Looks at a picture with the Vision framework of macOS. All of it runs on
-//! this computer. This crate knows only the bytes of an image file.
+//! Looks at a picture with the Vision framework of macOS, and runs the
+//! networks of an AI model with Core ML. All of it runs on this computer.
+//! This crate knows only the bytes of an image file and numbers.
 
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
@@ -8,7 +9,22 @@ mod system;
 #[path = "other.rs"]
 mod system;
 
+#[cfg(target_os = "macos")]
+#[path = "network_macos.rs"]
+mod network;
+#[cfg(not(target_os = "macos"))]
+#[path = "network_other.rs"]
+mod network;
+
+pub use network::{Network, runs_networks};
 pub use system::{go_slowly, print, version, words};
+
+/// What goes into a [`Network`].
+#[derive(Clone, Copy)]
+pub enum Numbers<'a> {
+    Real(&'a [f32]),
+    Whole(&'a [i32]),
+}
 
 /// True if this system can look at a picture.
 pub const WORKS: bool = cfg!(target_os = "macos");
@@ -54,5 +70,10 @@ mod tests {
         assert_eq!(words(&picture(|_, _| [200; 3])).as_deref(), Ok(""));
         assert!(words(b"not a picture").is_err());
         assert!(print(b"not a picture").is_err());
+    }
+
+    #[test]
+    fn a_network_that_is_not_there_gives_an_error() {
+        assert!(Network::open(std::path::Path::new("/not/here.mlmodelc")).is_err());
     }
 }

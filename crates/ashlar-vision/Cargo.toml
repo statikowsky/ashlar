@@ -1,6 +1,6 @@
 [package]
 name = "ashlar-vision"
-description = "Looks at pictures with the Vision framework of macOS"
+description = "Looks at pictures with the Vision framework of macOS, and runs the networks of an AI model"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,25 @@ publish.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSData",
+    "NSDictionary",
+    "NSError",
+    "NSString",
+    "NSURL",
+    "NSValue",
+] }
+objc2-core-ml = { version = "0.3", default-features = false, features = [
+    "std",
+    "MLDictionaryFeatureProvider",
+    "MLFeatureProvider",
+    "MLFeatureValue",
+    "MLModel",
+    "MLModelConfiguration",
+    "MLMultiArray",
+] }
 objc2-vision = { version = "0.3", default-features = false, features = [
     "std",
     "VNGenerateImageFeaturePrintRequest",

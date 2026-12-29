@@ -1,11 +1,12 @@
 //! The Are.na API, version 3. Blocking calls, for the engine's threads.
 
-use std::io::{self, Read as _};
+use std::fs::File;
+use std::io::{self, Read as _, Seek as _, SeekFrom};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use ureq::Agent;
-use ureq::http::HeaderMap;
+use ureq::http::{HeaderMap, Response};
+use ureq::{Agent, Body};
 
 use crate::PER_PAGE;
 use crate::block::{self, Block};
@@ -321,25 +322,68 @@ impl Client {
         to: &mut impl io::Write,
         goes_on: impl Fn() -> bool,
     ) -> Result<(), FileError> {
-        let network = |error: String| FileError::Network(error);
         let answer = self.files.get(url).call();
-        let mut response = answer.map_err(|error| network(error.to_string()))?;
-        match response.status().as_u16() {
-            200 => {}
-            403 | 404 | 410 => return Err(FileError::Gone),
-            status => return Err(network(format!("status {status}"))),
-        }
-        let mut body = response.body_mut().as_reader();
-        let mut buffer = vec![0; 64 << 10];
-        while goes_on() {
-            match body.read(&mut buffer) {
-                Ok(0) => return Ok(()),
-                Ok(count) => to.write_all(&buffer[..count])?,
-                Err(error) => return Err(network(error.to_string())),
-            }
-        }
-        Err(FileError::Stopped)
+        let mut response = answer.map_err(|error| FileError::Network(error.to_string()))?;
+        arrived(response.status().as_u16())?;
+        copy(&mut response, to, |_| goes_on())
     }
+
+    /// As [`Client::file`], for a file that has its first `start` bytes.
+    /// `goes_on` gets the number of bytes that are in the file.
+    pub fn file_from(
+        &self,
+        url: &str,
+        start: u64,
+        to: &mut File,
+        mut goes_on: impl FnMut(u64) -> bool,
+    ) -> Result<(), FileError> {
+        let mut request = self.files.get(url);
+        if start > 0 {
+            request = request.header("Range", format!("bytes={start}-"));
+        }
+        let answer = request.call();
+        let mut response = answer.map_err(|error| FileError::Network(error.to_string()))?;
+        let start = match response.status().as_u16() {
+            206 => start,
+            // The server sends the full file again.
+            status => {
+                arrived(status)?;
+                to.set_len(0)?;
+                0
+            }
+        };
+        to.seek(SeekFrom::Start(start))?;
+        copy(&mut response, to, |count| goes_on(start + count))
+    }
+}
+
+fn arrived(status: u16) -> Result<(), FileError> {
+    match status {
+        200 => Ok(()),
+        403 | 404 | 410 => Err(FileError::Gone),
+        status => Err(FileError::Network(format!("status {status}"))),
+    }
+}
+
+/// `goes_on` gets the number of bytes that are written.
+fn copy(
+    response: &mut Response<Body>,
+    to: &mut impl io::Write,
+    mut goes_on: impl FnMut(u64) -> bool,
+) -> Result<(), FileError> {
+    let mut body = response.body_mut().as_reader();
+    let (mut buffer, mut done) = (vec![0; 64 << 10], 0);
+    while goes_on(done) {
+        match body.read(&mut buffer) {
+            Ok(0) => return Ok(()),
+            Ok(count) => {
+                to.write_all(&buffer[..count])?;
+                done += count as u64;
+            }
+            Err(error) => return Err(FileError::Network(error.to_string())),
+        }
+    }
+    Err(FileError::Stopped)
 }
 
 struct Answer {

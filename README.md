@@ -60,12 +60,15 @@ Accents and capital letters do not matter: `casa` finds `Čaša`. A block that i
 
 ### Search in images
 
-On macOS, Ashlar can also look into the images. Both options are in the settings, and they are off at the start:
+On macOS, Ashlar can also look into the images. The options are in the settings, and they are off at the start:
 
+- `Find images by description`: write what an image shows, such as `a red gate`. Use English. Below the blocks with these words come the images that look like it. If Ashlar is not sure about an image, `Show less certain results` shows it.
 - `Find similar images`: `More like this` on an image (or ⌘L) finds the images that look like it, the most similar ones first. You can add words and filters. Esc goes back one step.
 - `Read the words in images`: the words of the search also find posters, book pages and screenshots.
 
-The Vision framework of macOS looks once at each image that is on your Mac, and nothing goes to the network. In a test, 60 images, most of them pages of text, needed 24 seconds. It works in the background with a low priority, and you can pause it in the settings. If you turn an option off, Ashlar deletes what it found.
+The Vision framework of macOS looks once at each image that is on your Mac, and no image goes to the network. In a test, 60 images, most of them pages of text, needed 24 seconds. It works in the background with a low priority, and you can pause it in the settings. If you turn an option off, Ashlar deletes what it found.
+
+For the descriptions, Ashlar downloads an AI model once (197 MB): [TIPSv2-B/14](https://huggingface.co/google/tipsv2-b14) of Google, with the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0). `model/make.py` changed it: its numbers have 8 bits, and it has the format of Core ML. On a Mac with an M1 Pro it needs 0.1 seconds for each image, and you can search during that time. In a test with 627 public images and 72 difficult descriptions, the correct image was the first result for 69 %, and one of the first ten for 94 %. The address of the model is not in the app yet, so only a debug build with `ASHLAR_MODELS` shows this option.
 
 ## Data
 

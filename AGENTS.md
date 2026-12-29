@@ -5,7 +5,8 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 ## Structure
 - `crates/ashlar-core`: API, SQLite cache, image pipeline, grid math. No UI code, so its tests run in one second. Put logic here when you can.
 - `crates/ashlar-media`: the player for videos and sound files. It uses AVFoundation on macOS and Media Foundation on Windows, and has no UI code. On macOS, `web.rs` plays WebM files and the pages of YouTube and Vimeo in the web view of the system.
-- `crates/ashlar-vision`: finds similar images and the words in images, with the Vision framework of macOS. On Windows it does nothing.
+- `crates/ashlar-vision`: finds similar images and the words in images, with the Vision framework of macOS, and runs an AI model with Core ML. On Windows it does nothing.
+- `model/make.py`: makes the files of the AI model from the model of Google. The app does not need it.
 - `crates/ashlar-app`: the GPUI interface. `browser.rs` is the main view, `browser/search.rs` is the search in it, `viewer.rs` is one block in the full window, and `player.rs` is its player.
 
 ## How data moves
@@ -43,6 +44,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - It searches only in the local pages of the user's own channels, and sends no request. Do not add one: the user types faster than the limit of the API.
 - `search.rs` in the core keeps the texts of all blocks in memory. Before each search it reads only the pages with another `Version`, and a sign-out deletes it.
 - The core also makes the list for the grid, so that the UI thread only shows it.
+- With descriptions on, the list has up to three groups (`Groups`): the words, the images that show it, and the less certain ones. `Bands` in `grid.rs` is the space for their titles. A grid without groups is a `uniform_list`; with groups, `Browser::groups` places the visible rows.
 - In the grid code, use `Browser::list`, not `channel`: it gives the results during a search. `Browser::above` is the space above the grid.
 - `field.rs` is the only text field. Its keys have the context `Field`.
 - `color.rs` finds the colors in the `blurhash` of an image, so it needs no image file. After a change to its rules, look at real images: a test with single colors is not sufficient.
@@ -55,6 +57,16 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - `ALIKE` in `search.rs` is the limit for similar images. After a change, compare real photos: of the same subject, and of other ones.
 - Only the block below the mouse gets the button `More like this` (`Browser::over`). A hidden one in each block can make the scroll slower.
 - `More like this` asks the first time. A question is a normal window of the system, so `--like` works only when the option is on.
+
+## Rules for the search with a description
+- The model is TIPSv2-B/14 of Google (Apache License 2.0), changed by `model/make.py`. `describer.rs` in the app has its files, with the size and the SHA-256 of each one. A file with another SHA-256 never starts.
+- `MODELS` in `main.rs` is the address of the files. When it is empty, the UI shows nothing of this. In a debug build, `ASHLAR_MODELS` is the address of a local server.
+- `describe.rs` in the core has the download, the split of a text into pieces and the size of the image. Only the thread `model` writes or deletes in the folder `model`. It is the only request of this feature, and it has no token.
+- After a change to the split, run `ASHLAR_MODEL_TEST=<folder> cargo test -p ashlar-core`: the folder has `words.txt` and `tokens.json`, a list of texts with the numbers of the original code.
+- The networks run on the main processor. The neural chip has the same speed, but its first start needs 35 seconds.
+- The networks are in the memory only during the first pass, and while the search is open.
+- `SHOWS`, `NEAR` and `COULD_SHOW` in `search.rs` are the limits. After a change, test long texts, single words, and texts that fit no image.
+- Another `VERSION` in `describer.rs` deletes the old model and its results.
 
 ## Rules for moving images
 - `moving.rs` decodes the GIFs of the grid and of an open block on worker threads, a few frames ahead. Do not keep all frames of a GIF in memory: a long one needs hundreds of megabytes.

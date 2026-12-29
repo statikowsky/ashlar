@@ -14,6 +14,7 @@ use crate::PER_PAGE;
 use crate::api::{self, Client, Contents, Error};
 use crate::block::Block;
 use crate::channel::INFO_PAGE;
+use crate::describe::{Describer, Home, Reader};
 use crate::model::{Account, ChannelInfo, Item};
 use crate::moving::Reels;
 use crate::originals::{Folder, Originals};
@@ -45,6 +46,10 @@ pub struct Config {
     pub pace: Duration,
     /// How to look at images, if the system can do that.
     pub eyes: Option<Box<dyn Eyes>>,
+    /// How to run the model for the search with a description.
+    pub describer: Option<Box<dyn Describer>>,
+    /// The address of the files of the model.
+    pub models: String,
 }
 
 impl Config {
@@ -54,6 +59,8 @@ impl Config {
             api: api::BASE.into(),
             pace: sync::PACE,
             eyes: None,
+            describer: None,
+            models: String::new(),
         }
     }
 }
@@ -169,7 +176,7 @@ impl Job for PageJob {
     }
 }
 
-type Sink = Box<dyn Fn(Event) + Send + Sync>;
+pub(crate) type Sink = Box<dyn Fn(Event) + Send + Sync>;
 
 pub(crate) struct Shared {
     pub(crate) client: Client,
@@ -187,6 +194,9 @@ pub(crate) struct Shared {
     pub(crate) searches: Queue<SearchJob, 1>,
     index: Mutex<Index>,
     pub(crate) eyes: Option<Box<dyn Eyes>>,
+    pub(crate) describer: Option<Box<dyn Describer>>,
+    pub(crate) home: Option<Home>,
+    pub(crate) reader: Mutex<Reader>,
     pub(crate) gaze: Gaze,
     /// The number of the last request for a file. A download with another
     /// number stops.
@@ -217,7 +227,10 @@ impl Engine {
         let disk = DiskCache::new(config.data.join("images")).map_err(|e| failed(&e))?;
         let store = Store::open(&config.data.join("cache.db")).map_err(|e| failed(&e))?;
         let sync = Switch::new(store.sync_is_on().map_err(|e| failed(&e))?);
-        let gaze = Gaze::new(|sight| store.sight_is_on(sight).unwrap_or(false));
+        let describer = config.describer.as_deref();
+        let home = describer.map(|it| Home::new(&config.data, config.models, it));
+        let model = home.as_ref().map(Home::look).unwrap_or_default();
+        let gaze = Gaze::new(|sight| store.sight_is_on(sight).unwrap_or(false), model);
         // Decoding uses all of a core. Two cores stay free for the UI and
         // the system.
         let cores = thread::available_parallelism().map_or(4, usize::from);
@@ -239,6 +252,9 @@ impl Engine {
             searches: Queue::default(),
             index: Mutex::default(),
             eyes: config.eyes,
+            describer: config.describer,
+            home,
+            reader: Mutex::default(),
             gaze,
             file: AtomicU64::new(0),
             sink: Box::new(sink),
@@ -255,6 +271,7 @@ impl Engine {
         spawn(&shared, "blocks", 1, Shared::work_on_blocks);
         spawn(&shared, "search", 1, Shared::work_on_searches);
         spawn(&shared, "sights", 1, Shared::work_on_sights);
+        spawn(&shared, "model", 1, Shared::work_on_model);
         spawn(
             &shared,
             "pictures",

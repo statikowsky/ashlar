@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use ashlar_core::api::Error;
 use ashlar_core::channel::INFO_PAGE;
-use ashlar_core::grid::{Grid, load_order};
+use ashlar_core::grid::{Bands, Grid, load_order};
 use ashlar_core::{
     Account, Block, BlockJob, ChannelState, Engine, Event, FileState, Item, Kind, Original,
     Originals, PER_PAGE, Sight, Sights, SyncState, ThumbJob, ThumbKey, links, sync::Part,
@@ -22,7 +22,7 @@ use gpui::{
     IntoElement, KeyContext, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
     PinchEvent, Pixels, Point, PromptLevel, Render, ScrollEvent, SharedString, StyleRefinement,
     Styled, Task, TouchPhase, UniformListScrollHandle, Window, actions, canvas, div, point,
-    prelude::*, px, uniform_list,
+    prelude::*, px, relative, uniform_list,
 };
 
 use crate::cell::{self, Sides};
@@ -66,9 +66,11 @@ actions!(
         OpenPalette,
         OpenSearch,
         MoreLikeThis,
+        ToggleScenes,
         ToggleAlike,
         ToggleWords,
         PauseSights,
+        FetchModel,
         ShowDataFolder,
         NextBlock,
         PreviousBlock,
@@ -177,6 +179,11 @@ pub struct Browser {
     mark: Mark,
     /// The search in images.
     sights: Sights,
+    /// The engine keeps the model for the search in the memory.
+    warm: bool,
+    /// The user turned off the search with a description, and Ashlar deleted
+    /// its model.
+    deleted: bool,
     /// The block below the mouse, if it can show "More like this".
     over: Option<usize>,
     /// The size of the local data, in bytes.
@@ -248,7 +255,10 @@ impl Browser {
             scrollbar: Scrollbar::default(),
             drag: (0..0, Instant::now()),
             restore: None,
+            warm: false,
+            deleted: false,
             grid: Grid {
+                bands: Bands::NONE,
                 columns: 1,
                 cell: 1.0,
                 caption: cell::CAPTION,
@@ -259,6 +269,7 @@ impl Browser {
                 height: 1.0,
                 caption: cell::CAPTION,
                 items: 0,
+                bands: Bands::NONE,
             },
             zoom,
             slider: Slider::default(),
@@ -606,14 +617,14 @@ impl Browser {
     }
 
     pub fn max_scroll_top(&self) -> f32 {
-        let rows = self.grid.rows(self.list().len());
-        (rows as f32 * self.row_height() - self.space.height).max(0.0)
+        (self.grid.height(self.list().len()) - self.space.height).max(0.0)
     }
 
     /// Calculates the grid for this frame. The first visible item stays at
     /// the top when the number of columns changes with the window.
     fn layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let size = window.viewport_size();
+        let before = self.space.items;
         self.space = Space {
             width: size.width.as_f32() - self.sidebar_width() - 2.0 * MARGIN,
             height: size.height.as_f32() - self.above(),
@@ -622,6 +633,7 @@ impl Browser {
                 None => cell::CAPTION,
             },
             items: self.list().len(),
+            bands: self.bands(),
         };
         if let Some(layout) = self.zoom.frame(self.space, Instant::now()) {
             self.put(layout);
@@ -633,22 +645,25 @@ impl Browser {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
         if !self.zoom.is_moving() {
-            let old_row = self.scroll_top() / self.row_height();
-            let first = old_row as usize * self.grid.columns;
             let grid = self.zoom.grid_at_rest(self.space);
             if grid != self.grid {
+                let (old, top) = (self.grid, self.scroll_top());
                 self.grid = grid;
-                let row = grid.row_of(first) as f32 + old_row.fract();
-                self.set_scroll_top(row * self.row_height());
+                // At the start, the first title stays on the screen.
+                if top > 0.0 {
+                    let first = old.row_at(top, before);
+                    let part = (top - old.top_of(first, before)) / old.row_height();
+                    let row = grid.top_of(first, self.space.items);
+                    self.set_scroll_top((row + part * grid.row_height()).max(0.0));
+                }
             }
         }
         if let Some(top) = self.restore.take_if(|_| self.space.items > 0) {
             self.set_scroll_top(top);
         }
-        let row = self.row_height();
         let top = self.scroll_top().max(0.0);
-        let rows = (top / row) as usize..((top + self.space.height) / row).ceil() as usize;
-        let visible = self.grid.items(rows, self.space.items);
+        let bottom = top + self.space.height;
+        let visible = self.grid.visible(top, bottom, self.space.items);
         if visible.start != self.visible.start {
             self.down = visible.start > self.visible.start;
         }
@@ -965,7 +980,7 @@ impl Browser {
             self.put(layout);
         }
         let row = self.row_height();
-        let top = self.grid.row_of(index) as f32 * row;
+        let top = self.grid.top_of(index, self.list().len());
         let screen = self.space.height;
         let now = self.scroll_top();
         if top < now || top + row > now + screen {
@@ -1065,10 +1080,11 @@ impl Browser {
             Some((item.clone(), self.job(index, item)))
         });
         let near = near.collect();
-        let (row, column) = (self.grid.row_of(at), at % self.grid.columns);
+        let items = self.space.items;
+        let (row, column) = (self.grid.top_of(at, items), self.grid.column_of(at, items));
         let cell = Rect {
             left: self.sidebar_width() + MARGIN + column as f32 * (side + GAP),
-            top: self.above() + row as f32 * self.row_height() - self.scroll_top(),
+            top: self.above() + row - self.scroll_top(),
             width: side,
             height: side,
         };
@@ -1607,12 +1623,11 @@ impl Browser {
 
     fn row(
         &mut self,
-        row: usize,
+        items: Range<usize>,
         theme: &Theme,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let items = self.grid.items(row..row + 1, self.list().len());
+    ) -> gpui::Div {
         let sides = Sides {
             cell: self.grid.cell,
             text: self.grid.cell,
@@ -1684,15 +1699,22 @@ impl Browser {
                 .left(px(MARGIN + x))
                 .top(px(y))
         });
+        let blocks: Vec<_> = blocks.collect();
         div()
             .debug_selector(|| "moving".into())
             .size_full()
             .relative()
             .overflow_hidden()
             .children(blocks)
+            .children(self.titles(self.scroll_top(), theme, cx))
     }
 
-    fn body(&mut self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn body(
+        &mut self,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         if self.sign_in != SignInPanel::Closed {
             return self.sign_in_panel(theme, cx);
         }
@@ -1704,7 +1726,10 @@ impl Browser {
                 still: !moves(cx),
                 sync: &self.sync,
                 originals: self.originals,
-                sights: self.engine.has_eyes().then_some(self.sights),
+                sights: self.sights,
+                has_eyes: self.engine.has_eyes(),
+                model: (self.engine.has_describer()).then(|| self.engine.model_bytes()),
+                deleted: self.deleted,
                 storage: self.storage,
                 folder: self.engine.data(),
             };
@@ -1713,7 +1738,7 @@ impl Browser {
         let center = || div().flex_1().flex().items_center().justify_center();
         if self.search.is_some() && self.list().is_empty() {
             let text = self.no_results(theme, cx);
-            return center().children(text).into_any_element();
+            return center().relative().children(text).into_any_element();
         }
         if self.list().is_empty() {
             let key = if cfg!(target_os = "macos") {
@@ -1751,12 +1776,22 @@ impl Browser {
                 .child(scrollbar)
                 .into_any_element();
         }
+        if !self.grid.bands.is_empty() {
+            let groups = self.groups(&theme, window, cx).into_any_element();
+            return body
+                .child(groups)
+                .child(self.sensor(cx))
+                .child(scrollbar)
+                .into_any_element();
+        }
         let list = uniform_list(
             "grid",
             rows,
             cx.processor(move |this, rows: Range<usize>, window, cx| {
                 this.missing = 0;
-                let rows = rows.map(|row| this.row(row, &theme, window, cx));
+                let (columns, total) = (this.grid.columns, this.list().len());
+                let items = |row: usize| row * columns..((row + 1) * columns).min(total);
+                let rows = rows.map(|row| this.row(items(row), &theme, window, cx));
                 let rows = rows.collect();
                 if this.thumbs.is_waiting() {
                     cx.on_next_frame(window, |_, _, cx| cx.notify());
@@ -1784,6 +1819,7 @@ impl Render for Browser {
         self.take_events(window, cx);
         self.thumbs.begin_frame(window);
         self.layout(window, cx);
+        self.warm_search();
         self.ask(window.scale_factor(), cx);
         self.prepare_block(window, cx);
         self.play(cx);
@@ -1885,6 +1921,12 @@ impl Render for Browser {
             .on_action(cx.listener(Self::open_palette))
             .on_action(cx.listener(Self::open_search))
             .on_action(cx.listener(Self::more_like_this))
+            .on_action(cx.listener(|this, _: &ToggleScenes, _, _| {
+                let on = this.sights.scenes.is_some();
+                this.deleted = on;
+                this.engine.set_sight(Sight::Scenes, !on);
+            }))
+            .on_action(cx.listener(|this, _: &FetchModel, _, _| this.engine.fetch_model()))
             .on_action(cx.listener(|this, _: &ToggleAlike, _, _| {
                 let on = this.sights.alike.is_some();
                 this.engine.set_sight(Sight::Alike, !on);
@@ -2048,13 +2090,20 @@ mod tests {
         eyes: Option<Box<dyn ashlar_core::Eyes>>,
         cx: &mut TestAppContext,
     ) -> (Entity<Browser>, &mut VisualTestContext) {
+        window_of(|config| config.eyes = eyes, cx)
+    }
+
+    pub(super) fn window_of(
+        change: impl FnOnce(&mut Config),
+        cx: &mut TestAppContext,
+    ) -> (Entity<Browser>, &mut VisualTestContext) {
         let dir = tempfile::tempdir().unwrap();
         // No server: the tests give the events themselves.
-        let config = Config {
+        let mut config = Config {
             api: "http://127.0.0.1:1".into(),
-            eyes,
             ..Config::new(dir.path().into())
         };
+        change(&mut config);
         let engine = Arc::new(Engine::start(config, |_| {}).unwrap());
         cx.update(crate::commands);
         let (browser, cx) = cx.add_window_view(|window, cx| {
@@ -2209,7 +2258,7 @@ mod tests {
     }
 
     /// Draws frames until the blocks are at rest.
-    fn wait_for_zoom(browser: &Entity<Browser>, cx: &mut VisualTestContext) {
+    pub(super) fn wait_for_zoom(browser: &Entity<Browser>, cx: &mut VisualTestContext) {
         let start = Instant::now();
         while browser.read_with(cx, |browser, _| browser.zoom.is_moving()) {
             assert!(start.elapsed() < Duration::from_secs(5));
@@ -2543,6 +2592,26 @@ mod tests {
         let done = SyncState::Done(ashlar_core::Missing::default());
         give(&browser, Event::Sync(done), cx);
         assert!(cx.debug_bounds("header-progress").is_none());
+    }
+
+    #[gpui::test]
+    fn the_settings_scroll_in_a_small_window(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        sign_in(&browser, cx);
+        cx.simulate_resize(size(px(900.0), px(400.0)));
+        cx.dispatch_action(OpenSettings);
+        cx.run_until_parked();
+        let folder = |cx: &mut VisualTestContext| {
+            let button = cx.debug_bounds("show-folder").unwrap();
+            button.bottom().as_f32()
+        };
+        assert!(folder(cx) > 400.0);
+        cx.simulate_event(ScrollEvent {
+            position: point(px(600.0), px(200.0)),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-2000.0))),
+            ..ScrollEvent::default()
+        });
+        assert!(folder(cx) < 400.0);
     }
 
     #[gpui::test]

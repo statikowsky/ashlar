@@ -8,7 +8,7 @@
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
-use ashlar_core::grid::Grid;
+use ashlar_core::grid::{Bands, Grid};
 
 pub const GAP: f32 = 20.0;
 pub const DEFAULT: f32 = 230.0;
@@ -31,6 +31,8 @@ pub struct Space {
     /// The height of the text below a block.
     pub caption: f32,
     pub items: usize,
+    /// The titles of the groups.
+    pub bands: Bands,
 }
 
 impl Space {
@@ -61,6 +63,7 @@ impl Space {
             cell: self.cell(columns as f32),
             caption: self.caption,
             gap: GAP,
+            bands: self.bands,
         }
     }
 }
@@ -69,6 +72,7 @@ impl Space {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {
     pub grid: Grid,
+    items: usize,
     left: f32,
     /// The scroll position.
     pub top: f32,
@@ -77,18 +81,16 @@ pub struct Layout {
 impl Layout {
     /// The left and top edge of a block.
     fn place(&self, item: usize) -> (f32, f32) {
-        let (row, column) = (self.grid.row_of(item), item % self.grid.columns);
+        let column = self.grid.column_of(item, self.items);
         (
             self.left + column as f32 * (self.grid.cell + GAP),
-            row as f32 * self.grid.row_height() - self.top,
+            self.grid.top_of(item, self.items) - self.top,
         )
     }
 
     pub fn visible(&self, space: Space) -> Range<usize> {
-        let row = self.grid.row_height();
         let top = self.top.max(0.0);
-        let rows = (top / row) as usize..((top + space.height) / row).ceil() as usize;
-        self.grid.items(rows, space.items)
+        self.grid.visible(top, top + space.height, space.items)
     }
 }
 
@@ -156,15 +158,17 @@ impl Motion {
             cell: self.cell,
             caption: self.space.caption,
             gap: GAP,
+            bands: self.space.bands,
         };
-        let row = grid.row_height();
-        let end = (grid.rows(self.space.items) as f32 * row - self.space.height).max(0.0);
-        let place = grid.row_of(self.anchor.item) as f32 + self.anchor.part;
+        let items = self.space.items;
+        let end = (grid.height(items) - self.space.height).max(0.0);
+        let place = grid.top_of(self.anchor.item, items) + self.anchor.part * grid.row_height();
         let used = (self.cell + GAP) * self.columns as f32 - GAP;
         Layout {
             grid,
+            items,
             left: (self.space.width - used) * self.anchor.side,
-            top: (place * row - self.anchor.y).clamp(0.0, end),
+            top: (place - self.anchor.y).clamp(0.0, end),
         }
     }
 
@@ -250,6 +254,7 @@ impl Zoom {
             None => (
                 Layout {
                     grid,
+                    items: space.items,
                     left: 0.0,
                     top,
                 },
@@ -261,25 +266,28 @@ impl Zoom {
             At::Top => match self.last {
                 Some((anchor, old)) if (old - layout.top).abs() < 0.5 => anchor,
                 _ => {
-                    let rows = layout.top / row;
+                    let item = layout.grid.row_at(layout.top, space.items);
+                    let below = layout.top - layout.grid.top_of(item, space.items);
                     Anchor {
-                        item: rows as usize * layout.grid.columns,
-                        part: rows.fract(),
-                        y: 0.0,
+                        item,
+                        part: below.max(0.0) / row,
+                        // The top can be in the title above the first row.
+                        y: (-below).max(0.0),
                         side: 0.5,
                     }
                 }
             },
             At::Point(x, y) => {
                 let column = ((x - layout.left) / (layout.grid.cell + GAP)).max(0.0) as usize;
-                let rows = (layout.top + y).max(0.0) / row;
-                let first = rows as usize * layout.grid.columns;
-                let item = first + column.min(layout.grid.columns - 1);
-                let item = item.min(space.items.saturating_sub(1));
+                let top = (layout.top + y).max(0.0);
+                let first = layout.grid.row_at(top, space.items);
+                let cells = layout.grid.row_with(first, space.items);
+                let item = (first + column).min(cells.end.saturating_sub(1));
+                let below = top - layout.grid.top_of(item, space.items);
                 Anchor {
                     item,
-                    part: rows - layout.grid.row_of(item) as f32,
-                    y,
+                    part: below.max(0.0) / row,
+                    y: y + (-below).max(0.0),
                     side: (x / space.width).clamp(0.0, 1.0),
                 }
             }
@@ -486,6 +494,7 @@ mod tests {
         height: 792.0,
         caption: 32.0,
         items: 500,
+        bands: Bands::NONE,
     };
     const FRAME: Duration = Duration::from_millis(8);
 
@@ -546,6 +555,7 @@ mod tests {
             // The first picture is the old one: nothing jumps.
             let old = Layout {
                 grid: SPACE.grid(4),
+                items: SPACE.items,
                 left: 0.0,
                 top: 3000.0,
             };

@@ -1,15 +1,18 @@
 //! The search in all channels of the user: its field, its filters and its
 //! results. The results are in the grid, in place of the channel below.
 
-use ashlar_core::{Color, Place, Progress, Query, Results, Shape, Type};
-use gpui::{AnyElement, AnyView, App, PathBuilder, Rgba, rgb};
+use ashlar_core::{Color, Model, Place, Progress, Query, Results, Shape, Step, Type};
+use gpui::{AnyElement, AnyView, App, FontWeight, PathBuilder, Rgba, rgb};
 
 use super::*;
+use crate::settings::{megabytes, plural};
 
 actions!(search, [Left, Right, Up, Down, Open]);
 
 pub(super) const HINT: &str = "A word, a site, or type:image in:stone color:red";
+const DESCRIBE_HINT: &str = "A word, or what an image shows: a red gate";
 const LIKE_HINT: &str = "Add a word";
+const NO_WORDS: &str = "No block has these words.";
 /// While Ashlar still looks at images, the results come again after this time.
 const NEW_RESULTS: Duration = Duration::from_secs(2);
 /// In a smaller cell, there is no space for "More like this".
@@ -20,6 +23,35 @@ const COUNT: f32 = 26.0;
 pub(super) const BARS: f32 = FILTERS + COUNT;
 /// Below a block are its title and its channel.
 pub(super) const CAPTION: f32 = 50.0;
+
+/// The height of the title of a group, and of the other parts in the grid.
+const TITLE: f32 = 36.0;
+const MORE: f32 = 48.0;
+const OFFER: f32 = 92.0;
+
+/// What is above a group of the results, or below all of them. The title of
+/// the first group is in the line with the number of blocks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Head {
+    /// The title of the images that show what the words describe.
+    Shows,
+    /// The title of the images that are less certain.
+    Unsure,
+    /// The button that shows them.
+    More,
+    /// Ashlar can look for what the images show, but the option is off.
+    Offer,
+}
+
+impl Head {
+    fn height(self) -> f32 {
+        match self {
+            Self::Shows | Self::Unsure => TITLE,
+            Self::More => MORE,
+            Self::Offer => OFFER,
+        }
+    }
+}
 
 const TYPES: [(&str, Option<Type>); 7] = [
     ("All", None),
@@ -145,12 +177,22 @@ impl Browser {
 
     /// Puts the text of a query into the field.
     pub(super) fn show_query(&mut self, query: &Query, cx: &mut Context<Self>) {
-        let like = query.like.is_some();
+        let hint = match query.like {
+            Some(_) => LIKE_HINT,
+            None => self.hint(),
+        };
         self.field.update(cx, |field, cx| {
             field.put(&query.text);
-            field.set_hint(if like { LIKE_HINT } else { HINT });
+            field.set_hint(hint);
             cx.notify();
         });
+    }
+
+    fn hint(&self) -> &'static str {
+        match self.sights.scenes {
+            Some(_) => DESCRIBE_HINT,
+            None => HINT,
+        }
     }
 
     /// Goes to the search before "More like this", or closes the search.
@@ -184,6 +226,7 @@ impl Browser {
             .read(cx)
             .text()
             .clone_into(&mut search.query.text);
+        search.query.unsure &= !changed;
         search.changed |= changed;
         search.asked = Some(Instant::now());
         search.number = self.engine.search(search.query.clone());
@@ -225,29 +268,286 @@ impl Browser {
         window.focus(&self.field.focus_handle(cx), cx);
     }
 
-    // Images that look alike.
-
     pub(super) fn set_sights(&mut self, sights: Sights, cx: &mut Context<Self>) {
         let old = std::mem::replace(&mut self.sights, sights);
+        self.deleted &= sights.scenes.is_none();
         let Some(search) = &self.search else {
             return;
         };
-        let done = |progress: Option<Progress>| progress.is_some_and(|p| p.done == p.total);
-        let uses = match search.query.like {
+        let waited = search.asked.is_none_or(|at| at.elapsed() >= NEW_RESULTS);
+        let done = |progress: Option<Progress>| progress.is_none_or(|p| p.done == p.total);
+        let is_new = |old, new| old != new && (waited || done(new));
+        let asks = match search.query.like {
             Some(_) if sights.alike.is_none() => {
                 // The user turned it off.
                 self.filter(|query| query.like = None, cx);
-                return self.field.update(cx, |field, _| field.set_hint(HINT));
+                true
             }
-            Some(_) => (old.alike, sights.alike),
-            None if search.query.has_words() => (old.words, sights.words),
-            None => return,
+            Some(_) => is_new(old.alike, sights.alike),
+            None => {
+                let ready = old.model.step != sights.model.step;
+                let scenes = ready || is_new(old.scenes, sights.scenes);
+                search.query.has_words() && (scenes || is_new(old.words, sights.words))
+            }
         };
-        let waited = search.asked.is_none_or(|at| at.elapsed() >= NEW_RESULTS);
-        if uses.0 != uses.1 && (waited || done(uses.1) || uses.1.is_none()) {
+        let search = self.search.as_ref();
+        if search.is_some_and(|search| search.query.like.is_none()) {
+            let hint = self.hint();
+            self.field.update(cx, |field, _| field.set_hint(hint));
+        }
+        if asks {
             self.ask_search(false, cx);
         }
     }
+
+    // What the images show.
+
+    /// The model must be in the memory while the user searches, and only then.
+    pub(super) fn warm_search(&mut self) {
+        let ready = self.sights.scenes.is_some() && self.sights.model.step == Step::Ready;
+        let warm = ready && self.search.is_some();
+        if warm != self.warm {
+            self.warm = warm;
+            match warm {
+                true => self.engine.warm_search(),
+                false => self.engine.cool_search(),
+            }
+        }
+    }
+
+    /// True when the words can describe an image, but the option is off.
+    fn offers(&self) -> bool {
+        let query = self.search.as_ref().map(|search| &search.query);
+        self.engine.has_describer()
+            && self.sights.scenes.is_none()
+            && query.is_some_and(|query| query.description().is_some())
+    }
+
+    /// The parts between the blocks, with the number of the block below.
+    fn heads(&self) -> Vec<(Head, usize)> {
+        let Some(search) = &self.search else {
+            return Vec::new();
+        };
+        let total = search.results.places.len();
+        let heads = match search.results.groups {
+            Some(groups) => {
+                let shows = (groups.shows > 0).then_some((Head::Shows, groups.words));
+                let start = groups.words + groups.shows;
+                let unsure = (groups.unsure > 0).then_some((Head::Unsure, start));
+                let more = (groups.hidden > 0).then_some((Head::More, total));
+                [shows, unsure, more]
+            }
+            None => [self.offers().then_some((Head::Offer, total)), None, None],
+        };
+        let heads = heads.into_iter().flatten();
+        heads.filter(|_| total > 0).collect()
+    }
+
+    pub(super) fn bands(&self) -> Bands {
+        let mut bands = Bands::NONE;
+        for (head, start) in self.heads() {
+            bands.push(start, head.height());
+        }
+        bands
+    }
+
+    /// The parts between the blocks, when the grid is at `top`.
+    pub(super) fn titles(
+        &self,
+        top: f32,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let tops = self.grid.band_tops(self.list().len());
+        let heads = self.heads().into_iter().zip(tops);
+        let heads = heads.map(|((head, _), at)| {
+            let content = match head {
+                Head::Shows | Head::Unsure => {
+                    let title = self.title(Some(head), theme);
+                    title.into_any_element()
+                }
+                Head::More => button("show-unsure", "Show less certain results", theme)
+                    .debug_selector(|| "show-unsure".into())
+                    .on_click(cx.listener(|this, _, _, cx| this.show_unsure(cx)))
+                    .into_any_element(),
+                Head::Offer => self.offer(theme, cx).into_any_element(),
+            };
+            div()
+                .absolute()
+                .top(px(at - top))
+                .left(px(MARGIN))
+                .right(px(MARGIN))
+                .h(px(head.height()))
+                .flex()
+                .items_center()
+                .text_size(px(13.0))
+                .child(content)
+                .into_any_element()
+        });
+        heads.collect()
+    }
+
+    /// The name of a group and its number of blocks. The first group has the
+    /// blocks with the words.
+    fn title(&self, head: Option<Head>, theme: &Theme) -> gpui::Div {
+        let search = self.search.as_ref();
+        let groups = search.and_then(|search| search.results.groups);
+        let groups = groups.unwrap_or_default();
+        let (name, count) = match head {
+            Some(Head::Shows) => {
+                let text = search.and_then(|search| search.query.description());
+                let text = text.unwrap_or_default();
+                (format!("Looks like “{text}”"), groups.shows)
+            }
+            Some(_) => ("Less certain".into(), groups.unsure),
+            None => ("With these words".into(), groups.words),
+        };
+        let line = div().min_w_0().flex().gap(px(10.0));
+        if count == 0 {
+            return line.child(NO_WORDS);
+        }
+        let name = div()
+            .min_w_0()
+            .truncate()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.text)
+            .child(SharedString::from(name));
+        let number = div().flex_none().text_color(theme.text_muted);
+        let number = number.child(plural(count, "block"));
+        line.child(name).child(number)
+    }
+
+    /// The title of the group that is at the top now.
+    fn title_now(&self, theme: &Theme) -> gpui::Div {
+        let top = self.scroll_top();
+        let tops = self.grid.band_tops(self.list().len());
+        let passed = self.heads().into_iter().zip(tops);
+        let passed = passed.take_while(|((head, _), at)| *head != Head::More && *at < top);
+        self.title(passed.last().map(|((head, _), _)| head), theme)
+    }
+
+    fn show_unsure(&mut self, cx: &mut Context<Self>) {
+        if let Some(search) = &mut self.search {
+            search.query.unsure = true;
+            self.ask_search(false, cx);
+        }
+    }
+
+    /// The results in groups. Only the visible rows are in the window.
+    pub(super) fn groups(
+        &mut self,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        self.missing = 0;
+        let (grid, total) = (self.grid, self.list().len());
+        let (mut item, end) = (self.visible.start, self.visible.end);
+        let mut rows = Vec::new();
+        while item < end {
+            let cells = grid.row_with(item, total);
+            item = cells.end;
+            let top = grid.top_of(cells.start, total);
+            let row = self.row(cells, theme, window, cx);
+            rows.push(row.absolute().top(px(top)).left_0().w_full());
+        }
+        if self.thumbs.is_waiting() {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
+        let content = div()
+            .relative()
+            .w_full()
+            .h(px(grid.height(total)))
+            .children(rows)
+            .children(self.titles(0.0, theme, cx));
+        div()
+            .id("groups")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll.0.borrow().base_handle)
+            .child(content)
+    }
+
+    /// Says that Ashlar can look for what the images show.
+    fn offer(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (text, back) = (theme.text, theme.background);
+        let turn_on = div()
+            .id("describe")
+            .debug_selector(|| "describe".into())
+            .flex_none()
+            .px_3()
+            .py_1()
+            .bg(text)
+            .text_color(back)
+            .cursor_pointer()
+            .hover(|style| style.opacity(0.85))
+            .on_click(cx.listener(|this, _, window, cx| this.ask_for_model(window, cx)))
+            .child("Turn on…");
+        let words = div()
+            .flex_1()
+            .min_w_0()
+            .child(
+                div()
+                    .text_size(px(14.0))
+                    .child("Search for what your images show?"),
+            )
+            .child(div().truncate().text_color(theme.text_muted).child(
+                "Describe an image, and Ashlar finds it, also when the block has no words.",
+            ));
+        div()
+            .debug_selector(|| "offer".into())
+            .w_full()
+            .px_4()
+            .py_3()
+            .flex()
+            .items_center()
+            .gap_4()
+            .border_1()
+            .border_color(theme.line)
+            .child(words)
+            .child(turn_on)
+    }
+
+    /// Nothing downloads before the answer to this question.
+    fn ask_for_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let size = megabytes(self.engine.model_bytes());
+        let detail = format!(
+            "Ashlar downloads a small AI model once ({size} MB). Then it looks at each of your \
+             images on this computer. This can take some minutes, but you can search during that \
+             time.\n\n\
+             Your images do not leave this computer. If you turn this off in the settings, Ashlar \
+             deletes the model and what it found."
+        );
+        let yes = format!("Download {size} MB");
+        let answer = window.prompt(
+            PromptLevel::Info,
+            "Find images by description?",
+            Some(&detail),
+            &[yes.as_str(), "Not Now"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await == Ok(0) {
+                let _ = this.update(cx, |this, cx| {
+                    this.engine.set_sight(Sight::Scenes, true);
+                    let sights = Sights {
+                        scenes: Some(Progress::default()),
+                        model: Model {
+                            step: Step::Loads,
+                            total: this.engine.model_bytes(),
+                            ..Model::default()
+                        },
+                        ..this.sights
+                    };
+                    this.set_sights(sights, cx);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    // Images that look alike.
 
     /// True when the option for similar images is on.
     pub fn finds_similar(&self) -> bool {
@@ -409,9 +709,8 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let step = columns + rows * self.grid.columns as isize;
         let in_field = self.field.focus_handle(cx).is_focused(window);
-        let first = self.visible.start;
+        let (first, grid) = (self.visible.start, self.grid);
         let Some(search) = &mut self.search else {
             return;
         };
@@ -420,7 +719,8 @@ impl Browser {
             return;
         }
         let next = match search.cursor {
-            Some(cursor) if !in_field => cursor.checked_add_signed(step),
+            Some(cursor) if !in_field && rows == 0 => cursor.checked_add_signed(columns),
+            Some(cursor) if !in_field => grid.below(cursor, rows, count),
             Some(cursor) if search.with_keys => Some(cursor),
             // The grid has the keys after a click or a scroll.
             _ => Some(first),
@@ -432,19 +732,9 @@ impl Browser {
             }
             return;
         };
-        // From the last full row, the key goes to the last block.
-        let last_row = self.grid.row_of(count - 1);
-        let next = if next < count {
-            next
-        } else if rows > 0
-            && search
-                .cursor
-                .is_some_and(|c| self.grid.row_of(c) < last_row)
-        {
-            count - 1
-        } else {
+        if next >= count {
             return;
-        };
+        }
         (search.cursor, search.with_keys) = (Some(next), true);
         window.focus(&self.focus, cx);
         self.reveal(next);
@@ -565,7 +855,8 @@ impl Browser {
             .hover(move |style| style.text_color(text))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.filter(|query| query.like = None, cx);
-                this.field.update(cx, |field, _| field.set_hint(HINT));
+                let hint = this.hint();
+                this.field.update(cx, |field, _| field.set_hint(hint));
             }))
             .child("×");
         let mark = div()
@@ -714,6 +1005,12 @@ impl Browser {
             .child(div().flex_1())
             .child(div().flex_none().flex().gap(px(2.0)).children(colors));
         let right = self.message.clone().unwrap_or(search.order().into());
+        let has_groups = search.results.groups.is_some() && !self.list().is_empty();
+        let left = match count(search) {
+            Some(_) if has_groups => Some(self.title_now(theme)),
+            None if search.answered && self.offers() => Some(div().child(NO_WORDS)),
+            text => text.map(|text| div().child(text)),
+        };
         let count = div()
             .h(px(COUNT))
             .flex_none()
@@ -721,7 +1018,7 @@ impl Browser {
             .flex()
             .gap_4()
             .text_color(theme.text_muted)
-            .children(count(search).map(|text| div().flex_none().child(text)))
+            .children(left.map(|left| left.max_w(relative(0.6)).flex_none()))
             .children(self.not_all(search, theme))
             .child(div().flex_1())
             .child(div().flex_none().child(right));
@@ -745,19 +1042,33 @@ impl Browser {
     /// The search does not know all images or all blocks.
     fn not_all(&self, search: &Search, theme: &Theme) -> Option<impl IntoElement + use<>> {
         let query = &search.query;
+        let words = query.has_words();
+        let is_new = |looks: &Progress| looks.done < looks.total;
         let looks = match query.like {
-            Some(_) => self.sights.alike,
-            None => self.sights.words.filter(|_| query.has_words()),
+            Some(_) => self.sights.alike.filter(is_new),
+            None if !words => None,
+            None => {
+                let scenes = self.sights.scenes.filter(is_new);
+                scenes.or(self.sights.words.filter(is_new))
+            }
         };
-        let looks = looks.filter(|looks| looks.done < looks.total);
-        let looks = looks.map(|Progress { done, total }| {
-            let pause = if self.sights.paused {
-                "The work has a pause. "
-            } else {
-                ""
-            };
-            format!("{pause}Ashlar looked at {done} of {total} images.")
-        });
+        let model = self.sights.model;
+        let looks = match (looks, model.step) {
+            (_, Step::Loads) if words && query.like.is_none() => {
+                let (done, total) = (megabytes(model.done), megabytes(model.total));
+                Some(format!("Ashlar downloads the model: {done} of {total} MB."))
+            }
+            (_, Step::NoConnection | Step::NoSpace(_) | Step::Broken) if words => {
+                Some("The model for descriptions did not arrive.".into())
+            }
+            (Some(Progress { done, total }), _) if self.sights.paused => Some(format!(
+                "The work has a pause. Ashlar looked at {done} of {total} images."
+            )),
+            (Some(Progress { done, total }), _) => Some(format!(
+                "Ashlar looked at {done} of {total} images. More results can come."
+            )),
+            (None, _) => None,
+        };
         let text = match &self.sync {
             _ if looks.is_some() => looks.as_deref().unwrap_or_default(),
             SyncState::Off => "Only in what you opened before. The offline copy has all.",
@@ -782,11 +1093,19 @@ impl Browser {
     /// In place of the grid, when no block matches.
     pub(super) fn no_results(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let search = self.search.as_ref().filter(|search| search.answered)?;
+        if self.offers() {
+            let offer = div().absolute().top_0().left_0().w_full().px(px(MARGIN));
+            let offer = offer.h(px(OFFER)).flex().items_center();
+            let offer = offer.text_size(px(13.0)).child(self.offer(theme, cx));
+            return Some(offer.into_any_element());
+        }
         let all = search.query.is_empty();
         let text = if all {
             "The blocks of your channels are not on this computer"
         } else if search.query.like.is_some() {
             "No other image looks like this"
+        } else if search.results.groups.is_some() {
+            "No block has these words, and no image looks like this"
         } else {
             "No block has all of this"
         };
@@ -899,14 +1218,8 @@ impl Browser {
 
 fn count(search: &Search) -> Option<String> {
     let (blocks, channels) = (search.results.places.len(), search.results.channels);
-    let ending = |count: usize| if count == 1 { "" } else { "s" };
-    (blocks > 0).then(|| {
-        format!(
-            "{blocks} block{} in {channels} channel{}",
-            ending(blocks),
-            ending(channels)
-        )
-    })
+    let (blocks_text, channels) = (plural(blocks, "block"), plural(channels, "channel"));
+    (blocks > 0).then(|| format!("{blocks_text} in {channels}"))
 }
 
 fn dot(visibility: ashlar_core::Visibility, theme: &Theme) -> gpui::Div {
@@ -960,6 +1273,7 @@ fn tip(text: String) -> impl Fn(&mut Window, &mut App) -> AnyView {
 mod tests {
     use super::super::tests::*;
     use super::*;
+    use ashlar_core::Groups;
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
 
     const SEARCH: &str = if cfg!(target_os = "macos") {
@@ -970,6 +1284,15 @@ mod tests {
 
     /// The results with these blocks, for the last search.
     fn answer(browser: &Entity<Browser>, ids: Range<u64>, cx: &mut VisualTestContext) {
+        answer_with(browser, ids, None, cx);
+    }
+
+    fn answer_with(
+        browser: &Entity<Browser>,
+        ids: Range<u64>,
+        groups: Option<Groups>,
+        cx: &mut VisualTestContext,
+    ) {
         let number = browser.read_with(cx, |b, _| b.search.as_ref().unwrap().number);
         let place = |id: u64| Place {
             kind: Type::Gif,
@@ -984,6 +1307,7 @@ mod tests {
             list: ChannelState::of(ids.clone().map(block).collect()),
             places: ids.map(place).collect(),
             channels: 3,
+            groups,
         };
         give(browser, Event::Results { number, results }, cx);
     }
@@ -1068,6 +1392,136 @@ mod tests {
     }
 
     #[gpui::test]
+    fn each_group_of_the_results_has_a_title(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        sign_in(&browser, cx);
+        cx.simulate_keystrokes(SEARCH);
+        cx.simulate_input("red gate");
+        let groups = Groups {
+            words: 1,
+            shows: 2,
+            unsure: 0,
+            hidden: 9,
+        };
+        answer_with(&browser, 0..3, Some(groups), cx);
+        let place = |index: usize, cx: &mut VisualTestContext| {
+            let name = ["result-channel-0", "result-channel-1", "result-channel-2"][index];
+            let bounds = cx.debug_bounds(name).unwrap();
+            (bounds.center().x.as_f32(), bounds.center().y.as_f32())
+        };
+        let [first, second, third] = [0, 1, 2].map(|index| place(index, cx));
+        let row = browser.read_with(cx, |b, _| b.row_height());
+        assert!((second.1 - first.1 - row - TITLE).abs() < 1.0, "{second:?}");
+        assert!((second.0 - first.0).abs() < 1.0 && third.0 > second.0);
+        assert_eq!(third.1, second.1);
+
+        // The keys go from one group to the next one.
+        cx.simulate_keystrokes("down down right");
+        assert_eq!(cursor(&browser, cx), Some(2));
+        cx.simulate_keystrokes("up");
+        assert_eq!(cursor(&browser, cx), Some(0));
+
+        // A zoom starts from the same places.
+        browser.update(cx, |b, cx| b.zoom_step(-1, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("moving").is_some());
+        let top = browser.read_with(cx, |b, _| b.scroll_top());
+        assert_eq!((place(0, cx).1, top), (first.1, 0.0));
+        wait_for_zoom(&browser, cx);
+
+        press("show-unsure", cx);
+        assert!(query(&browser, cx).unwrap().unsure);
+        let all = Groups {
+            unsure: 9,
+            hidden: 0,
+            ..groups
+        };
+        answer_with(&browser, 0..12, Some(all), cx);
+        assert!(cx.debug_bounds("show-unsure").is_none());
+        // Another text starts again with the certain ones.
+        cx.simulate_keystrokes(SEARCH);
+        cx.simulate_input("x");
+        assert!(!query(&browser, cx).unwrap().unsure);
+    }
+
+    struct NoModel;
+
+    impl ashlar_core::Describer for NoModel {
+        fn version(&self) -> u32 {
+            1
+        }
+        fn files(&self) -> &'static [ashlar_core::ModelFile] {
+            &[ashlar_core::ModelFile {
+                path: "a",
+                bytes: 197_000_000,
+                sha256: "",
+            }]
+        }
+        fn image(&self, _: &std::path::Path, _: &[u8]) -> Result<Vec<f32>, String> {
+            Err("no model".into())
+        }
+        fn text(&self, _: &std::path::Path, _: &[i32; 64]) -> Result<Vec<f32>, String> {
+            Err("no model".into())
+        }
+    }
+
+    #[gpui::test]
+    fn a_search_with_words_offers_the_descriptions(cx: &mut TestAppContext) {
+        let (browser, cx) = window_of(|config| config.describer = Some(Box::new(NoModel)), cx);
+        sign_in(&browser, cx);
+        let is_on =
+            |cx: &mut VisualTestContext| browser.read_with(cx, |b, _| b.sights.scenes.is_some());
+        cx.simulate_keystrokes(SEARCH);
+        answer(&browser, 0..3, cx);
+        assert!(cx.debug_bounds("offer").is_none());
+        // Without a result, and below some results.
+        cx.simulate_input("red gate");
+        answer(&browser, 0..0, cx);
+        assert!(cx.debug_bounds("offer").is_some());
+        answer(&browser, 0..3, cx);
+        let offer = cx.debug_bounds("offer").unwrap();
+        assert!(offer.top() > cx.debug_bounds("result-channel-0").unwrap().bottom());
+
+        press("describe", cx);
+        cx.simulate_prompt_answer("Not Now");
+        cx.run_until_parked();
+        assert!(!is_on(cx));
+        press("describe", cx);
+        cx.simulate_prompt_answer("Download 197 MB");
+        cx.run_until_parked();
+        assert!(is_on(cx));
+        assert!(cx.debug_bounds("offer").is_none());
+        assert!(cx.debug_bounds("not-all").is_some());
+
+        // The settings show the state of the model.
+        cx.dispatch_action(OpenSettings);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("stop-scenes").is_some());
+        let model = |step| Model {
+            step,
+            done: 86_000_000,
+            total: 197_000_000,
+        };
+        let give_state = |step, done, cx: &mut VisualTestContext| {
+            let sights = Sights {
+                scenes: Some(Progress { done, total: 9 }),
+                model: model(step),
+                ..Sights::default()
+            };
+            give(&browser, Event::Sights(sights), cx);
+        };
+        for step in [Step::NoConnection, Step::NoSpace(5), Step::Broken] {
+            give_state(step, 0, cx);
+            assert!(cx.debug_bounds("fetch-model").is_some(), "{step:?}");
+        }
+        give_state(Step::Ready, 3, cx);
+        assert!(cx.debug_bounds("pause-scenes").is_some());
+        give_state(Step::Ready, 9, cx);
+        assert!(cx.debug_bounds("pause-scenes").is_none());
+        assert!(cx.debug_bounds("scenes").is_some());
+    }
+
+    #[gpui::test]
     fn late_results_do_not_show(cx: &mut TestAppContext) {
         let (browser, cx) = window(cx);
         sign_in(&browser, cx);
@@ -1104,7 +1558,7 @@ mod tests {
             channel: None,
             shape: Some(Shape::Tall),
             color: Some(Color::Blue),
-            like: None,
+            ..Query::default()
         };
         assert_eq!(query(&browser, cx).unwrap(), all);
         // The same buttons turn the filters off.

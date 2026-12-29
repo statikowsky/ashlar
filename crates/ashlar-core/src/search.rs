@@ -18,7 +18,7 @@ use crate::links;
 use crate::model::{Item, Kind, Visibility};
 use crate::originals::{self, Media};
 use crate::queue::Job;
-use crate::sight::{Eyes, Print, Sight};
+use crate::sight::{Print, Sight, Versions};
 use crate::store::{Store, Version};
 use crate::thumbs::ThumbKey;
 
@@ -29,6 +29,18 @@ const ENOUGH: u8 = 20;
 /// the others. 0.4 kept 45 % of the others.
 const ALIKE: f32 = 0.55;
 const MOST_ALIKE: usize = 200;
+/// A description finds something for sure if the best image has this likeness.
+/// A short text has smaller numbers than a long one, so the best image tells
+/// where the limit is: the other ones must be near it. In a test with 627
+/// public images, 96 % of the images with a long description were near, and
+/// 56 % of those with one word. Of the texts without an image, 10 % found one.
+const SHOWS: f32 = 0.145;
+const NEAR: f32 = 0.025;
+/// With less than this, an image shows something else for sure.
+const COULD_SHOW: f32 = 0.12;
+const MOST_UNSURE: usize = 60;
+/// Less text than this describes nothing: the user still writes.
+const DESCRIPTION: usize = 3;
 /// A shorter word matches only at the start of another word.
 const INSIDE: usize = 3;
 
@@ -44,6 +56,8 @@ pub struct Query {
     pub color: Option<Color>,
     /// Images that look like the image of this block.
     pub like: Option<Arc<Item>>,
+    /// Also show the images that are less certain.
+    pub unsure: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +87,21 @@ pub struct Results {
     pub places: Vec<Place>,
     /// The number of channels that have them.
     pub channels: usize,
+    /// When the search looked at what the images show.
+    pub groups: Option<Groups>,
+}
+
+/// The number of blocks in each part of the results, from the top down.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Groups {
+    /// The blocks with the words.
+    pub words: usize,
+    /// The other images that show it.
+    pub shows: usize,
+    /// The images that are less certain, if they are in the list.
+    pub unsure: usize,
+    /// The less certain images that are not in the list.
+    pub hidden: usize,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -97,6 +126,19 @@ impl Query {
     pub fn has_words(&self) -> bool {
         let word = |part: &Part| !part.not && matches!(part.test, Test::Word(_));
         self.parts().iter().any(word)
+    }
+
+    /// The words of the query as one text, for the model.
+    pub fn description(&self) -> Option<String> {
+        let words = self.parts().into_iter().filter_map(|part| match part {
+            Part {
+                test: Test::Word(word),
+                not: false,
+            } => Some(word),
+            _ => None,
+        });
+        let text = words.collect::<Vec<_>>().join(" ");
+        (self.like.is_none() && text.chars().count() >= DESCRIPTION).then_some(text)
     }
 
     pub fn has_color(&self) -> bool {
@@ -563,16 +605,26 @@ pub(crate) struct Index {
     has_sights: bool,
     /// `None` is an image that the system cannot read.
     prints: HashMap<ThumbKey, Option<Print>>,
+    /// What the images show, in the numbers of the model.
+    scenes: HashMap<ThumbKey, Option<Print>>,
     words: HashMap<ThumbKey, String>,
 }
 
 impl Index {
-    pub(crate) fn print(&self, key: ThumbKey) -> Option<Option<Print>> {
-        self.prints.get(&key).cloned()
+    pub(crate) fn print(&self, sight: Sight, key: ThumbKey) -> Option<Option<Print>> {
+        match sight {
+            Sight::Scenes => self.scenes.get(&key).cloned(),
+            Sight::Alike => self.prints.get(&key).cloned(),
+            Sight::Words => None,
+        }
     }
 
-    pub(crate) fn put_print(&mut self, key: ThumbKey, print: Option<Print>) {
-        self.prints.insert(key, print);
+    pub(crate) fn put_print(&mut self, sight: Sight, key: ThumbKey, print: Option<Print>) {
+        match sight {
+            Sight::Scenes => self.scenes.insert(key, print),
+            Sight::Alike => self.prints.insert(key, print),
+            Sight::Words => None,
+        };
     }
 
     pub(crate) fn put_words(&mut self, key: ThumbKey, words: &str) {
@@ -581,6 +633,7 @@ impl Index {
 
     pub(crate) fn knows(&self, sight: Sight, key: ThumbKey) -> bool {
         match sight {
+            Sight::Scenes => self.scenes.contains_key(&key),
             Sight::Alike => self.prints.contains_key(&key),
             Sight::Words => self.words.contains_key(&key),
         }
@@ -588,6 +641,7 @@ impl Index {
 
     pub(crate) fn forget(&mut self, sight: Sight) {
         match sight {
+            Sight::Scenes => self.scenes.clear(),
             Sight::Alike => self.prints.clear(),
             Sight::Words => self.words.clear(),
         }
@@ -596,11 +650,10 @@ impl Index {
     /// Forgets the images that are not in `keep`, and gives them.
     pub(crate) fn forget_others(&mut self, keep: &HashSet<ThumbKey>) -> HashSet<ThumbKey> {
         let old = |key: &ThumbKey| !keep.contains(key);
-        let mut others: HashSet<_> = self
-            .prints
-            .extract_if(|key, _| old(key))
-            .map(|(key, _)| key)
-            .collect();
+        let mut others = HashSet::new();
+        for prints in [&mut self.prints, &mut self.scenes] {
+            others.extend(prints.extract_if(|key, _| old(key)).map(|(key, _)| key));
+        }
         others.extend(self.words.extract_if(|key, _| old(key)).map(|(key, _)| key));
         others
     }
@@ -614,16 +667,17 @@ impl Index {
         images.filter(|image| known.insert(*image)).collect()
     }
 
-    /// Reads the pages that changed. With `eyes`, the first call also reads
-    /// what the system found in the images.
-    pub(crate) fn refresh(
-        &mut self,
-        store: &Store,
-        eyes: Option<&dyn Eyes>,
-    ) -> rusqlite::Result<()> {
-        if let Some(eyes) = eyes.filter(|_| !self.has_sights) {
-            for (key, print) in store.prints(eyes.version())? {
-                self.put_print(key, Print::from_bytes(&print));
+    /// Reads the pages that changed. The first call also reads what the
+    /// system found in the images.
+    pub(crate) fn refresh(&mut self, store: &Store, versions: Versions) -> rusqlite::Result<()> {
+        if !self.has_sights {
+            for sight in Sight::ALL {
+                let Some(version) = versions.of(sight) else {
+                    continue;
+                };
+                for (key, print) in store.prints(sight, version)? {
+                    self.put_print(sight, key, Print::from_bytes(&print));
+                }
             }
             for (key, words) in store.words()? {
                 self.put_words(key, &words);
@@ -666,8 +720,14 @@ impl Index {
         Ok(())
     }
 
-    /// `like` is the print of the image in the query.
-    pub(crate) fn find(&self, query: &Query, like: Option<&Print>) -> Results {
+    /// `like` is the print of the image in the query. `scene` has the numbers
+    /// of its words, if the search must look at what the images show.
+    pub(crate) fn find(
+        &self,
+        query: &Query,
+        like: Option<&Print>,
+        scene: Option<&Print>,
+    ) -> Results {
         let parts = query.parts();
         let itself = query.like.as_ref().and_then(|item| item.thumb.as_ref());
         let itself = itself.map(|thumb| ThumbKey::new(&thumb.url));
@@ -702,32 +762,134 @@ impl Index {
         if query.like.is_some() {
             found.truncate(MOST_ALIKE);
         }
-        let mut channels = HashSet::new();
-        // A block can be in more than one channel, but it shows once.
-        let mut known: HashMap<u64, usize> = HashMap::with_capacity(found.len());
-        let (mut list, mut places) = (Vec::new(), Vec::<Place>::new());
+        let mut shown = Shown::default();
         for (_, entry, channel, page) in found {
-            channels.insert(&channel.slug);
-            if let Some(&index) = known.get(&entry.item.id) {
-                let place = &mut places[index];
-                place.others += usize::from(place.slug != channel.slug);
-                continue;
-            }
-            known.insert(entry.item.id, places.len());
-            list.push(entry.item.clone());
-            places.push(Place {
-                kind: entry.kind,
-                slug: channel.slug.clone(),
-                page,
-                channel: channel.title.clone(),
-                visibility: channel.visibility,
-                others: 0,
-            });
+            shown.put(entry, channel, page);
         }
+        let groups = scene.map(|scene| {
+            let words = shown.places.len();
+            let (mut scenes, best) = self.scenes_like(scene, &parts);
+            let limit = if best >= SHOWS { best - NEAR } else { f32::MAX };
+            let sure = scenes.partition_point(|(likeness, ..)| *likeness >= limit);
+            let unsure = scenes.split_off(sure);
+            for (_, entry, channel, page) in scenes {
+                shown.put_in_group(words, MOST_ALIKE, entry, channel, page);
+            }
+            let shows = shown.places.len() - words;
+            // Without a better result, the weak ones are of use.
+            let (mut less, mut hidden) = (0, 0);
+            if query.unsure || shown.places.is_empty() {
+                for (_, entry, channel, page) in unsure {
+                    shown.put_in_group(words + shows, MOST_UNSURE, entry, channel, page);
+                }
+                less = shown.places.len() - words - shows;
+            } else {
+                let ids = unsure.iter().map(|(_, entry, ..)| entry.item.id);
+                let new = ids.filter(|id| !shown.known.contains_key(id));
+                hidden = new.collect::<HashSet<_>>().len().min(MOST_UNSURE);
+            }
+            Groups {
+                words,
+                shows,
+                unsure: less,
+                hidden,
+            }
+        });
         Results {
-            list: ChannelState::of(list),
-            places,
-            channels: channels.len(),
+            list: ChannelState::of(shown.list),
+            places: shown.places,
+            channels: shown.channels.len(),
+            groups,
+        }
+    }
+
+    /// The images that can show the text with these numbers, the best one
+    /// first. The words do not count here, but all filters do. The second
+    /// result is the best likeness, also of images that do not pass a filter.
+    fn scenes_like(&self, scene: &Print, parts: &[Part]) -> (Vec<Scene<'_>>, f32) {
+        let word = |part: &&Part| matches!(part.test, Test::Word(_)) && !part.not;
+        let filters: Vec<&Part> = parts.iter().filter(|part| !word(part)).collect();
+        let (mut found, mut best) = (Vec::new(), 0.0f32);
+        for channel in &self.channels {
+            for page in &channel.pages {
+                for entry in &page.entries {
+                    let Some(image) = entry.image else { continue };
+                    let Some(Some(print)) = self.scenes.get(&image) else {
+                        continue;
+                    };
+                    let likeness = print.alike(scene);
+                    best = best.max(likeness);
+                    if likeness < COULD_SHOW {
+                        continue;
+                    }
+                    let seen = self.words.get(&image).map_or("", String::as_str);
+                    let fits = |part: &&Part| entry.fits(&part.test, channel, seen) != part.not;
+                    if filters.iter().all(fits) {
+                        found.push((likeness, entry, channel, page.number));
+                    }
+                }
+            }
+        }
+        found.sort_unstable_by(|a, b| {
+            let newest = |entry: &Entry| (entry.added, entry.item.id);
+            b.0.total_cmp(&a.0)
+                .then_with(|| newest(b.1).cmp(&newest(a.1)))
+        });
+        (found, best)
+    }
+}
+
+/// The likeness of an image to a text, its block, its channel and its page.
+type Scene<'a> = (f32, &'a Entry, &'a Channel, u32);
+
+/// The blocks for the grid.
+#[derive(Default)]
+struct Shown<'a> {
+    list: Vec<Arc<Item>>,
+    places: Vec<Place>,
+    channels: HashSet<&'a Arc<str>>,
+    /// The place of each block. It can be in more than one channel, but it
+    /// shows once.
+    known: HashMap<u64, usize>,
+}
+
+impl<'a> Shown<'a> {
+    fn put(&mut self, entry: &Entry, channel: &'a Channel, page: u32) {
+        self.channels.insert(&channel.slug);
+        if let Some(&index) = self.known.get(&entry.item.id) {
+            let place = &mut self.places[index];
+            place.others += usize::from(place.slug != channel.slug);
+            return;
+        }
+        self.known.insert(entry.item.id, self.places.len());
+        self.list.push(entry.item.clone());
+        self.places.push(Place {
+            kind: entry.kind,
+            slug: channel.slug.clone(),
+            page,
+            channel: channel.title.clone(),
+            visibility: channel.visibility,
+            others: 0,
+        });
+    }
+
+    /// The same for a group that starts at `start` and has at most `most`
+    /// blocks. A block from a group before it does not show again.
+    fn put_in_group(
+        &mut self,
+        start: usize,
+        most: usize,
+        entry: &Entry,
+        channel: &'a Channel,
+        page: u32,
+    ) {
+        let place = self.known.get(&entry.item.id);
+        let shows = match place {
+            Some(place) => *place >= start,
+            None => self.places.len() - start < most,
+        };
+        if shows {
+            self.put(entry, channel, page);
         }
     }
 }
@@ -778,12 +940,19 @@ impl Shared {
     pub(crate) fn work_on_searches(&self) {
         loop {
             let SearchJob { number, query } = self.searches.next(0);
-            if let Err(error) = self.index().refresh(&self.store, self.eyes.as_deref()) {
+            if let Err(error) = self.index().refresh(&self.store, self.versions()) {
                 eprintln!("ashlar: the search has old data: {error}");
             }
             let like = query.like.as_ref().and_then(|item| item.thumb.as_ref());
             let like = like.and_then(|thumb| self.print_of(&thumb.url));
-            let results = self.index().find(&query, like.as_ref());
+            let text = query.description().filter(|_| self.can_describe_now());
+            if text.is_some() && !self.reader_is_warm() {
+                // The model comes into the memory: first show the words.
+                let results = self.index().find(&query, None, None);
+                (self.sink)(Event::Results { number, results });
+            }
+            let scene = text.and_then(|text| self.describe(&text));
+            let results = self.index().find(&query, like.as_ref(), scene.as_ref());
             self.searches.finish(number);
             (self.sink)(Event::Results { number, results });
         }
@@ -912,12 +1081,12 @@ mod tests {
 
     fn index(store: &Store) -> Index {
         let mut index = Index::default();
-        index.refresh(store, None).unwrap();
+        index.refresh(store, Versions::default()).unwrap();
         index
     }
 
     fn ids(index: &Index, query: &Query) -> Vec<u64> {
-        let list = index.find(query, None).list;
+        let list = index.find(query, None, None).list;
         let items = (0..list.len()).filter_map(|index| list.item(index));
         items.map(|item| item.id).collect()
     }
@@ -944,6 +1113,83 @@ mod tests {
         // Without words, the newest one is first. No channel, and nothing
         // from the channels of other people.
         assert_eq!(find_text(""), [3, 1, 2, 10, 6, 5, 4]);
+    }
+
+    #[test]
+    fn the_images_that_show_it_come_after_the_words() {
+        // The block 11 is the image of the block 1 in another channel.
+        let store = store();
+        let image = |id: u64, title: &str, src: &str| {
+            format!(
+                r#"{{"id":{id},"type":"Image","title":"{title}","image":{{"src":"{src}",
+                    "small":{{"src":"{src}","width":400,"height":200}}}}}}"#
+            )
+        };
+        let images = [
+            image(1, "Dry wall", "one"),
+            image(20, "Best", "best"),
+            image(21, "Good", "good"),
+            image(22, "Weak", "weak"),
+            image(23, "Other", "other"),
+            image(24, "Not seen yet", "new"),
+        ];
+        save(&store, "stone", &images.join(","));
+        save(&store, "walls", &image(20, "Best", "best"));
+        let mut index = index(&store);
+        let print = |numbers: &[f32]| Print::new(numbers);
+        let scenes = [
+            ("one", [0.21, 1.0, 0.0]),
+            ("best", [0.205, 1.0, 0.0]),
+            ("good", [0.197, 1.0, 0.0]),
+            ("weak", [0.14, 1.0, 0.0]),
+            ("other", [0.05, 1.0, 0.0]),
+        ];
+        for (url, numbers) in scenes {
+            index.put_print(Sight::Scenes, ThumbKey::new(url), print(&numbers));
+        }
+        let scene = print(&[1.0, 0.0, 0.0]);
+        let find_with = |scene: &Option<Print>, text: &str, unsure| {
+            let query = Query {
+                text: text.into(),
+                unsure,
+                ..Query::default()
+            };
+            let results = index.find(&query, None, scene.as_ref());
+            let list = &results.list;
+            let ids = (0..list.len()).map(|index| list.item(index).unwrap().id);
+            let groups = results.groups.unwrap();
+            let count = [groups.words, groups.shows, groups.unsure, groups.hidden];
+            let others: Vec<_> = results.places.iter().map(|place| place.others).collect();
+            (ids.collect::<Vec<_>>(), count, others)
+        };
+        let find = |text: &str, unsure| find_with(&scene, text, unsure);
+        // The first one has the word, so it is not in the second group.
+        let (ids, count, others) = find("dry", false);
+        assert_eq!((ids, count), (vec![1, 20, 21], [1, 2, 0, 1]));
+        assert_eq!(others, [0, 1, 0]);
+        assert_eq!(find("dry", true).0, [1, 20, 21, 22]);
+        assert_eq!(find("dry", true).1, [1, 2, 1, 0]);
+        // The filters and the words with "-" are for all groups.
+        assert_eq!(find("dry -good", false).0, [1, 20]);
+        assert_eq!(find("dry in:walls", false).0, [20]);
+        assert_eq!(find("dry type:text", false).0, [] as [u64; 0]);
+        let weak = find("dry -dry -best -good", false);
+        assert_eq!((weak.0, weak.1), (vec![22], [0, 0, 1, 0]));
+
+        // Nothing is certain when the best one is weak.
+        let weak = find_with(&print(&[0.65, 0.0, 0.76]), "dry", false);
+        assert_eq!((weak.0, weak.1), (vec![1], [1, 0, 0, 2]));
+
+        let describes = |text: &str| {
+            let query = Query {
+                text: text.into(),
+                ..Query::default()
+            };
+            query.description()
+        };
+        let text = describes("A Red gate -door type:image \"old wood\" in:stone");
+        assert_eq!(text.as_deref(), Some("a red gate old wood"));
+        assert_eq!((describes("re"), describes("type:image")), (None, None));
     }
 
     #[test]
@@ -1022,7 +1268,7 @@ mod tests {
             text: "cutting".into(),
             ..Query::default()
         };
-        let results = index(&store()).find(&query, None);
+        let results = index(&store()).find(&query, None, None);
         assert_eq!((results.list.len(), results.places.len()), (1, 1));
         assert_eq!(results.channels, 2);
         let hit = &results.places[0];
@@ -1051,7 +1297,7 @@ mod tests {
             "empty",
             r#"{"id":7,"type":"Text","title":"An arch"}"#,
         );
-        index.refresh(&store, None).unwrap();
+        index.refresh(&store, Versions::default()).unwrap();
         assert_eq!(find(&index, "arch"), [7]);
         // The same place has other contents now.
         save(
@@ -1059,11 +1305,11 @@ mod tests {
             "empty",
             r#"{"id":7,"type":"Text","title":"A gate"}"#,
         );
-        index.refresh(&store, None).unwrap();
+        index.refresh(&store, Versions::default()).unwrap();
         assert_eq!(find(&index, "arch"), [] as [u64; 0]);
         assert_eq!(find(&index, "gate"), [7]);
         store.wipe().unwrap();
-        index.refresh(&store, None).unwrap();
+        index.refresh(&store, Versions::default()).unwrap();
         assert_eq!(find(&index, ""), [] as [u64; 0]);
     }
 }

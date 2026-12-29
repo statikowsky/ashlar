@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 
 use ashlar_core::api::Error;
 use ashlar_core::{
-    Block, BlockJob, Config, Engine, Event, Eyes, FileState, Item, Missing, Part, PictureJob,
-    Progress, Query, Sight, Sights, SyncState, ThumbJob, ThumbKey,
+    Block, BlockJob, Config, Describer, Engine, Event, Eyes, FileState, Groups, Item, Missing,
+    Model, ModelFile, Part, PictureJob, Progress, Query, Sight, Sights, Step, SyncState, ThumbJob,
+    ThumbKey,
 };
 
 const TOKEN: &str = "good-token";
@@ -24,6 +25,7 @@ struct Request {
     host: String,
     token: Option<String>,
     etag: Option<String>,
+    range: Option<String>,
 }
 
 struct Server {
@@ -69,14 +71,17 @@ impl Server {
         pace: Duration,
         eyes: Option<Box<dyn Eyes>>,
     ) -> (Engine, Receiver<Event>) {
-        let (sender, events) = channel();
-        let sender = Mutex::new(sender);
-        let config = Config {
-            data: cache.into(),
-            api: format!("{}/v3", self.address),
+        self.start_engine(Config {
             pace,
             eyes,
-        };
+            ..Config::new(cache.into())
+        })
+    }
+
+    fn start_engine(&self, mut config: Config) -> (Engine, Receiver<Event>) {
+        let (sender, events) = channel();
+        let sender = Mutex::new(sender);
+        config.api = format!("{}/v3", self.address);
         let engine = Engine::start(config, move |event| {
             let _ = sender.lock().unwrap().send(event);
         });
@@ -95,6 +100,7 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<Request>>) {
         host: String::new(),
         token: None,
         etag: None,
+        range: None,
     };
     for line in lines.take_while(|line| !line.is_empty()) {
         let Some((name, value)) = line.split_once(": ") else {
@@ -104,11 +110,17 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<Request>>) {
             "host" => request.host = value.into(),
             "authorization" => request.token = Some(value.replace("Bearer ", "")),
             "if-none-match" => request.etag = Some(value.into()),
+            "range" => request.range = Some(value.into()),
             _ => {}
         }
     }
     log.lock().unwrap().push(request.clone());
-    let (status, body) = route(&request);
+    let (mut status, mut body) = route(&request);
+    let range = request.range.as_deref();
+    if let Some(start) = range.and_then(|range| range[6..].strip_suffix('-')) {
+        body.drain(..start.parse::<usize>().unwrap());
+        status = 206;
+    }
     let head = format!(
         "HTTP/1.1 {status} X\r\nETag: \"1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
@@ -123,6 +135,10 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<Request>>) {
         }
         return;
     }
+    // A connection that breaks in the middle of the file.
+    if request.path.starts_with("/cut") {
+        body.truncate(WEIGHT.len() / 2 * usize::from(range.is_none()));
+    }
     let _ = stream.write_all(&body);
 }
 
@@ -132,6 +148,13 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<Request>>) {
 fn route(request: &Request) -> (u16, Vec<u8>) {
     let signed_in = request.token.as_deref() == Some(TOKEN);
     let path = request.path.as_str();
+    match path.split_once("/model/") {
+        Some((_, "words.txt")) => return (200, LIST.into()),
+        Some(("/damaged", _)) => return (200, vec![7; WEIGHT.len()]),
+        Some((_, "image-weight.bin")) => return (200, WEIGHT.to_vec()),
+        Some(_) => return (404, Vec::new()),
+        None => {}
+    }
     if let Some(id) = path.strip_prefix("/original/") {
         return match id {
             "8" => (404, Vec::new()),
@@ -858,7 +881,7 @@ fn the_search_in_images_is_an_option() {
         assert!(find(&engine, &events, "hidden").is_empty());
         let store = ashlar_core::store::Store::open(&dir.path().join("cache.db")).unwrap();
         assert!(store.words().unwrap().is_empty());
-        assert_eq!(store.prints(1).unwrap().len(), 117);
+        assert_eq!(store.prints(Sight::Alike, 1).unwrap().len(), 117);
     }
     // Another version of the system: the old prints are not correct.
     let (engine, events) = start(2);
@@ -870,8 +893,221 @@ fn the_search_in_images_is_an_option() {
         matches!(event, Event::SignedOut).then_some(())
     });
     let store = ashlar_core::store::Store::open(&dir.path().join("cache.db")).unwrap();
-    assert!(store.prints(2).unwrap().is_empty());
+    assert!(store.prints(Sight::Alike, 2).unwrap().is_empty());
     assert!(!store.sight_is_on(Sight::Alike).unwrap());
+}
+
+/// The files of the made-up model.
+const WEIGHT: &[u8] = &{
+    let (mut bytes, mut index) = ([0; 3000], 0);
+    while index < bytes.len() {
+        bytes[index] = (index % 251) as u8;
+        index += 1;
+    }
+    bytes
+};
+/// The numbers before 260 are for the bytes of other letters.
+const RED: i32 = 260;
+const LIST: &str = "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\u{2581}red\n\u{2581}r\n\u{2581}re";
+const FILES: &[ModelFile] = &[
+    ModelFile {
+        path: "words.txt",
+        bytes: LIST.len() as u64,
+        sha256: "2320849ae601cadef961ad733e7ad73c626ce2fa3973324ef2de753b589e0b0a",
+    },
+    ModelFile {
+        path: "image/weight.bin",
+        bytes: WEIGHT.len() as u64,
+        sha256: "e8ca4bf83f56152c01649f88bd7c91b15ae8137d9a709572e04fae55894ea75e",
+    },
+];
+
+/// It knows only "red": the image 20 shows it, the image 21 too, and the
+/// image 22 could show it.
+struct MadeUpDescriber {
+    version: u32,
+    looks: Arc<AtomicU64>,
+}
+
+impl Describer for MadeUpDescriber {
+    fn version(&self) -> u32 {
+        self.version
+    }
+
+    fn files(&self) -> &'static [ModelFile] {
+        FILES
+    }
+
+    fn image(&self, folder: &Path, pixels: &[u8]) -> Result<Vec<f32>, String> {
+        let weight = std::fs::read(folder.join("image/weight.bin"));
+        if weight.map_err(|error| error.to_string())? != WEIGHT {
+            return Err("damaged".into());
+        }
+        self.looks.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(pixels.len(), 448 * 448 * 3);
+        let mut numbers = vec![0.0; 256];
+        numbers[usize::from(pixels[0])] = 1.0;
+        Ok(numbers)
+    }
+
+    fn text(&self, _: &Path, words: &[i32; 64]) -> Result<Vec<f32>, String> {
+        let mut numbers = vec![0.0; 256];
+        let red = words.contains(&RED);
+        (numbers[20], numbers[21], numbers[22], numbers[255]) = match red {
+            true => (0.5, 0.49, 0.13, 0.7),
+            false => (0.0, 0.0, 0.0, 1.0),
+        };
+        Ok(numbers)
+    }
+}
+
+/// The engine with an offline copy, and the model at this address.
+fn with_model(
+    server: &Server,
+    dir: &Path,
+    (version, folder): (u32, &str),
+    looks: &Arc<AtomicU64>,
+) -> (Engine, Receiver<Event>) {
+    let looks = looks.clone();
+    let (engine, events) = server.start_engine(Config {
+        pace: Duration::ZERO,
+        describer: Some(Box::new(MadeUpDescriber { version, looks })),
+        models: format!("{}/{folder}/model", server.address),
+        ..Config::new(dir.into())
+    });
+    engine.sign_in(TOKEN.into());
+    wait_for_channels(&events, 120);
+    engine.set_sync(true);
+    wait_for_sync(&events, |state| matches!(state, SyncState::Done(_)));
+    (engine, events)
+}
+
+fn describe(engine: &Engine, events: &Receiver<Event>, query: Query) -> (Vec<String>, Groups) {
+    let last = engine.search(query);
+    let results = wait(events, |event| match event {
+        // The first one can have only the words.
+        Event::Results { number, results } if number == last && results.groups.is_some() => {
+            Some(results)
+        }
+        _ => None,
+    });
+    let slugs = results.places.iter().map(|place| place.slug.to_string());
+    (slugs.collect(), results.groups.unwrap())
+}
+
+#[test]
+fn a_description_finds_images_with_a_model_from_the_network() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let looks = Arc::new(AtomicU64::new(0));
+    let seen = || looks.swap(0, Ordering::Relaxed);
+    let models = dir.path().join("model");
+    let all = Some(Progress {
+        done: 117,
+        total: 117,
+    });
+    let red = |unsure| Query {
+        text: "red".into(),
+        unsure,
+        ..Query::default()
+    };
+    let total = (WEIGHT.len() + LIST.len()) as u64;
+    {
+        // The connection breaks, and the first half stays.
+        let (engine, events) = with_model(&server, dir.path(), (1, "cut"), &looks);
+        assert!(engine.has_describer() && !engine.has_eyes());
+        assert_eq!((engine.model_bytes(), models.exists()), (total, false));
+        assert!(find(&engine, &events, "red").is_empty());
+        engine.set_sight(Sight::Scenes, true);
+        let stopped = |sights: &Sights| sights.model.step == Step::NoConnection;
+        let sights = wait_for_sights(&events, stopped);
+        assert_eq!(sights.scenes, Some(Progress::default()));
+        assert_eq!(sights.model.total, total);
+        assert_eq!(sights.model.done, total - WEIGHT.len() as u64 / 2);
+        assert!(find(&engine, &events, "red").is_empty());
+        engine.fetch_model();
+        wait_for_sights(&events, |sights| sights.model.step == Step::Loads);
+        wait_for_sights(&events, stopped);
+        assert_eq!(seen(), 0);
+    }
+    {
+        // The next start goes on where it stopped.
+        let (engine, events) = with_model(&server, dir.path(), (1, "good"), &looks);
+        wait_for_sights(&events, |sights| sights.scenes == all);
+        let requests = server.requests("/good/model/");
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].range.as_deref(), Some("bytes=1500-"));
+        assert_eq!((requests[0].token.as_deref(), seen()), (None, 117));
+
+        let (slugs, groups) = describe(&engine, &events, red(false));
+        assert_eq!(slugs, ["c20", "c21"]);
+        let sure = Groups {
+            shows: 2,
+            hidden: 1,
+            ..Groups::default()
+        };
+        assert_eq!(groups, sure);
+        let (slugs, groups) = describe(&engine, &events, red(true));
+        assert_eq!(slugs, ["c20", "c21", "c22"]);
+        assert_eq!((groups.unsure, groups.hidden), (1, 0));
+        // A filter is for both groups, and the weak ones are better than none.
+        let query = Query {
+            text: "red in:\"c 22\"".into(),
+            ..Query::default()
+        };
+        assert_eq!(describe(&engine, &events, query).0, ["c22"]);
+        // "p20" is the name of an image.
+        engine.cool_search();
+        let query = Query {
+            text: "p20.png".into(),
+            ..Query::default()
+        };
+        let (slugs, groups) = describe(&engine, &events, query);
+        assert_eq!((slugs.len(), groups.words, groups.shows), (1, 1, 0));
+    }
+    {
+        // Another version has other files and other numbers.
+        let (engine, events) = with_model(&server, dir.path(), (2, "good"), &looks);
+        wait_for_sights(&events, |sights| sights.scenes == all);
+        assert_eq!((seen(), server.requests("/good/model/").len()), (117, 3));
+        assert!(!models.join("1").exists());
+        // Off deletes the model and the numbers.
+        engine.set_sight(Sight::Scenes, false);
+        let sights = wait_for_sights(&events, |sights| sights.scenes.is_none());
+        assert_eq!(sights.model, Model::default());
+        wait_until(|| !models.exists());
+        assert!(find(&engine, &events, "red").is_empty());
+        let store = ashlar_core::store::Store::open(&dir.path().join("cache.db")).unwrap();
+        assert!(store.prints(Sight::Scenes, 2).unwrap().is_empty());
+        assert!(!store.sight_is_on(Sight::Scenes).unwrap());
+        // On again, and then a sign-out.
+        engine.set_sight(Sight::Scenes, true);
+        wait_for_sights(&events, |sights| sights.scenes == all);
+        engine.sign_out();
+        wait_until(|| !models.exists());
+        assert!(store.prints(Sight::Scenes, 2).unwrap().is_empty());
+    }
+}
+
+fn wait_until(done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < WAIT);
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_damaged_model_does_not_start() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let looks = Arc::new(AtomicU64::new(0));
+    let (engine, events) = with_model(&server, dir.path(), (1, "damaged"), &looks);
+    engine.set_sight(Sight::Scenes, true);
+    let sights = wait_for_sights(&events, |sights| sights.model.step == Step::Broken);
+    // Only the good file stays.
+    assert_eq!(sights.model.done, LIST.len() as u64);
+    assert_eq!(looks.load(Ordering::Relaxed), 0);
+    engine.set_sight(Sight::Scenes, false);
+    wait_until(|| !dir.path().join("model").exists());
 }
 
 #[test]
