@@ -3,6 +3,7 @@
 //! Each frame does the same small work at any channel size: it draws the
 //! visible rows, and it tells the engine which pages and images it wants.
 
+mod menu;
 mod search;
 
 use std::ops::Range;
@@ -66,6 +67,7 @@ actions!(
         OpenPalette,
         OpenSearch,
         MoreLikeThis,
+        CopyImage,
         ToggleScenes,
         ToggleAlike,
         ToggleWords,
@@ -164,6 +166,8 @@ pub struct Browser {
     asked: Option<(Range<usize>, u32, bool)>,
     down: bool,
     message: Option<SharedString>,
+    menu: Option<menu::Menu>,
+    note: Option<menu::Note>,
     /// There is no token, so the header offers the sign-in.
     guest: bool,
     sign_in: SignInPanel,
@@ -235,6 +239,7 @@ impl Browser {
             Go::Step(step) => this.step_block(*step, cx),
             Go::Channel(slug) => this.open(slug.clone(), cx),
             Go::Open(block) => this.open_outside(block, cx),
+            Go::Menu(at) => this.open_menu(this.at, *at, cx),
         })
         .detach();
         let field = cx.new(|cx| Field::new(search::HINT, cx));
@@ -283,6 +288,8 @@ impl Browser {
             asked: None,
             down: true,
             message: None,
+            menu: None,
+            note: None,
             guest: false,
             sign_in: SignInPanel::Closed,
             sidebar: None,
@@ -546,7 +553,7 @@ impl Browser {
                 self.sights = Sights::default();
                 self.leave_block(cx);
                 self.viewer.update(cx, |viewer, _| viewer.clear());
-                self.message = None;
+                (self.message, self.menu, self.note) = (None, None, None);
                 window.set_window_title("Ashlar");
             }
             Event::Thumb {
@@ -565,6 +572,7 @@ impl Browser {
                 cx.open_url(&links::block_url(id));
             }
             Event::File { block, state } => self.take_file(block, state, cx),
+            Event::Copied(image) => self.take_copy(image, cx),
             Event::Block(_)
             | Event::BlockFailed { .. }
             | Event::Picture { .. }
@@ -1253,6 +1261,9 @@ impl Browser {
         if self.item_to_like(cx).is_some() {
             commands.insert(0, ("More Like This Image", Box::new(MoreLikeThis)));
         }
+        if self.image_to_copy(cx).is_some() {
+            commands.insert(0, ("Copy the Image", Box::new(CopyImage)));
+        }
         if block || self.search.is_some() || !self.history.is_empty() {
             commands.insert(0, ("Back", Box::new(Back)));
         }
@@ -1365,6 +1376,9 @@ impl Browser {
     }
 
     fn back(&mut self, _: &Back, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.take().is_some() {
+            return cx.notify();
+        }
         if self.palette.is_some() {
             return self.close_palette(window, cx);
         }
@@ -1666,6 +1680,13 @@ impl Browser {
         let line = theme.line_hover;
         let like = self.like_button(index, &item, place, theme, cx);
         cell.cursor_pointer()
+            .debug_selector(|| format!("block-{index}"))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    this.open_menu(index, event.position, cx);
+                }),
+            )
             .when(self.has_like(&item), |cell| {
                 cell.group("block")
                     .on_hover(cx.listener(move |this, over, _, cx| this.set_over(index, *over, cx)))
@@ -1925,6 +1946,7 @@ impl Render for Browser {
             .on_action(cx.listener(Self::open_palette))
             .on_action(cx.listener(Self::open_search))
             .on_action(cx.listener(Self::more_like_this))
+            .on_action(cx.listener(Self::copy_image))
             .on_action(cx.listener(|this, _: &ToggleScenes, _, cx| {
                 let on = this.sights.scenes.is_some();
                 this.deleted = on;
@@ -1967,6 +1989,8 @@ impl Render for Browser {
             .children(main)
             .children(viewer)
             .children(self.palette.clone())
+            .children(self.note(&theme))
+            .children(self.menu(&theme, cx))
             .when(searches && !block, |root| {
                 root.on_action(cx.listener(|this, _: &Left, window, cx| {
                     this.move_cursor(-1, 0, window, cx);
@@ -2859,7 +2883,7 @@ mod tests {
     /// The place of the first block.
     const FIRST: (f32, f32) = (sidebar::WIDTH + MARGIN + 100.0, HEADER + 100.0);
 
-    fn open_first(browser: &Entity<Browser>, cx: &mut VisualTestContext) {
+    pub(super) fn open_first(browser: &Entity<Browser>, cx: &mut VisualTestContext) {
         click(FIRST.0, FIRST.1, cx);
         wait_until(browser, cx, Viewer::covers);
     }

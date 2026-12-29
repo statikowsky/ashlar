@@ -15,7 +15,7 @@ use crate::block::{self, Block};
 use crate::engine::{Engine, Event, Shared};
 use crate::originals::{Original, mark_as_download, size_of};
 use crate::queue::Job;
-use crate::thumbs::{Decoded, ThumbKey, decode_original};
+use crate::thumbs::{Decoded, ThumbKey, decode_original, to_png};
 
 /// A larger image shows in the version that the server made.
 const MAX_BYTES: usize = 96 << 20;
@@ -123,6 +123,25 @@ impl Engine {
     pub fn forget_file(&self) {
         self.shared.file.fetch_add(1, Ordering::Relaxed);
     }
+
+    /// Gets the original image of a block for another app. A new call stops
+    /// the one before it.
+    pub fn copy_image(&self, job: BlockJob) {
+        let number = self.shared.copy.fetch_add(1, Ordering::Relaxed) + 1;
+        self.in_background(move |shared| {
+            let goes_on = || shared.copy.load(Ordering::Relaxed) == number;
+            let image = shared.copy_image(&job, goes_on);
+            if !goes_on() {
+                return;
+            }
+            let image = image.map_err(|error| match error {
+                FileError::Gone => "This image is not on Are.na now".into(),
+                FileError::Network(error) => format!("The image did not arrive: {error}"),
+                FileError::Disk(_) | FileError::Stopped => "Ashlar cannot copy this image".into(),
+            });
+            (shared.sink)(Event::Copied(image));
+        });
+    }
 }
 
 impl Shared {
@@ -138,10 +157,14 @@ impl Shared {
         }
     }
 
+    fn local_block(&self, job: &BlockJob) -> Option<Block> {
+        let page = self.store.raw_page(&job.slug, job.page).ok()??;
+        block::find(&page, job.id)
+    }
+
     /// The local page has the block, except after a change in the channel.
     fn find_block(&self, job: &BlockJob) -> Result<Block, Error> {
-        let page = self.store.raw_page(&job.slug, job.page).ok().flatten();
-        if let Some(block) = page.and_then(|page| block::find(&page, job.id)) {
+        if let Some(block) = self.local_block(job) {
             return Ok(block);
         }
         self.wait_for_budget();
@@ -188,19 +211,56 @@ impl Shared {
         job: &PictureJob,
         resizer: &mut Resizer,
     ) -> Result<Decoded, FileError> {
+        let goes_on = || self.pictures.wants(job.key());
+        self.read_image(url, goes_on, |file| decode_original(file, job.px, resizer))
+    }
+
+    fn copy_image(&self, job: &BlockJob, goes_on: impl Fn() -> bool) -> Result<Vec<u8>, FileError> {
+        let session = self.store.session();
+        let block = self.local_block(job).map_or_else(
+            || {
+                self.wait_for_budget();
+                self.client.block(job.id)
+            },
+            Ok,
+        );
+        let block = block.map_err(|error| FileError::Network(error.to_string()))?;
+        let picture = block.picture.ok_or(FileError::Gone)?;
+        let image = match (
+            self.read_image(&picture.url, &goes_on, to_png),
+            &picture.backup,
+        ) {
+            (Err(FileError::Gone | FileError::Disk(_)), Some(backup)) => {
+                self.read_image(backup, &goes_on, to_png)
+            }
+            (result, _) => result,
+        };
+        // After a sign-out, a private image must not go to another app.
+        if self.store.session() != session {
+            return Err(FileError::Stopped);
+        }
+        image
+    }
+
+    /// Reads an image from the disk, or from the network if it is not there.
+    fn read_image<T>(
+        &self,
+        url: &str,
+        goes_on: impl Fn() -> bool,
+        mut read: impl FnMut(&[u8]) -> io::Result<T>,
+    ) -> Result<T, FileError> {
         let session = self.store.session();
         let key = ThumbKey::new(url);
         if let Some(file) = self.read_original(url).or_else(|| self.disk.read(key)) {
-            match decode_original(&file, job.px, resizer) {
+            match read(&file) {
                 Ok(image) => return Ok(image),
                 // A damaged file: download it again.
                 Err(_) => self.disk.remove(key),
             }
         }
         let mut file = Limited(Vec::new());
-        self.client
-            .file(url, &mut file, || self.pictures.wants(job.key()))?;
-        let image = decode_original(&file.0, job.px, resizer)?;
+        self.client.file(url, &mut file, goes_on)?;
+        let image = read(&file.0)?;
         let _ = self.save_image(session, key, &file.0);
         Ok(image)
     }

@@ -705,6 +705,30 @@ fn the_original_image_replaces_the_small_one() {
 }
 
 #[test]
+fn an_image_is_ready_for_another_app() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = open_view(&server, dir.path());
+    let copy = |id| {
+        engine.copy_image(BlockJob {
+            slug: "view".into(),
+            page: 1,
+            id,
+        });
+        wait(&events, |event| match event {
+            Event::Copied(image) => Some(image),
+            _ => None,
+        })
+    };
+    assert!(copy(1).unwrap().starts_with(b"\x89PNG"));
+    assert!(copy(1).is_ok());
+    assert_eq!(server.requests("/image/original").len(), 1);
+    // The original of 2 has an unknown format, and 4 has no image.
+    assert!(copy(2).is_ok());
+    assert_eq!(copy(3).unwrap_err(), "This image is not on Are.na now");
+    assert!(copy(4).is_err());
+}
+
+#[test]
 fn a_file_opens_from_a_local_copy() {
     let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
     let (engine, events) = open_view(&server, dir.path());

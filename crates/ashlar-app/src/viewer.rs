@@ -66,6 +66,8 @@ pub enum Go {
     Channel(Arc<str>),
     /// The page or the file of the block.
     Open(Arc<Block>),
+    /// The menu of its image, at this place of the window.
+    Menu(Point<Pixels>),
 }
 
 /// What the browser knows of the open block.
@@ -1548,6 +1550,10 @@ impl Viewer {
                 }));
             return Some(layer.child(image.child(start)).into_any_element());
         }
+        let image = image.on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|_, event: &MouseDownEvent, _, cx| cx.emit(Go::Menu(event.position))),
+        );
         if item.kind != Kind::Image {
             let block = self.block().cloned();
             let image =

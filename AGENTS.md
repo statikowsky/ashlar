@@ -7,7 +7,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - `crates/ashlar-media`: the player for videos and sound files. It uses AVFoundation on macOS and Media Foundation on Windows, and has no UI code. On macOS, `web.rs` plays WebM files and the pages of YouTube and Vimeo in the web view of the system.
 - `crates/ashlar-vision`: finds similar images and the words in images, with the Vision framework of macOS, and runs an AI model with Core ML. On Windows it does nothing.
 - `model/make.py`: makes the files of the AI model from the model of Google. The app does not need it.
-- `crates/ashlar-app`: the GPUI interface. `browser.rs` is the main view, `browser/search.rs` is the search in it, `viewer.rs` is one block in the full window, and `player.rs` is its player.
+- `crates/ashlar-app`: the GPUI interface. `browser.rs` is the main view, `browser/search.rs` is the search in it, `browser/menu.rs` is the menu of an image and the copy of it, `viewer.rs` is one block in the full window, and `player.rs` is its player.
 
 ## How data moves
 1. Each frame, `Browser` tells the `Engine` which pages and images it wants, the most important ones first. The new list replaces the old one, so work that scrolled away stops.
@@ -39,6 +39,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - The full data of a block comes from the saved JSON of its page. Do not send an API request for each block that the user passes.
 - Other people write titles, texts, links and files. Open only addresses that pass `links::is_web`, and start only files that pass `Original::is_document`.
 - The view covers the root, so the root gets no mouse events then.
+- A copy of an image is always a PNG with the color profile of the original: not all apps can paste other formats. The core makes it in the background, and it can need the network.
 
 ## Rules for the search
 - It searches only in the local pages of the user's own channels, and sends no request. Do not add one: the user types faster than the limit of the API.

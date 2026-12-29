@@ -145,6 +145,9 @@ pub enum Event {
         channels: Vec<Item>,
         total: usize,
     },
+    /// An image as a PNG file, after [`Engine::copy_image`], or why there is
+    /// none.
+    Copied(Result<Vec<u8>, String>),
     /// The local copy of a file, after [`Engine::find_file`].
     Found {
         block: u64,
@@ -201,6 +204,8 @@ pub(crate) struct Shared {
     /// The number of the last request for a file. A download with another
     /// number stops.
     pub(crate) file: AtomicU64,
+    /// The number of the last image to copy.
+    pub(crate) copy: AtomicU64,
     pub(crate) sink: Sink,
 }
 
@@ -257,6 +262,7 @@ impl Engine {
             reader: Mutex::default(),
             gaze,
             file: AtomicU64::new(0),
+            copy: AtomicU64::new(0),
             sink: Box::new(sink),
         });
         spawn(&shared, "pages", PAGE_WORKERS, Shared::work_on_pages);

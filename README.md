@@ -35,6 +35,8 @@ A click on a block opens it in Ashlar, with its information at the right.
 
 `Also in` shows the other channels of the block. It needs one API request, so it comes only when you stay at a block.
 
+A right click on an image, in the grid or in an open block, copies the original image for other apps. The copy is a PNG, and a GIF gives its first picture.
+
 GIFs move in the grid too, if you turn on `Always play moving images` in the settings. It is off at the start, because it needs more power.
 
 ## Search
@@ -104,6 +106,7 @@ The terms of Are.na restrict automated downloads, so do not make this faster or 
 | ⌘⇧P | Command palette: commands, your channels, and links |
 | ⌘F | Search in your channels |
 | ⌘L | More images like the open block or the selected result (macOS) |
+| ⌘C | Copy the image of the open block or of the selected result |
 | ↓ or Enter | In the search field: go to the first block |
 | ←, →, ↑, ↓ and Enter | In the results: select a block and open it |
 | ⌘, | Settings |

@@ -11,8 +11,9 @@ use std::time::{Duration, SystemTime};
 
 use fast_image_resize::images::Image;
 use fast_image_resize::{PixelType, ResizeOptions, Resizer};
+use image::codecs::png::PngEncoder;
 use image::metadata::Orientation;
-use image::{DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader, RgbaImage};
+use image::{DynamicImage, Frame, ImageDecoder, ImageEncoder, ImageFormat, ImageReader, RgbaImage};
 
 use crate::queue::Job;
 
@@ -133,6 +134,33 @@ pub fn decode_original(file: &[u8], px: u32, resizer: &mut Resizer) -> io::Resul
         pixels: fit(image.into_rgba8(), px, resizer)?,
         moves,
     })
+}
+
+/// The first picture of a file as a PNG file, in its full size: each app can
+/// paste that.
+pub(crate) fn to_png(file: &[u8]) -> io::Result<Vec<u8>> {
+    let reader = ImageReader::new(Cursor::new(file)).with_guessed_format()?;
+    let is_png = reader.format() == Some(ImageFormat::Png);
+    let mut decoder = reader.into_decoder().map_err(io::Error::other)?;
+    let turn = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let profile = decoder.icc_profile().ok().flatten();
+    let mut image = DynamicImage::from_decoder(decoder).map_err(io::Error::other)?;
+    if is_png && turn == Orientation::NoTransforms {
+        return Ok(file.to_vec());
+    }
+    image.apply_orientation(turn);
+    let mut png = Vec::new();
+    let mut encoder = PngEncoder::new(&mut png);
+    // Without its profile, a photo has other colors. The profile of an image
+    // for print does not fit to the new file.
+    let profile = profile.filter(|profile| profile.get(16..20) == Some(b"RGB "));
+    if let Some(profile) = profile.filter(|_| image.color().has_color()) {
+        let _ = encoder.set_icc_profile(profile);
+    }
+    image
+        .write_with_encoder(encoder)
+        .map_err(io::Error::other)?;
+    Ok(png)
 }
 
 /// The pictures of a GIF, or nothing when they need too much memory.
@@ -358,6 +386,33 @@ pub(crate) mod tests {
         };
         assert_eq!(size(&file), (30, 10));
         assert_eq!(size(&photo), (10, 30));
+        // The copy for other apps has no mark, so it must stand up too.
+        let copy = image::load_from_memory(&to_png(&photo).unwrap()).unwrap();
+        assert_eq!((copy.width(), copy.height()), (10, 30));
+    }
+
+    #[test]
+    fn a_copy_is_a_png_with_the_same_colors() {
+        let file = png(3, 5, [1, 2, 3, 4]);
+        assert_eq!(to_png(&file).unwrap(), file);
+        assert!(to_png(b"no image").is_err());
+        let copy = to_png(&gif(&[50, 50])).unwrap();
+        assert_eq!(shape(&copy).unwrap().width, 40);
+
+        let copied = |colors: &[u8; 4]| {
+            let profile = [&[0; 16], &colors[..], &[0; 108]].concat();
+            let mut file = Vec::new();
+            let mut encoder = image::codecs::jpeg::JpegEncoder::new(&mut file);
+            encoder.set_icc_profile(profile).unwrap();
+            image::RgbImage::new(4, 4)
+                .write_with_encoder(encoder)
+                .unwrap();
+            let copy = to_png(&file).unwrap();
+            let reader = ImageReader::with_format(Cursor::new(&copy), ImageFormat::Png);
+            let profile = reader.into_decoder().unwrap().icc_profile().unwrap();
+            profile.is_some()
+        };
+        assert!(copied(b"RGB ") && !copied(b"CMYK"));
     }
 
     #[test]

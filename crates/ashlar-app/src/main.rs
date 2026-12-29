@@ -37,8 +37,8 @@ use gpui::{
 };
 
 use crate::browser::{
-    Back, Bottom, Browser, JumpBack, JumpForward, MoreLikeThis, NextBlock, OpenPalette, OpenSearch,
-    OpenSettings, PageDown, PageUp, Paste, PlayOrScroll, PreviousBlock, Quit, Refresh,
+    Back, Bottom, Browser, CopyImage, JumpBack, JumpForward, MoreLikeThis, NextBlock, OpenPalette,
+    OpenSearch, OpenSettings, PageDown, PageUp, Paste, PlayOrScroll, PreviousBlock, Quit, Refresh,
     ShowDataFolder, SignIn, SignOut, ToggleInfo, TogglePlay, ToggleSidebar, ToggleSound,
     ToggleSync, Top, ZoomIn, ZoomOut, ZoomReset,
 };
@@ -244,6 +244,7 @@ fn commands(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Search in Your Channels…", OpenSearch),
             MenuItem::action("More Like This Image", MoreLikeThis),
+            MenuItem::action("Copy the Image", CopyImage),
         ]),
         Menu::new("View").items([
             MenuItem::action("Commands…", OpenPalette),
@@ -302,6 +303,7 @@ fn shortcuts() -> Vec<KeyBinding> {
         KeyBinding::new(main_key!("shift-p"), OpenPalette, None),
         KeyBinding::new(main_key!("f"), OpenSearch, None),
         KeyBinding::new(main_key!("l"), MoreLikeThis, None),
+        KeyBinding::new(main_key!("c"), CopyImage, None),
         KeyBinding::new("down", browser::Down, Some("Search")),
         KeyBinding::new("enter", browser::Down, Some("Search")),
         KeyBinding::new("pagedown", PageDown, Some("Search")),
