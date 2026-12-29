@@ -19,6 +19,7 @@ use crate::connect::{self, Linking, Refusal};
 use crate::describe::{Describer, Home, Reader};
 use crate::model::{self, Account, ChannelInfo, Item};
 use crate::moving::Reels;
+use crate::order::ChannelOrder;
 use crate::originals::{Folder, Originals};
 use crate::queue::{Job, Queue};
 use crate::search::{Index, Results, SearchJob};
@@ -423,6 +424,19 @@ impl Engine {
         self.in_background(move |shared| {
             if let Err(error) = shared.store.set_block_size(size) {
                 eprintln!("ashlar: the block size is not saved: {error}");
+            }
+        });
+    }
+
+    /// The order of the user's channels in the sidebar.
+    pub fn channel_order(&self) -> ChannelOrder {
+        self.shared.store.channel_order().unwrap_or_default()
+    }
+
+    pub fn save_channel_order(&self, order: ChannelOrder) {
+        self.in_background(move |shared| {
+            if let Err(error) = shared.store.set_channel_order(order) {
+                eprintln!("ashlar: the order of the channels is not saved: {error}");
             }
         });
     }

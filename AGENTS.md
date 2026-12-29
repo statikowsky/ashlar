@@ -7,7 +7,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - `crates/ashlar-media`: the player for videos and sound files. It uses AVFoundation on macOS and Media Foundation on Windows, and has no UI code. On macOS, `web.rs` plays WebM files and the pages of YouTube and Vimeo in the web view of the system.
 - `crates/ashlar-vision`: finds similar images and the words in images, with the Vision framework of macOS, and runs an AI model with Core ML. On Windows it does nothing.
 - `model/make.py`: makes the files of the AI model from the model of Google. The app does not need it.
-- `crates/ashlar-app`: the GPUI interface. `browser.rs` is the main view, `browser/search.rs` is the search in it, `browser/connect.rs` connects blocks to channels, `picker.rs` is the panel for that, `browser/menu.rs` is the menu of a block, the copy of its image and the notes, `viewer.rs` is one block in the full window, and `player.rs` is its player.
+- `crates/ashlar-app`: the GPUI interface. `browser.rs` is the main view, `browser/search.rs` is the search in it, `browser/connect.rs` connects blocks to channels, `picker.rs` is the panel for that, `browser/menu.rs` has the menus, the copy of an image and the notes, `tools.rs` has the buttons with an icon and the notes with their keys, `viewer.rs` is one block in the full window, and `player.rs` is its player.
 
 ## How data moves
 1. Each frame, `Browser` tells the `Engine` which pages and images it wants, the most important ones first. The new list replaces the old one, so work that scrolled away stops.
@@ -98,6 +98,8 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 
 ## Rules for keys
 - The scroll keys have the context `Grid`, the keys of an open block have `Block`, the keys of the palette have `Palette`, the panel for the channels has `Palette` and `Picker`, and the keys between the results have `Results`. While the field of the search has the keys, the context is `Search`, and not `Grid`. A key without a modifier must have a context, or the palette cannot receive it as text. While a note offers `Undo`, the root has the context `Undo`: then ⌘Z also works in a field.
+- `tools::key_for` reads the name of a key from `shortcuts` in `main.rs`. Do not write a key into a text by hand.
+- The icons are our own drawings in `tools.rs`. Do not copy the symbols of Apple: their license does not permit them on Windows.
 
 ## Rules for tests
 - Never test the offline copy with the real API: that downloads the channels of other people. Use a local server with made-up data.
@@ -106,7 +108,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - In a debug build, `ASHLAR_API` is the address of another server. A release build ignores it and uses the real Are.na.
 - Do not open a normal window in a test: it takes the owner's focus. Use `--ghost`, `--measure` or `--shot`.
 - A picture of the UI: `cargo run --features shots --target-dir target/shots -- <slug> --shot out.png`.
-- `--block 3` opens the third block, for a picture of the block view. `--search "text"` opens the search; it needs a token and local pages. `--block 3 --like` finds the images like the third block, and `--block 3 --show connect` opens the channels for it. `--play` also plays its file, without sound.
+- `--block 3` opens the third block, for a picture of the block view. `--search "text"` opens the search; it needs a token and local pages. `--block 3 --like` finds the images like the third block, and `--block 3 --show connect` opens the channels for it. `--play` also plays its file, without sound. `--click 168,24` and `--hover 224,24` use the mouse before the picture, for a menu or the note of a button.
 - A guest can send 30 API requests in a minute. Do not send requests in a loop.
 
 ## Rules for commits

@@ -20,7 +20,10 @@ use gpui::{
     div, img, point, prelude::*, px, relative, rgb,
 };
 
-use crate::browser::{Connect, HEADER, MoreLikeThis, WHEEL_SPEED, WINDOW_BUTTONS, button, control};
+use crate::browser::{
+    Back, Connect, HEADER, MoreLikeThis, NextBlock, PreviousBlock, ToggleInfo, WHEEL_SPEED,
+    WINDOW_BUTTONS, button, control,
+};
 use crate::look::{Look, Rect, ease, mix};
 use crate::player::{Open, Player, clock, detach, sign};
 use crate::rich;
@@ -29,6 +32,7 @@ use crate::settings;
 use crate::slider::{Slide, Slider};
 use crate::theme::Theme;
 use crate::thumbs::{Pause, Playing, render_image};
+use crate::tools::tip_for;
 
 /// The width of the information.
 const INFO: f32 = 280.0;
@@ -954,6 +958,10 @@ impl Viewer {
         };
         let step = |id, active, name: &'static str, step| {
             let icon = icon(id, active, name.into_any_element());
+            let icon = match step {
+                1 => icon.tooltip(tip_for("Next block", NextBlock)),
+                _ => icon.tooltip(tip_for("Previous block", PreviousBlock)),
+            };
             icon.on_click(cx.listener(move |_, _, _, cx| {
                 if active {
                     cx.emit(Go::Step(step));
@@ -1016,12 +1024,14 @@ impl Viewer {
             .child(control(step("next", scene.has_next, "→", 1)))
             .when(self.size.0 >= WIDE, |header| {
                 let icon = icon("info", true, column.into_any_element());
+                let icon = icon.tooltip(tip_for("Information", ToggleInfo));
                 header.child(control(
                     icon.on_click(cx.listener(|this, _, _, cx| this.toggle_info(cx))),
                 ))
             })
             .child(control(
                 icon("close", true, "×".into_any_element())
+                    .tooltip(tip_for("Close", Back))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Go::Close))),
             ))
     }

@@ -15,8 +15,8 @@ use ashlar_core::api::Error;
 use ashlar_core::channel::INFO_PAGE;
 use ashlar_core::grid::{Bands, Grid, load_order};
 use ashlar_core::{
-    Account, Block, BlockJob, ChannelState, Engine, Event, FileState, Item, Kind, Original,
-    Originals, PER_PAGE, Sight, Sights, SyncState, ThumbJob, ThumbKey, links, sync::Part,
+    Account, Block, BlockJob, ChannelOrder, ChannelState, Engine, Event, FileState, Item, Kind,
+    Original, Originals, PER_PAGE, Sight, Sights, SyncState, ThumbJob, ThumbKey, links, sync::Part,
 };
 use async_channel::Receiver;
 use gpui::{
@@ -39,11 +39,13 @@ use crate::slider::{Slide, Slider};
 use crate::system;
 use crate::theme::Theme;
 use crate::thumbs::Thumbs;
+use crate::tools::{self, Spot, TOOL, key_for, tip, tip_for, tool};
 use crate::viewer::{Go, Scene, Viewer};
 use crate::zoom::{At, GAP, Layout, Space, Zoom};
 
 use connect::Links;
-use menu::Act;
+pub use menu::order_channels;
+use menu::{Act, Menu};
 use search::{BARS, Search};
 pub use search::{Down, Left, Open, Right, Up};
 
@@ -90,6 +92,11 @@ actions!(
         Quit
     ]
 );
+
+/// Changes the order of the user's channels in the sidebar.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = ashlar, no_json)]
+pub struct OrderChannels(pub ChannelOrder);
 
 const MARGIN: f32 = 24.0;
 pub const HEADER: f32 = 48.0;
@@ -172,7 +179,7 @@ pub struct Browser {
     asked: Option<(Range<usize>, u32, bool)>,
     down: bool,
     message: Option<SharedString>,
-    menu: Option<menu::Menu>,
+    menu: Option<Menu>,
     note: Option<menu::Note>,
     /// The connections that the user made.
     links: Links,
@@ -184,6 +191,9 @@ pub struct Browser {
     /// The channels of the user who is signed in.
     sidebar: Option<Entity<Sidebar>>,
     sidebar_open: bool,
+    channel_order: ChannelOrder,
+    /// The button for that order.
+    channel_order_spot: Spot,
     settings_open: bool,
     palette: Option<Entity<Palette>>,
     /// What had the keys before the palette.
@@ -242,6 +252,7 @@ impl Browser {
         .detach();
         let zoom = Zoom::new(engine.block_size());
         let (plays, declined) = (engine.plays_grid(), engine.declined_scenes());
+        let channel_order = engine.channel_order();
         let links = Links::new(engine.recent_channels(), engine.is_silent());
         let focus = cx.focus_handle();
         let viewer = cx.new(|_| Viewer::new(engine.clone(), focus.clone()));
@@ -307,6 +318,8 @@ impl Browser {
             needs_write: false,
             sidebar: None,
             sidebar_open: true,
+            channel_order,
+            channel_order_spot: Spot::default(),
             settings_open: false,
             palette: None,
             before_palette: None,
@@ -392,7 +405,7 @@ impl Browser {
     fn signed_in(&mut self, account: Account, cx: &mut Context<Self>) {
         self.guest = false;
         if self.sidebar.is_none() {
-            let sidebar = cx.new(|_| Sidebar::new(account));
+            let sidebar = cx.new(|_| Sidebar::new(account, self.channel_order));
             cx.subscribe(&sidebar, |this, _, OpenChannel(slug), cx| {
                 this.open(slug.clone(), cx);
             })
@@ -569,6 +582,7 @@ impl Browser {
                 // The sign-out deleted the settings too.
                 self.plays = false;
                 self.declined = false;
+                self.channel_order = ChannelOrder::default();
                 self.sights = Sights::default();
                 self.leave_block(cx);
                 self.viewer.update(cx, |viewer, _| viewer.clear());
@@ -644,6 +658,16 @@ impl Browser {
         } else {
             WINDOW_BUTTONS
         }
+    }
+
+    /// The space for the title and the other parts of the header.
+    fn header_width(&self) -> f32 {
+        let tools = match (self.sidebar_width() > 0.0, &self.sidebar) {
+            (true, _) => 0.0,
+            (false, Some(_)) => 3.0 * TOOL,
+            (false, None) => TOOL,
+        };
+        self.space.width + MARGIN - self.header_left() - tools
     }
 
     pub fn scroll_top(&self) -> f32 {
@@ -1312,6 +1336,11 @@ impl Browser {
         }
         if signed_in {
             let (sidebar, sync) = (self.sidebar_open, self.sync != SyncState::Off);
+            for order in ChannelOrder::ALL {
+                if order != self.channel_order {
+                    commands.push((order_channels(order), Box::new(OrderChannels(order))));
+                }
+            }
             commands.push((
                 if sidebar {
                     "Hide the Sidebar"
@@ -1504,6 +1533,7 @@ impl Browser {
                 .cursor_pointer()
                 .text_color(theme.text_muted)
                 .hover(|style| style.text_color(theme.text))
+                .tooltip(tip_for("Back", Back))
                 .on_click(cx.listener(|this, _, window, cx| this.back(&Back, window, cx)))
                 .child("←")
         });
@@ -1521,6 +1551,7 @@ impl Browser {
             .gap_2()
             .text_size(px(13.0))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press_title))
+            .children(self.header_tools(theme))
             .children(back.map(control))
             .children(
                 owner.map(|owner| div().flex_none().text_color(theme.text_muted).child(owner)),
@@ -1528,9 +1559,98 @@ impl Browser {
             .children(title.map(|title| div().min_w_0().truncate().child(title)))
             .child(div().flex_1())
             .children(self.hidden_progress(theme).map(control))
-            .children(right.map(|text| div().flex_none().text_color(theme.text_muted).child(text)))
+            .children(right.map(|text| {
+                div()
+                    .debug_selector(|| "total".into())
+                    .flex_none()
+                    .text_color(theme.text_muted)
+                    .child(text)
+            }))
             .children(self.zoom_control(theme, cx).map(control))
             .children(self.sign_in_button(theme, cx).map(control))
+    }
+
+    /// The buttons that are always in the window. They are above the sidebar,
+    /// or in the header when there is none.
+    fn sidebar_button(&self, theme: &Theme) -> impl IntoElement + use<> {
+        let text = if self.sidebar_open {
+            "Hide the sidebar"
+        } else {
+            "Show the sidebar"
+        };
+        tool("tool-sidebar", tools::SIDEBAR, false, theme)
+            .tooltip(tip_for(text, ToggleSidebar))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleSidebar), cx))
+    }
+
+    fn search_button(&self, theme: &Theme) -> impl IntoElement + use<> {
+        tool("tool-search", tools::LENS, self.search.is_some(), theme)
+            .tooltip(tip_for("Search in your channels", OpenSearch))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSearch), cx))
+    }
+
+    fn commands_button(&self, theme: &Theme) -> impl IntoElement + use<> {
+        tool("tool-commands", tools::COMMANDS, false, theme)
+            .tooltip(tip_for("Commands", OpenPalette))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPalette), cx))
+    }
+
+    fn channel_order_button(
+        &self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let is_open = matches!(self.menu, Some(Menu::Channels(_)));
+        tool("tool-channels", tools::ORDER, is_open, theme)
+            .tooltip(tip("Order of the channels"))
+            .child(self.channel_order_spot.mark())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.menu = Some(Menu::Channels(this.channel_order_spot.get()));
+                cx.notify();
+            }))
+    }
+
+    /// The top of the sidebar.
+    fn sidebar_tools(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        // The last icon is in line with the numbers of the blocks.
+        let side = 16.0 - (TOOL - 16.0) / 2.0;
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .w(px(sidebar::WIDTH))
+            .h(px(HEADER))
+            .pl(px(if cfg!(target_os = "macos") {
+                WINDOW_BUTTONS
+            } else {
+                side
+            }))
+            .pr(px(side))
+            .flex()
+            .items_center()
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::press_title))
+            .child(control(self.sidebar_button(theme)))
+            .child(div().flex_1())
+            .child(control(self.channel_order_button(theme, cx)))
+            .child(control(self.search_button(theme)))
+            .child(control(self.commands_button(theme)))
+    }
+
+    /// The same buttons in the header, when the sidebar does not show. A guest
+    /// has no channels, so there is only the button for the commands.
+    fn header_tools(&self, theme: &Theme) -> Option<impl IntoElement + use<>> {
+        let signed_in = self.sidebar.is_some();
+        (self.sidebar_width() == 0.0).then(|| {
+            div()
+                .flex_none()
+                .flex()
+                .when(signed_in, |tools| {
+                    tools
+                        .child(control(self.sidebar_button(theme)))
+                        .child(control(self.search_button(theme)))
+                })
+                .child(control(self.commands_button(theme)))
+        })
     }
 
     /// The slider for the size, between a small and a large square.
@@ -1542,7 +1662,7 @@ impl Browser {
         let grid = self.sign_in == SignInPanel::Closed
             && !self.settings_open
             && !self.channel.is_empty()
-            && self.space.width >= SLIDER_SPACE;
+            && self.header_width() >= SLIDER_SPACE;
         let part = self.zoom.part(self.space).filter(|_| grid)?;
         let (muted, text) = (theme.text_muted, theme.text);
         let square = |id: &'static str, side: f32, step: isize| {
@@ -1574,9 +1694,9 @@ impl Browser {
             .items_center()
             // The large square is in line with the edge of the grid.
             .mr(px(-8.0))
-            .child(square("smaller", 7.0, -1))
+            .child(square("smaller", 7.0, -1).tooltip(tip_for("Smaller blocks", ZoomOut)))
             .child(self.slider.show(part, slide, theme).w(px(SLIDER)))
-            .child(square("larger", 12.0, 1));
+            .child(square("larger", 12.0, 1).tooltip(tip_for("Larger blocks", ZoomIn)));
         Some(control)
     }
 
@@ -1826,15 +1946,14 @@ impl Browser {
             return center().relative().children(text).into_any_element();
         }
         if self.list().is_empty() {
-            let key = if cfg!(target_os = "macos") {
-                "⌘V"
-            } else {
-                "Ctrl+V"
-            };
             let text = match (&self.message, &self.slug) {
                 (Some(message), _) => message.clone(),
                 (None, None) if self.sidebar.is_some() => "Select a channel".into(),
-                (None, None) => format!("Copy an Are.na channel link, then press {key}").into(),
+                (None, None) => format!(
+                    "Copy an Are.na channel link, then press {}",
+                    key_for(&Paste, cx).unwrap_or_default()
+                )
+                .into(),
                 (None, Some(_)) if self.channel.is_loaded() => "This channel is empty".into(),
                 (None, Some(_)) => "".into(),
             };
@@ -1941,16 +2060,7 @@ impl Render for Browser {
                     .flex_none(),
             )
         });
-        // The empty top of the sidebar.
-        let title = sidebar.is_some().then(|| {
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .w(px(sidebar::WIDTH))
-                .h(px(HEADER))
-                .on_mouse_down(MouseButton::Left, cx.listener(Self::press_title))
-        });
+        let tools = sidebar.is_some().then(|| self.sidebar_tools(&theme, cx));
         let searches = self.searches();
         // Only a field on the screen can have the keys.
         let field = self.field.focus_handle(cx);
@@ -2020,6 +2130,7 @@ impl Render for Browser {
             .on_action(cx.listener(Self::copy_image))
             .on_action(cx.listener(Self::connect))
             .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::order_channels))
             .on_action(cx.listener(|this, _: &ToggleSilent, _, cx| {
                 this.links.silent = !this.links.silent;
                 this.engine.set_silent(this.links.silent);
@@ -2063,7 +2174,7 @@ impl Render for Browser {
             )
             .on_mouse_move(cx.listener(Self::drag_title))
             .children(sidebar)
-            .children(title)
+            .children(tools)
             .children(main)
             .children(viewer)
             .children(self.palette.clone())
@@ -2317,6 +2428,94 @@ mod tests {
         assert_eq!(slug(&browser, cx).as_deref(), Some("c4"));
         cx.simulate_keystrokes("escape");
         assert_eq!(slug(&browser, cx).as_deref(), Some("c2"));
+    }
+
+    pub(super) fn press(name: &'static str, cx: &mut VisualTestContext) {
+        let at = cx.debug_bounds(name).expect(name).center();
+        cx.simulate_click(at, Modifiers::default());
+    }
+
+    #[gpui::test]
+    fn the_buttons_are_there_with_and_without_the_sidebar(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        let there = |name, cx: &mut VisualTestContext| cx.debug_bounds(name).is_some();
+        // Without channels, only the commands make sense.
+        assert!(there("tool-commands", cx) && !there("tool-search", cx));
+        sign_in(&browser, cx);
+        paste("some-channel", cx);
+        fill(&browser, 50, cx);
+        for has_sidebar in [true, false] {
+            assert_eq!(there("tool-channels", cx), has_sidebar);
+            press("tool-commands", cx);
+            assert!(browser.read_with(cx, |b, _| b.palette.is_some()));
+            cx.simulate_keystrokes("escape");
+            press("tool-search", cx);
+            assert!(browser.read_with(cx, |b, _| b.search.is_some()));
+            cx.simulate_keystrokes("escape");
+            assert!(browser.read_with(cx, |b, _| b.search.is_none()));
+            press("tool-sidebar", cx);
+            assert_ne!(browser.read_with(cx, |b, _| b.sidebar_open), has_sidebar);
+        }
+    }
+
+    #[gpui::test]
+    fn the_header_fits_in_a_small_window(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        sign_in(&browser, cx);
+        paste("some-channel", cx);
+        fill(&browser, 50, cx);
+        cx.dispatch_action(ToggleSidebar);
+        for width in (360..1000).step_by(20) {
+            cx.simulate_resize(size(px(width as f32), px(500.0)));
+            cx.run_until_parked();
+            let tools = cx.debug_bounds("tool-commands").unwrap();
+            let last = cx
+                .debug_bounds("larger")
+                .or_else(|| cx.debug_bounds("total"));
+            let last = last.unwrap();
+            assert!(tools.right() < last.left(), "{width}");
+            assert!(last.right() <= px(width as f32), "{width}");
+        }
+    }
+
+    #[gpui::test]
+    fn the_sidebar_has_an_order(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        sign_in(&browser, cx);
+        let names = [("Zebra", 4), ("apple", 1), ("Moss", 9)];
+        let channels = names.iter().zip(1..).map(|(&(title, count), id)| Item {
+            title: Some(title.into()),
+            slug: Some(title.to_lowercase().into()),
+            count,
+            ..channel(id)
+        });
+        let channels: Vec<_> = channels.collect();
+        give(&browser, Event::Channels(channels.clone()), cx);
+        let first = |cx: &mut VisualTestContext| {
+            press("count-0", cx);
+            slug(&browser, cx).unwrap()
+        };
+        assert_eq!(first(cx), "zebra");
+        press("tool-channels", cx);
+        press("channels-name", cx);
+        assert!(cx.debug_bounds("channels-name").is_none());
+        assert_eq!(first(cx), "apple");
+        // The order stays for a new list.
+        give(&browser, Event::Channels(channels[1..].to_vec()), cx);
+        give(&browser, Event::Channels(channels), cx);
+        assert_eq!(first(cx), "apple");
+        cx.simulate_keystrokes(PALETTE);
+        cx.simulate_input("most blocks");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(first(cx), "moss");
+        // Esc closes only the menu.
+        press("tool-channels", cx);
+        cx.simulate_keystrokes("escape");
+        assert!(cx.debug_bounds("channels-name").is_none());
+        assert_eq!(slug(&browser, cx).as_deref(), Some("moss"));
+        give(&browser, Event::SignedOut, cx);
+        let order = browser.read_with(cx, |b, _| b.channel_order);
+        assert_eq!(order, ChannelOrder::Changed);
     }
 
     #[gpui::test]

@@ -2,10 +2,11 @@
 //! results. The results are in the grid, in place of the channel below.
 
 use ashlar_core::{Color, Model, Place, Progress, Query, Results, Shape, Step, Type};
-use gpui::{AnyElement, AnyView, App, FontWeight, PathBuilder, Rgba, rgb};
+use gpui::{AnyElement, App, FontWeight, rgb};
 
 use super::*;
 use crate::settings::{megabytes, plural};
+use crate::tools::{icon, tip};
 
 actions!(search, [Left, Right, Up, Down, Open]);
 
@@ -487,7 +488,7 @@ impl Browser {
             .child("Turn on…");
         let not_now = button("decline", "Not now", theme)
             .debug_selector(|| "decline".into())
-            .tooltip(tip("You can turn it on later in the settings".into()))
+            .tooltip(tip("You can turn it on later in the settings"))
             .on_click(cx.listener(|this, _, _, cx| this.decline_scenes(cx)));
         let words = div()
             .flex_1()
@@ -834,7 +835,7 @@ impl Browser {
                     window.prevent_default();
                 }),
             )
-            .child(lens(theme.text_muted))
+            .child(icon(tools::LENS, 14.0, theme.text_muted))
             .children(like)
             .child(div().flex_1().min_w_0().child(self.field.clone()))
             .children(clear);
@@ -859,6 +860,7 @@ impl Browser {
             .gap_4()
             .text_size(px(13.0))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press_title))
+            .children(self.header_tools(theme))
             .child(control(field).flex_1().min_w_0())
             .child(control(close))
     }
@@ -1254,48 +1256,6 @@ fn count(search: &Search) -> Option<String> {
 fn dot(visibility: ashlar_core::Visibility, theme: &Theme) -> gpui::Div {
     let color = theme.channel(visibility);
     div().flex_none().size(px(7.0)).bg(color)
-}
-
-fn lens(color: Rgba) -> impl IntoElement {
-    let lens = canvas(
-        |_, _, _| (),
-        move |bounds, (), window, _| {
-            let at = |x: f32, y: f32| bounds.origin + point(px(x), px(y));
-            let mut path = PathBuilder::stroke(px(1.5));
-            let radius = point(px(4.0), px(4.0));
-            path.move_to(at(2.0, 6.0));
-            path.arc_to(radius, px(0.0), false, true, at(10.0, 6.0));
-            path.arc_to(radius, px(0.0), false, true, at(2.0, 6.0));
-            path.move_to(at(9.0, 9.0));
-            path.line_to(at(12.5, 12.5));
-            if let Ok(path) = path.build() {
-                window.paint_path(path, color);
-            }
-        },
-    );
-    lens.flex_none().size(px(14.0))
-}
-
-struct Tip(SharedString);
-
-impl Render for Tip {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::of(window);
-        div()
-            .px_2()
-            .py_1()
-            .bg(theme.sidebar)
-            .border_1()
-            .border_color(theme.line_hover)
-            .text_size(px(12.0))
-            .text_color(theme.text)
-            .child(self.0.clone())
-    }
-}
-
-fn tip(text: String) -> impl Fn(&mut Window, &mut App) -> AnyView {
-    let text = SharedString::from(text);
-    move |_, cx| cx.new(|_| Tip(text.clone())).into()
 }
 
 #[cfg(all(test, feature = "shots"))]

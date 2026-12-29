@@ -304,7 +304,7 @@ fn time(text: &str) -> u64 {
 
 /// Lower case, without accents, and with single spaces: "Čaša" and "casa" are
 /// the same for a search.
-fn fold(text: &str) -> String {
+pub(crate) fn fold(text: &str) -> String {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if text.is_ascii() {
         return text.to_ascii_lowercase();

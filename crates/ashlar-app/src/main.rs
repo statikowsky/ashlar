@@ -23,6 +23,7 @@ mod slider;
 mod system;
 mod theme;
 mod thumbs;
+mod tools;
 mod viewer;
 mod zoom;
 
@@ -31,18 +32,20 @@ use std::process;
 use std::sync::Arc;
 use std::time::Instant;
 
-use ashlar_core::{Config, Engine, Event, links};
+use ashlar_core::{ChannelOrder, Config, Engine, Event, links};
 use gpui::{
-    Action, App, AppContext as _, Bounds, Focusable as _, KeyBinding, Menu, MenuItem,
-    TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
+    Action, App, AppContext as _, Bounds, Focusable as _, KeyBinding, Menu, MenuItem, Pixels,
+    Point, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
 };
 
 use crate::browser::{
     Back, Bottom, Browser, Connect, CopyImage, JumpBack, JumpForward, MoreLikeThis, NextBlock,
-    OpenPalette, OpenSearch, OpenSettings, PageDown, PageUp, Paste, PlayOrScroll, PreviousBlock,
-    Quit, Refresh, ShowDataFolder, SignIn, SignOut, ToggleInfo, TogglePlay, ToggleSidebar,
-    ToggleSound, ToggleSync, Top, Undo, ZoomIn, ZoomOut, ZoomReset,
+    OpenPalette, OpenSearch, OpenSettings, OrderChannels, PageDown, PageUp, Paste, PlayOrScroll,
+    PreviousBlock, Quit, Refresh, ShowDataFolder, SignIn, SignOut, ToggleInfo, TogglePlay,
+    ToggleSidebar, ToggleSound, ToggleSync, Top, Undo, ZoomIn, ZoomOut, ZoomReset, order_channels,
 };
+
+use measure::Step;
 
 /// A shortcut with ⌘ on macOS and Ctrl on the other systems.
 #[cfg(target_os = "macos")]
@@ -63,7 +66,8 @@ macro_rules! main_key {
 const MODELS: &str = "https://github.com/statikowsky/ashlar-model/releases/download/v1";
 
 const USAGE: &str = "usage: ashlar [channel link or slug] [--show grid|sign-in|settings|commands|connect] \
-     [--search text] [--block number] [--play] [--like] [--ghost] [--measure] [--shot file.png]";
+     [--search text] [--block number] [--play] [--like] [--click x,y] [--hover x,y] \
+     [--ghost] [--measure] [--shot file.png]";
 
 /// What the window shows at the start, for pictures of the app.
 #[derive(Clone, Copy, PartialEq)]
@@ -93,6 +97,8 @@ struct Options {
     play: bool,
     /// Finds the images that look like this block, for a picture.
     like: bool,
+    /// What the mouse does before a picture.
+    mouse: Vec<Step>,
 }
 
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
@@ -114,6 +120,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
             "--search" => options.search = Some(args.next().ok_or(USAGE)?),
             "--play" => options.play = true,
             "--like" => options.like = true,
+            "--click" => options.mouse.push(Step::Click(place(args.next())?)),
+            "--hover" => options.mouse.push(Step::Hover(place(args.next())?)),
             "--block" => {
                 let number = args.next().and_then(|number| number.parse().ok());
                 options.block = Some(number.filter(|&number| number > 0).ok_or(USAGE)?);
@@ -128,6 +136,15 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
     }
     options.ghost |= options.measure || options.shot.is_some();
     Ok(options)
+}
+
+/// A place in the window, such as `200,24`.
+fn place(text: Option<String>) -> Result<Point<Pixels>, String> {
+    let text = text.unwrap_or_default();
+    let numbers = text.split_once(',');
+    let numbers = numbers.and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)));
+    let (x, y) = numbers.ok_or(USAGE)?;
+    Ok(point(px(x), px(y)))
 }
 
 /// The data folder: `ASHLAR_CACHE`, or a folder of the user. It is not the
@@ -255,6 +272,13 @@ fn commands(cx: &mut App) {
         Menu::new("View").items([
             MenuItem::action("Commands…", OpenPalette),
             MenuItem::action("Show or Hide the Sidebar", ToggleSidebar),
+            MenuItem::submenu(
+                Menu::new("Order of the Channels")
+                    .items(ChannelOrder::ALL.map(|order| {
+                        MenuItem::action(order_channels(order), OrderChannels(order))
+                    })),
+            ),
+            MenuItem::separator(),
             MenuItem::action("Larger Blocks", ZoomIn),
             MenuItem::action("Smaller Blocks", ZoomOut),
             MenuItem::action("Default Block Size", ZoomReset),
@@ -452,12 +476,14 @@ fn open_window(
         if options.measure {
             measure::run(browser.clone(), start, window, cx);
         } else if let Some(path) = options.shot {
-            let then: Option<Box<dyn Action>> = match options.show {
+            let action: Option<Box<dyn Action>> = match options.show {
                 Some(Page::Connect) => Some(Box::new(Connect)),
                 _ if options.like => Some(Box::new(MoreLikeThis)),
                 _ => None,
             };
-            measure::shoot(browser.clone(), path, then, start, window);
+            let steps = action.into_iter().map(Step::Action);
+            let steps = steps.chain(options.mouse).collect();
+            measure::shoot(browser.clone(), path, steps, start, window);
         }
         window.on_next_frame(move |_, _| engine.tidy());
         browser
@@ -519,6 +545,11 @@ mod tests {
         assert!(parse(&["--block", "0"]).is_err());
         assert!(parse(&["--play"]).unwrap().play);
         assert!(parse(&["--like"]).unwrap().like);
+        let mouse = parse(&["--hover", "1,2", "--click", "200,24.5"])
+            .unwrap()
+            .mouse;
+        assert!(matches!(mouse[..], [Step::Hover(_), Step::Click(at)] if at.y == px(24.5)));
+        assert!(parse(&["--click", "7"]).is_err());
         let search = parse(&["--search", "dry wall"]).unwrap().search;
         assert_eq!(search.as_deref(), Some("dry wall"));
         assert!(parse(&["--other"]).is_err());

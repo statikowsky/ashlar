@@ -4,6 +4,7 @@
 //! not disturb the user.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -13,7 +14,10 @@ use ashlar_core::thumbs::DiskCache;
 use ashlar_core::{
     Account, ChannelInfo, ChannelState, Item, Kind, PER_PAGE, Thumb, ThumbKey, Visibility,
 };
-use gpui::{Action, App, Entity, PinchEvent, TouchPhase, Window};
+use gpui::{
+    Action, App, Entity, InputEvent as _, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent,
+    Pixels, Point, TouchPhase, Window,
+};
 
 use crate::browser::{Browser, MoreLikeThis};
 use crate::zoom::At;
@@ -442,32 +446,89 @@ fn print(name: &str, frames: &[f32], late: &[(usize, usize)]) {
     );
 }
 
+/// What happens before a picture.
+pub enum Step {
+    Action(Box<dyn Action>),
+    Click(Point<Pixels>),
+    /// The mouse stays there until the note of a button shows.
+    Hover(Point<Pixels>),
+}
+
+impl Step {
+    /// Gives the time until the window shows the result.
+    fn run(self, window: &mut Window, cx: &mut App) -> Duration {
+        let (position, clicks) = match self {
+            Self::Action(action) => {
+                window.dispatch_action(action, cx);
+                return Duration::ZERO;
+            }
+            Self::Click(at) => (at, true),
+            Self::Hover(at) => (at, false),
+        };
+        let event = MouseMoveEvent {
+            position,
+            ..Default::default()
+        };
+        window.dispatch_event(event.to_platform_input(), cx);
+        if !clicks {
+            return Duration::from_secs(1);
+        }
+        let event = MouseDownEvent {
+            position,
+            click_count: 1,
+            ..Default::default()
+        };
+        window.dispatch_event(event.to_platform_input(), cx);
+        let event = MouseUpEvent {
+            position,
+            click_count: 1,
+            ..Default::default()
+        };
+        window.dispatch_event(event.to_platform_input(), cx);
+        Duration::ZERO
+    }
+}
+
 /// Saves a picture of the window when all its images are there, and quits.
-/// Before that, it does `then` and waits again.
+/// Before that, it does the `steps`, and waits after each one.
 pub fn shoot(
     browser: Entity<Browser>,
     path: PathBuf,
-    mut then: Option<Box<dyn Action>>,
+    steps: VecDeque<Step>,
     start: Instant,
+    window: &mut Window,
+) {
+    shoot_after(browser, path, steps, start, start, window);
+}
+
+fn shoot_after(
+    browser: Entity<Browser>,
+    path: PathBuf,
+    mut steps: VecDeque<Step>,
+    start: Instant,
+    pause: Instant,
     window: &mut Window,
 ) {
     window.on_next_frame(move |window, cx| {
         let view = browser.read(cx);
         let ready = view.is_filled(cx) || start.elapsed() > FILL_LIMIT;
+        let ready = ready && Instant::now() >= pause;
         // Without the option, a question comes, and it takes the focus.
         if !view.finds_similar() {
-            then = then.filter(|then| !then.partial_eq(&MoreLikeThis));
+            steps.retain(
+                |step| !matches!(step, Step::Action(action) if action.partial_eq(&MoreLikeThis)),
+            );
         }
-        if ready && let Some(then) = then.take() {
-            window.dispatch_action(then, cx);
-            shoot(browser, path, None, start, window);
-        } else if ready {
+        if !ready {
+            shoot_after(browser, path, steps, start, pause, window);
+        } else if let Some(step) = steps.pop_front() {
+            let pause = Instant::now() + step.run(window, cx);
+            shoot_after(browser, path, steps, start, pause, window);
+        } else {
             if let Err(error) = save(window, &path) {
                 eprintln!("ashlar: no picture: {error}");
             }
             cx.quit();
-        } else {
-            shoot(browser, path, then, start, window);
         }
     });
     window.refresh();

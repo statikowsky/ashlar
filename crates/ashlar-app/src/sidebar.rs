@@ -4,25 +4,19 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use ashlar_core::{Account, Item};
+use ashlar_core::{Account, ChannelOrder, Item};
 use gpui::{
-    Context, EventEmitter, IntoElement, ParentElement, Render, SharedString, Styled,
-    UniformListScrollHandle, Window, div, prelude::*, px, relative, uniform_list,
+    Context, EventEmitter, IntoElement, ParentElement, Render, ScrollStrategy, SharedString,
+    Styled, UniformListScrollHandle, Window, div, prelude::*, px, relative, uniform_list,
 };
 
-use crate::browser::OpenSettings;
+use crate::browser::{HEADER, OpenSettings};
 use crate::scrollbar::Scrollbar;
 use crate::settings::Mark;
 use crate::theme::Theme;
 
 pub const WIDTH: f32 = 248.0;
 const ROW: f32 = 28.0;
-/// The window buttons of macOS are above the list.
-const TOP: f32 = if cfg!(target_os = "macos") {
-    48.0
-} else {
-    12.0
-};
 
 pub struct OpenChannel(pub Arc<str>);
 
@@ -31,7 +25,11 @@ const FOOTER: f32 = 42.0;
 
 pub struct Sidebar {
     account: Account,
+    /// The last changed one is first.
     channels: Option<Vec<Item>>,
+    order: ChannelOrder,
+    /// The positions of the channels, in the order on the screen.
+    places: Vec<usize>,
     selected: Option<Arc<str>>,
     /// The state of the offline copy.
     sync: Mark,
@@ -42,10 +40,12 @@ pub struct Sidebar {
 impl EventEmitter<OpenChannel> for Sidebar {}
 
 impl Sidebar {
-    pub fn new(account: Account) -> Self {
+    pub fn new(account: Account, order: ChannelOrder) -> Self {
         Self {
             account,
             channels: None,
+            order,
+            places: Vec::new(),
             selected: None,
             sync: Mark::default(),
             scroll: UniformListScrollHandle::new(),
@@ -57,8 +57,21 @@ impl Sidebar {
         // The check at each start usually finds the same list.
         if self.channels.as_ref() != Some(&channels) {
             self.channels = Some(channels);
-            cx.notify();
+            self.arrange(cx);
         }
+    }
+
+    pub fn set_order(&mut self, order: ChannelOrder, cx: &mut Context<Self>) {
+        if self.order != order {
+            self.order = order;
+            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            self.arrange(cx);
+        }
+    }
+
+    fn arrange(&mut self, cx: &mut Context<Self>) {
+        self.places = self.order.places(self.channels());
+        cx.notify();
     }
 
     /// Changes the number of blocks in a channel.
@@ -66,16 +79,16 @@ impl Sidebar {
         let mut channels = self.channels.iter_mut().flatten();
         if let Some(item) = channels.find(|item| item.id == channel) {
             item.count = item.count.saturating_add_signed(by);
-            cx.notify();
+            self.arrange(cx);
         }
     }
 
-    /// Puts a new channel at the top.
+    /// Adds a new channel: it is the last changed one.
     pub fn put(&mut self, channel: Item, cx: &mut Context<Self>) {
         let channels = self.channels.get_or_insert_default();
         if channels.iter().all(|item| item.id != channel.id) {
             channels.insert(0, channel);
-            cx.notify();
+            self.arrange(cx);
         }
     }
 
@@ -121,7 +134,7 @@ impl Sidebar {
     }
 
     fn row(&self, index: usize, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let item = self.channels.as_ref()?.get(index)?;
+        let item = self.channels().get(*self.places.get(index)?)?;
         let slug = item.slug.clone()?;
         let selected = self.selected.as_ref() == Some(&slug);
         let copies = self.sync.slug.as_ref() == Some(&slug);
@@ -174,7 +187,7 @@ impl Sidebar {
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(window);
-        let count = self.channels.as_ref().map_or(0, Vec::len);
+        let count = self.places.len();
         let empty = self.channels.as_ref().is_some_and(Vec::is_empty);
         let list = uniform_list(
             "channels",
@@ -195,7 +208,8 @@ impl Render for Sidebar {
             .size_full()
             .flex()
             .flex_col()
-            .pt(px(TOP))
+            // The buttons of the browser are above the list.
+            .pt(px(HEADER))
             .bg(theme.sidebar)
             .text_size(px(13.0))
             .when(empty, |this| {

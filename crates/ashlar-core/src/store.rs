@@ -15,6 +15,7 @@ use rusqlite::{Connection, OptionalExtension, Result, params};
 
 use crate::PER_PAGE;
 use crate::model::{self, Account, ChannelInfo, Item};
+use crate::order::ChannelOrder;
 use crate::sight::Sight;
 use crate::thumbs::ThumbKey;
 
@@ -340,26 +341,45 @@ impl Store {
             .map(|row| row.is_some())
     }
 
-    /// The size of the blocks that the user selected.
-    pub fn block_size(&self) -> Result<Option<f32>> {
+    /// The value of a setting.
+    fn number(&self, name: &str) -> Result<Option<f64>> {
         let row = self
             .db()
             .query_row(
-                "SELECT value FROM settings WHERE name = 'block size'",
-                [],
+                "SELECT value FROM settings WHERE name = ?1",
+                [name],
                 |row| row.get(0),
             )
             .optional()?;
         Ok(row.flatten())
     }
 
-    pub fn set_block_size(&self, size: f32) -> Result<()> {
+    fn set_number(&self, name: &str, value: f64) -> Result<()> {
         self.db()
             .execute(
-                "REPLACE INTO settings (name, value) VALUES ('block size', ?1)",
-                [size],
+                "REPLACE INTO settings (name, value) VALUES (?1, ?2)",
+                params![name, value],
             )
             .map(|_| ())
+    }
+
+    /// The size of the blocks that the user selected.
+    pub fn block_size(&self) -> Result<Option<f32>> {
+        Ok(self.number("block size")?.map(|size| size as f32))
+    }
+
+    pub fn set_block_size(&self, size: f32) -> Result<()> {
+        self.set_number("block size", size.into())
+    }
+
+    /// The order of the user's channels in the sidebar.
+    pub fn channel_order(&self) -> Result<ChannelOrder> {
+        let number = self.number("channel order")?;
+        Ok(number.map(ChannelOrder::of_number).unwrap_or_default())
+    }
+
+    pub fn set_channel_order(&self, order: ChannelOrder) -> Result<()> {
+        self.set_number("channel order", order.number().into())
     }
 
     /// True when the user wants an offline copy of the channels.
@@ -956,6 +976,9 @@ mod tests {
         assert_eq!(store.block_size().unwrap(), None);
         store.set_block_size(150.5).unwrap();
         assert_eq!(store.block_size().unwrap(), Some(150.5));
+        assert_eq!(store.channel_order().unwrap(), ChannelOrder::Changed);
+        store.set_channel_order(ChannelOrder::Size).unwrap();
+        assert_eq!(store.channel_order().unwrap(), ChannelOrder::Size);
         for on in [true, true, false] {
             store.set_plays_grid(on).unwrap();
             assert_eq!(store.plays_grid().unwrap(), on);

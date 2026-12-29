@@ -22,6 +22,12 @@ Click `Sign in`, create a [personal access token](https://www.are.na/settings/pe
 
 For development, `ARENA_TOKEN` replaces the saved token.
 
+## Buttons
+
+The buttons are above the sidebar: hide the sidebar, the order of the channels, the search and the commands. When the sidebar is hidden, they are at the left of the title. Keep the mouse on a button to see what it does and its key.
+
+The channels have three orders: last changed first, by name, or most blocks first. Ashlar keeps your choice.
+
 ## Blocks
 
 A click on a block opens it in Ashlar, with its information at the right.
@@ -113,7 +119,7 @@ The terms of Are.na restrict automated downloads, so do not make this faster or 
 | ⌘V | Open the channel link in the clipboard |
 | ⌘←, ⌘[ or Esc | Back |
 | ⌘B | Show or hide the sidebar |
-| ⌘⇧P | Command palette: commands, your channels, and links |
+| ⇧⌘P | Command palette: commands, your channels, and links |
 | ⌘F | Search in your channels |
 | ⌘L | More images like the open block or the selected result (macOS) |
 | ⌘C | Copy the image of the open block or of the selected result |

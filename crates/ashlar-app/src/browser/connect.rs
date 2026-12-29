@@ -11,7 +11,7 @@ use ashlar_core::{Item, Kind, Link, Linking, Refusal, Target, ThumbKey, Visibili
 use gpui::prelude::*;
 use gpui::{Context, Entity, Focusable, Pixels, Point, SharedString, Window};
 
-use super::menu::Act;
+use super::menu::{Act, Menu};
 use super::{Browser, Connect, MARGIN, SignIn, SignInPanel, Undo};
 use crate::picker::{Channels, Choice, Picked, Picker};
 use crate::zoom::GAP;
@@ -113,7 +113,10 @@ impl Browser {
     /// Opens the panel for the block of the menu, for the open block, for the
     /// selected result, or for the block below the mouse.
     pub(super) fn connect(&mut self, _: &Connect, window: &mut Window, cx: &mut Context<Self>) {
-        let of_menu = self.menu.take().map(|menu| menu.item);
+        let of_menu = match self.menu.take() {
+            Some(Menu::Block { item, .. }) => Some(item),
+            _ => None,
+        };
         cx.notify();
         if self.settings_open || self.sign_in != SignInPanel::Closed {
             return;

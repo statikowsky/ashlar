@@ -1,39 +1,52 @@
-//! The menu of a block, the copy of its image for other apps, and the notes
-//! at the bottom of the window.
+//! The menu of a block, the menus for the order, the copy of an image for
+//! other apps, and the notes at the bottom of the window.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use ashlar_core::{BlockJob, Item};
+use ashlar_core::{BlockJob, ChannelOrder, Item};
 use gpui::prelude::*;
 use gpui::{
-    ClipboardEntry, ClipboardItem, Context, Image, ImageFormat, MouseButton, Pixels, Point,
-    SharedString, Task, Window, anchored, div, px,
+    Action, Anchor, AnyElement, Bounds, ClipboardEntry, ClipboardItem, Context, Image, ImageFormat,
+    MouseButton, Pixels, Point, SharedString, Task, Window, anchored, div, point, px,
 };
 
-use super::{Browser, Connect, CopyImage, SignInPanel, Undo};
+use super::{Browser, Connect, CopyImage, OrderChannels, SignInPanel, Undo};
 use crate::theme::Theme;
+use crate::tools::key_for;
 
 /// A note about something that is done goes away after this time.
 const NOTE_TIME: Duration = Duration::from_secs(2);
-const COPY_KEY: &str = if cfg!(target_os = "macos") {
-    "⌘C"
-} else {
-    "Ctrl+C"
-};
-const UNDO_KEY: &str = if cfg!(target_os = "macos") {
-    "⌘Z"
-} else {
-    "Ctrl+Z"
-};
 
-/// The menu after a right click on a block.
-pub struct Menu {
-    /// The list can change while the menu is open, so these are not places.
-    pub(super) item: Arc<Item>,
-    /// If the block has an image.
-    image: Option<BlockJob>,
-    at: Point<Pixels>,
+pub enum Menu {
+    /// After a right click on a block.
+    Block {
+        /// The list can change while the menu is open, so these are not
+        /// places.
+        item: Arc<Item>,
+        /// If the block has an image.
+        image: Option<BlockJob>,
+        at: Point<Pixels>,
+    },
+    /// The order of the user's channels, below this button.
+    Channels(Bounds<Pixels>),
+}
+
+/// The name of an order as a command.
+pub fn order_channels(order: ChannelOrder) -> &'static str {
+    match order {
+        ChannelOrder::Changed => "Last Changed Channels First",
+        ChannelOrder::Name => "Channels by Name",
+        ChannelOrder::Size => "Channels with the Most Blocks First",
+    }
+}
+
+fn channel_order(order: ChannelOrder) -> &'static str {
+    match order {
+        ChannelOrder::Changed => "Last changed first",
+        ChannelOrder::Name => "By name",
+        ChannelOrder::Size => "Most blocks first",
+    }
 }
 
 /// What the button of a note does.
@@ -65,7 +78,7 @@ impl Browser {
         let item = self.list().item(index);
         let item = item.filter(|item| image.is_some() || self.can_connect(item).is_some());
         let item = item.cloned();
-        self.menu = item.map(|item| Menu { item, image, at });
+        self.menu = item.map(|item| Menu::Block { item, image, at });
         cx.notify();
     }
 
@@ -78,7 +91,10 @@ impl Browser {
     /// The image of the menu, of the open block, or of the selected result.
     pub(super) fn image_to_copy(&self, cx: &gpui::App) -> Option<BlockJob> {
         if let Some(menu) = &self.menu {
-            return menu.image.clone();
+            return match menu {
+                Menu::Block { image, .. } => image.clone(),
+                Menu::Channels(_) => None,
+            };
         }
         if self.settings_open || self.sign_in != SignInPanel::Closed {
             return None;
@@ -153,29 +169,71 @@ impl Browser {
     ) -> Option<impl IntoElement + use<>> {
         let menu = self.menu.as_ref()?;
         let (over, muted) = (theme.selected, theme.text_muted);
-        let line = |id: &'static str, name: &'static str, key: &'static str| {
+        let line = |id: &'static str, name: &'static str| {
             div()
                 .id(id)
                 .debug_selector(|| id.into())
                 .px_3()
                 .py_1()
                 .flex()
-                .justify_between()
-                .gap_6()
+                .gap_2()
                 .cursor_pointer()
                 .hover(move |style| style.bg(over))
-                .child(name)
-                .child(div().text_color(muted).child(key))
+                .child(div().flex_1().child(name))
         };
-        let connect = self.can_connect(&menu.item).map(|_| {
-            line("connect", "Connect…", "K")
-                .on_click(cx.listener(|this, _, window, cx| this.connect(&Connect, window, cx)))
-        });
-        let copy = menu.image.as_ref().map(|_| {
-            line("copy-image", "Copy image", COPY_KEY).on_click(
-                cx.listener(|this, _, window, cx| this.copy_image(&CopyImage, window, cx)),
-            )
-        });
+        let key = |action: &dyn Action| {
+            let key = key_for(action, cx);
+            key.map(|key| div().pl_4().text_color(muted).child(key))
+        };
+        // The order that is on has a mark.
+        let order = |id, name, on: bool, action: Box<dyn Action>| {
+            let mark = div().w(px(12.0)).children(on.then_some("✓"));
+            line(id, name)
+                .flex_row_reverse()
+                .child(mark)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.menu = None;
+                    window.dispatch_action(action.boxed_clone(), cx);
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
+        let (place, lines): (_, Vec<AnyElement>) = match menu {
+            Menu::Block { item, image, at } => {
+                let connect = self.can_connect(item).map(|_| {
+                    line("connect", "Connect…")
+                        .children(key(&Connect))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.connect(&Connect, window, cx)),
+                        )
+                        .into_any_element()
+                });
+                let copy = image.as_ref().map(|_| {
+                    line("copy-image", "Copy image")
+                        .children(key(&CopyImage))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.copy_image(&CopyImage, window, cx);
+                        }))
+                        .into_any_element()
+                });
+                (
+                    anchored().position(*at),
+                    connect.into_iter().chain(copy).collect(),
+                )
+            }
+            Menu::Channels(button) => {
+                let lines = ChannelOrder::ALL.map(|it| {
+                    let id = match it {
+                        ChannelOrder::Changed => "channels-changed",
+                        ChannelOrder::Name => "channels-name",
+                        ChannelOrder::Size => "channels-size",
+                    };
+                    let on = it == self.channel_order;
+                    order(id, channel_order(it), on, Box::new(OrderChannels(it)))
+                });
+                (below(*button), lines.into())
+            }
+        };
         let list = div()
             .py_1()
             .min_w(px(180.0))
@@ -184,9 +242,7 @@ impl Browser {
             .border_color(theme.line_hover)
             .text_size(px(13.0))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .children(connect)
-            .children(copy);
-        let place = anchored().position(menu.at);
+            .children(lines);
         let close = |this: &mut Self, cx: &mut Context<Self>| {
             this.menu = None;
             cx.notify();
@@ -209,6 +265,20 @@ impl Browser {
         )
     }
 
+    pub(super) fn order_channels(
+        &mut self,
+        order: &OrderChannels,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.channel_order = order.0;
+        self.engine.save_channel_order(order.0);
+        if let Some(sidebar) = &self.sidebar {
+            sidebar.update(cx, |sidebar, cx| sidebar.set_order(order.0, cx));
+        }
+        cx.notify();
+    }
+
     fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
         match act {
             Act::Undo => self.undo(&Undo, window, cx),
@@ -225,7 +295,7 @@ impl Browser {
         let note = self.note.as_ref()?;
         let button = note.act.map(|act| {
             let name = match act {
-                Act::Undo => format!("Undo {UNDO_KEY}"),
+                Act::Undo => format!("Undo {}", key_for(&Undo, cx).unwrap_or_default()),
                 Act::TryAgain => "Try again".into(),
                 Act::NewToken => "New token…".into(),
             };
@@ -267,6 +337,13 @@ impl Browser {
                 .child(text),
         )
     }
+}
+
+/// The place of a menu below its button.
+fn below(button: Bounds<Pixels>) -> gpui::Anchored {
+    anchored()
+        .attach(button, Anchor::BottomLeft)
+        .offset(point(px(0.0), px(4.0)))
 }
 
 #[cfg(all(test, feature = "shots"))]
