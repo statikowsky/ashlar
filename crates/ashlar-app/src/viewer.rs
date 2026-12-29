@@ -746,7 +746,10 @@ impl Viewer {
         if let Some((width, height)) = size {
             return Some((width as f32, height as f32));
         }
-        let aspect = item.thumb.as_ref()?.aspect;
+        // The server makes no picture for some videos. The player gives the
+        // right shape later.
+        let video = (media_of(block) == Some(Type::Video)).then_some(16.0 / 9.0);
+        let aspect = item.thumb.as_ref().map(|thumb| thumb.aspect).or(video)?;
         Some((aspect * 10_000.0, 10_000.0))
     }
 

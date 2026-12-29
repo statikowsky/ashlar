@@ -2884,6 +2884,27 @@ mod tests {
         assert_eq!(fake(|fake| fake.closed), 2);
     }
 
+    #[gpui::test]
+    fn a_video_without_a_preview_has_its_place(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        open_media(&browser, "mp4", cx);
+        let shape = |cx: &mut VisualTestContext| {
+            let size = cx.debug_bounds("picture").unwrap().size;
+            size.width / size.height
+        };
+        assert!((shape(cx) - 16.0 / 9.0).abs() < 0.01);
+        assert!(cx.debug_bounds("play-pause").is_some());
+        let picture = cx.debug_bounds("picture").unwrap();
+        cx.simulate_click(picture.center(), Modifiers::default());
+        let found = Event::Found {
+            block: 100,
+            path: Some("/a/film.mp4".into()),
+        };
+        give(&browser, found, cx);
+        assert!(fake(|fake| fake.status.plays));
+        assert!((shape(cx) - 2.0).abs() < 0.01);
+    }
+
     #[cfg(target_os = "macos")]
     #[gpui::test]
     fn a_page_plays_in_its_block(cx: &mut TestAppContext) {
