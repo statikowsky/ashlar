@@ -59,7 +59,8 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - Commit and push all finished work to `origin` when `./check.sh` passes. Do not ask before each push.
 - Ask the owner before a force push, a new remote, or a change that makes the repository public.
 - Before a commit, read `git status`: no temporary code, no tokens and no private data.
-- A push starts the Windows checks. A Mac cannot run them, so look at their result.
+- The Windows checks run on the owner's Windows PC, not on GitHub. The GitHub workflow starts only by hand: ask the owner before you start it.
+- Say it in the report if Windows did not check a change.
 
 ## Dependencies
 - `gpui` and `gpui_platform` have an exact version, because GPUI is not at 1.0.

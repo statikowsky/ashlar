@@ -1,8 +1,6 @@
 name: CI
+# Only by hand: the Windows checks run on the owner's PC.
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 
 concurrency:
@@ -12,7 +10,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
-# A Mac cannot build GPUI for Windows, so this is the only Windows check. The
+# A Mac cannot build GPUI for Windows, so these are Windows checks. The
 # steps compile gpui in different ways and share nothing, so they are jobs.
 jobs:
   windows:
