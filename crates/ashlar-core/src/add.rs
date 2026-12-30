@@ -12,7 +12,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::api::{Contents, Error};
-use crate::connect::{Change, Job, Made, Refusal};
+use crate::connect::{Change, Job, Link, Made, Refusal};
 use crate::engine::{Engine, Event, Shared};
 use crate::links;
 use crate::model::{self, Item, Kind, Written};
@@ -49,6 +49,9 @@ pub struct Addition {
     pub check: bool,
     /// The connection does not show in the feed.
     pub silent: bool,
+    /// The block also goes into these channels, but only after the server made
+    /// it. Each link has its own answer, and the engine knows its real item.
+    pub then: Vec<Link>,
 }
 
 /// An addition whose file goes to the storage first.

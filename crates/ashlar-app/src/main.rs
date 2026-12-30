@@ -473,7 +473,7 @@ fn shortcuts() -> Vec<KeyBinding> {
         KeyBinding::new("up", palette::Up, Some("Palette")),
         KeyBinding::new("down", palette::Down, Some("Palette")),
         KeyBinding::new("enter", palette::Run, Some("Palette")),
-        KeyBinding::new("shift-enter", picker::Stay, Some("Picker")),
+        KeyBinding::new("shift-enter", picker::Select, Some("Picker || Adder")),
         KeyBinding::new("alt-enter", picker::Remove, Some("Picker")),
         KeyBinding::new("tab", picker::NextVisibility, Some("Picker")),
         KeyBinding::new("shift-tab", picker::PreviousVisibility, Some("Picker")),

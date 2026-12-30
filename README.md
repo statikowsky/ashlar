@@ -61,6 +61,7 @@ Right-click a channel in the sidebar to change it or to delete it. For the open 
 
 Open one of your channels, and press ⌘V. Ashlar shows the text, the link, the image or the files from the clipboard, and Enter adds them. You can also drop files on the grid.
 
+- `More channels…`, or ⇧Enter, adds the new block to more than one of your channels.
 - A link to an Are.na channel opens this channel, as before.
 - Are.na needs some seconds for a link or a file. Until then, the block shows `In process…`.
 - ⌘Z takes the new block out of the channel. But the block stays on Are.na without a channel, because Ashlar cannot delete it there.
@@ -75,7 +76,8 @@ E, or `Edit…` in the menu of a right click, changes the title, the text and th
 
 K connects a block to your channels: the block below the mouse, the selected result, or the open block. You can also right-click a block, or use the button in the information of an open block.
 
-- Type a part of the name, and press Enter. ⇧Enter connects the block and keeps the panel for more channels. The channels that you used last are at the top, and `✓ Connected` marks the channels that have the block.
+- Type a part of the name, and press Enter. The channels that you used last are at the top, and `✓ Connected` marks the channels that have the block.
+- To connect to more channels in one step, click the boxes at the right, or press ⇧Enter for each name. Then press Enter. One ⌘Z takes all of them back.
 - A name that does not exist gives the row `New channel`. Tab selects who can see it: private (the start value), closed or public.
 - To remove a block or a channel from one of your channels, right-click it and select `Remove from …`, or put the mouse on it and press ⌘⌫ (`Del` on Windows). In the panel, select a channel with `✓ Connected` and press ⌥Enter. The block stays on Are.na and in its other channels.
 

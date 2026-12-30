@@ -291,7 +291,7 @@ impl Browser {
                 let channel = channel.clone();
                 let text = fields.text.unwrap_or_default();
                 self.close_palette(window, cx);
-                return self.add(vec![Piece::Text(text.trim().into())], &channel, cx);
+                return self.add(vec![Piece::Text(text.trim().into())], &[channel], cx);
             }
             Task::Channel(_) | Task::Block(_) if fields.is_empty() => {
                 return self.close_palette(window, cx);

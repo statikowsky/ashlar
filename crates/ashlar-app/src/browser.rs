@@ -1607,6 +1607,7 @@ impl Browser {
     /// Closes the panel over the window.
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         (self.palette, self.links.picker, self.adder) = (None, None, None);
+        self.links.pieces.clear();
         self.revisions.panel = None;
         let field = self.field.focus_handle(cx);
         let before = self.before_palette.take();

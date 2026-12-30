@@ -2170,6 +2170,7 @@ fn addition(number: u64, piece: Piece) -> Addition {
         slug: "c30".into(),
         check: false,
         silent: false,
+        then: Vec::new(),
     }
 }
 
@@ -2223,6 +2224,51 @@ fn a_text_becomes_a_block() {
     engine.add(addition(3, piece));
     assert!(added(&events).1.is_ok());
     assert_eq!(on_server(), [9001, 1001, 1002]);
+}
+
+#[test]
+fn a_new_block_goes_into_many_channels() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = with_shelf(&server, dir.path(), &[1001]);
+    // The number of the item is not known until the server made it.
+    let then = || {
+        vec![
+            link(2, 0, Target::Channel(1)),
+            link(3, 0, Target::Channel(4)),
+        ]
+    };
+    let path = dir.path().join("a.png");
+    std::fs::write(&path, WEIGHT).unwrap();
+    engine.add(Addition {
+        then: then(),
+        ..addition(1, Piece::File(path.into()))
+    });
+    let block = added(&events).1.unwrap().id;
+    assert_eq!(linked(&events, 2).1, Linking::Done);
+    assert_eq!(linked(&events, 3).1, Linking::Done);
+    let sent = || {
+        let mut sent = server.requests("/v3/connections");
+        sent.retain(|request| request.method == "POST");
+        sent
+    };
+    let blocks: Vec<_> = sent()
+        .iter()
+        .map(|it| it.body["connectable_id"].clone())
+        .collect();
+    assert_eq!(blocks, [block, block]);
+    // Each connection has its own undo.
+    engine.disconnect(3);
+    assert_eq!(unlinked(&events, 3), Ok(()));
+
+    // Without the block, there is nothing to connect.
+    engine.add(Addition {
+        then: then(),
+        ..addition(4, Piece::Text("refused".into()))
+    });
+    assert_eq!(added(&events), (4, Err(Refusal::NoAccess)));
+    engine.add(addition(5, Piece::Text("words".into())));
+    assert_eq!(added(&events).0, 5);
+    assert_eq!(sent().len(), 2);
 }
 
 #[test]

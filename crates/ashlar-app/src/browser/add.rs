@@ -106,9 +106,11 @@ impl Browser {
         let adder = cx.new(|cx| Adder::new(&title, pieces, image, cx));
         cx.subscribe_in(&adder, window, move |this, adder, answer, window, cx| {
             this.close_palette(window, cx);
-            if let Answer::Add = answer {
-                let pieces = adder.update(cx, |adder, _| std::mem::take(&mut adder.pieces));
-                this.add(pieces, &channel, cx);
+            let pieces = adder.update(cx, |adder, _| std::mem::take(&mut adder.pieces));
+            match answer {
+                Answer::Add => this.add(pieces, std::slice::from_ref(&channel), cx),
+                Answer::More => this.pick_channels(pieces, channel.clone(), window, cx),
+                Answer::Cancel => {}
             }
         })
         .detach();
@@ -144,19 +146,25 @@ impl Browser {
         let pieces = files(paths);
         match self.channel_to_fill(cx) {
             Some(_) if pieces.len() > MOST_FILES => self.tell(too_many(), cx),
-            Some(channel) => self.add(pieces, &channel, cx),
+            Some(channel) => self.add(pieces, &[channel], cx),
             None => self.tell("You can add blocks only to your own channels", cx),
         }
     }
 
-    pub(super) fn add(&mut self, pieces: Vec<Piece>, channel: &Item, cx: &mut Context<Self>) {
+    pub(super) fn add(&mut self, pieces: Vec<Piece>, channels: &[Item], cx: &mut Context<Self>) {
         let count = pieces.len();
-        self.make(pieces, channel, cx);
+        self.make(pieces, channels, cx);
+        let to = match channels {
+            [channel] => channel.title.as_deref().unwrap_or_default().to_owned(),
+            _ => format!("{} channels", channels.len()),
+        };
         if count > 1 {
-            let title = channel.title.as_deref().unwrap_or_default();
-            self.offer_undo(format!("Added {count} files to {title}"), cx);
+            self.offer_undo(format!("Added {count} files to {to}"), cx);
+        } else if count == 1 && channels.len() > 1 {
+            self.offer_undo(format!("Added to {to}"), cx);
         }
-        if count > 0 && !self.block_is_open(cx) {
+        let is_here = channels.iter().any(|channel| channel.slug == self.slug);
+        if count > 0 && is_here && !self.block_is_open(cx) {
             // The new blocks are there.
             let is_last = self.block_order() == ashlar_core::BlockOrder::Oldest;
             self.scroll_to(if is_last { f32::MAX } else { 0.0 }, cx);
@@ -191,6 +199,7 @@ impl Browser {
             slug: channel.slug.clone()?,
             check,
             silent: self.links.silent,
+            then: self.links_after(number),
         })
     }
 }
@@ -331,6 +340,126 @@ mod tests {
         let result = Ok(());
         give(&browser, Event::Unlinked { number: 1, result }, cx);
         assert_eq!(names(&browser, cx), old);
+    }
+
+    #[gpui::test]
+    fn a_new_block_goes_into_many_channels(cx: &mut TestAppContext) {
+        let (browser, cx) = own_grid(cx);
+        let old = names(&browser, cx);
+        let counts = |cx: &mut VisualTestContext| {
+            browser.read_with(cx, |b, cx| {
+                let all = b.my_channels(cx);
+                [3, 4, 5].map(|id| all.iter().find(|it| it.id == id).unwrap().count)
+            })
+        };
+        let start = counts(cx);
+        let more = |by: u32| start.map(|count| count + by);
+        let add = |text: &str, cx: &mut VisualTestContext| {
+            paste(text, cx);
+            cx.simulate_keystrokes("shift-enter");
+            assert!(!asks(&browser, cx));
+            // The open channel is selected at the start.
+            for name in ["channel 4", "channel 5"] {
+                cx.simulate_input(name);
+                cx.simulate_keystrokes("shift-enter");
+            }
+            cx.simulate_keystrokes("enter");
+        };
+        let unlinked = |number, cx: &mut VisualTestContext| {
+            let result = Ok(());
+            give(&browser, Event::Unlinked { number, result }, cx);
+        };
+        let linked = |number, cx: &mut VisualTestContext| {
+            let (channel, result) = (None, ashlar_core::Linking::Done);
+            let event = Event::Linked {
+                number,
+                channel,
+                result,
+            };
+            give(&browser, event, cx);
+        };
+        add("some words", cx);
+        let wanted = ("Added to 3 channels".to_owned(), Some(Act::Undo));
+        assert_eq!(note(&browser, cx), wanted);
+        assert_eq!(names(&browser, cx)[0], "some words");
+        assert_eq!(counts(cx), more(1));
+        answer(&browser, 1, Ok(900), cx);
+        linked(2, cx);
+        linked(3, cx);
+        assert_eq!(counts(cx), more(1));
+        cx.simulate_keystrokes(UNDO);
+        let text = "Removed from 3 channels. The block stays on Are.na, without a channel.";
+        assert_eq!(note(&browser, cx).0, text);
+        (1..=3).for_each(|number| unlinked(number, cx));
+        assert_eq!((names(&browser, cx), counts(cx)), (old.clone(), start));
+
+        // The user takes it back before the server has it.
+        add("other words", cx);
+        cx.simulate_keystrokes(UNDO);
+        assert_eq!((names(&browser, cx), counts(cx)), (old.clone(), start));
+        answer(&browser, 4, Ok(901), cx);
+        (5..=6).for_each(|number| linked(number, cx));
+        assert_eq!((names(&browser, cx), counts(cx)), (old.clone(), start));
+        (4..=6).for_each(|number| unlinked(number, cx));
+        assert_eq!((names(&browser, cx), counts(cx)), (old.clone(), start));
+
+        // The server refuses it, and a second try sends all of it again.
+        add("last words", cx);
+        answer(&browser, 7, Err(Refusal::NoConnection), cx);
+        assert_eq!((names(&browser, cx), counts(cx)), (old, start));
+        let text = "Not added to Channel 3: no connection to Are.na";
+        assert_eq!(note(&browser, cx), (text.into(), Some(Act::TryAgain)));
+        assert_eq!(browser.read_with(cx, |b, _| b.links_after(7).len()), 2);
+        press("act", cx);
+        assert_eq!(counts(cx), more(1));
+        answer(&browser, 7, Ok(902), cx);
+        assert_eq!(browser.read_with(cx, |b, _| b.links_after(7).len()), 0);
+        // One of the other channels does not take it.
+        linked(8, cx);
+        let refusal = Refusal::Other("a reason".into());
+        let event = Event::Linked {
+            number: 9,
+            channel: None,
+            result: ashlar_core::Linking::Failed(refusal),
+        };
+        give(&browser, event, cx);
+        assert_eq!(note(&browser, cx).0, "Not connected to Channel 5: a reason");
+        assert_eq!(counts(cx), [start[0] + 1, start[1] + 1, start[2]]);
+    }
+
+    #[gpui::test]
+    fn files_go_only_into_the_selected_channels(cx: &mut TestAppContext) {
+        let (browser, cx) = own_grid(cx);
+        let old = names(&browser, cx);
+        let paths = ExternalPaths(["/a/One.png", "/a/Two.pdf"].map(Into::into).into());
+        let files = || ClipboardItem {
+            entries: vec![ClipboardEntry::ExternalPaths(paths.clone())],
+        };
+        cx.write_to_clipboard(files());
+        cx.dispatch_action(Paste);
+        press("add-more", cx);
+        // Esc adds nothing.
+        cx.simulate_keystrokes("escape");
+        assert_eq!(browser.read_with(cx, |b, _| b.links.next_number()), 0);
+        cx.dispatch_action(Paste);
+        press("add-more", cx);
+        // Not the open channel, and a name that does not exist.
+        cx.simulate_input("channel 3");
+        cx.simulate_keystrokes("shift-enter");
+        cx.simulate_input("nothing");
+        cx.simulate_keystrokes("shift-enter");
+        for _ in 0..7 {
+            cx.simulate_keystrokes("backspace");
+        }
+        for name in ["channel 6", "channel 8"] {
+            cx.simulate_input(name);
+            cx.simulate_keystrokes("shift-enter");
+        }
+        press("picker-go", cx);
+        assert_eq!(names(&browser, cx), old);
+        assert_eq!(note(&browser, cx).0, "Added 2 files to 2 channels");
+        cx.simulate_keystrokes(UNDO);
+        assert_eq!(note(&browser, cx).0, "Removed 2 blocks from 2 channels");
     }
 
     #[gpui::test]

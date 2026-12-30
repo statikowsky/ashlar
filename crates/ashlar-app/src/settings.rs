@@ -275,16 +275,6 @@ fn switch(
     action: fn() -> Box<dyn Action>,
     theme: &Theme,
 ) -> impl IntoElement + use<> {
-    let mark = div().size(px(8.0)).when(on, |mark| mark.bg(theme.text));
-    let square = div()
-        .flex_none()
-        .size(px(16.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .border_1()
-        .border_color(theme.line_hover)
-        .child(mark);
     div()
         .id(id)
         .debug_selector(|| id.into())
@@ -293,8 +283,22 @@ fn switch(
         .gap_3()
         .cursor_pointer()
         .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
-        .child(square)
+        .child(tick(on, theme))
         .child(label)
+}
+
+/// The box that shows if something is on.
+pub fn tick(on: bool, theme: &Theme) -> gpui::Div {
+    let mark = div().size(px(8.0)).when(on, |mark| mark.bg(theme.text));
+    div()
+        .flex_none()
+        .size(px(16.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .border_1()
+        .border_color(theme.line_hover)
+        .child(mark)
 }
 
 /// The plan and the limits of Are.na.

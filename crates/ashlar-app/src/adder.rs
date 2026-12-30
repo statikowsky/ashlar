@@ -12,7 +12,7 @@ use gpui::{
 
 use crate::browser::button;
 use crate::palette::{Run, board, veil};
-use crate::picker::{ENTER, key};
+use crate::picker::{ENTER, SHIFT_ENTER, Select, key};
 use crate::theme::Theme;
 
 /// The panel shows this number of characters and of file names.
@@ -21,6 +21,8 @@ const MOST_NAMES: usize = 8;
 
 pub enum Answer {
     Add,
+    /// The user wants to select the channels.
+    More,
     Cancel,
 }
 
@@ -113,8 +115,14 @@ impl Render for Adder {
             .text_size(px(12.0))
             .text_color(theme.text_muted)
             .child(key(ENTER, "Add", &theme))
+            .child(key(SHIFT_ENTER, "More channels", &theme))
             .child(key("Esc", "Cancel", &theme))
             .child(div().flex_1())
+            .child(
+                button("add-more", "More channels…", &theme)
+                    .debug_selector(|| "add-more".into())
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Answer::More))),
+            )
             .child(
                 button("add", "Add", &theme)
                     .debug_selector(|| "add".into())
@@ -136,9 +144,10 @@ impl Render for Adder {
             .child(self.preview(&theme))
             .child(foot);
         veil()
-            .key_context("Palette")
+            .key_context("Palette Adder")
             .track_focus(&self.focus)
             .on_action(cx.listener(|_, _: &Run, _, cx| cx.emit(Answer::Add)))
+            .on_action(cx.listener(|_, _: &Select, _, cx| cx.emit(Answer::More)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|_, _, _, cx| cx.emit(Answer::Cancel)),

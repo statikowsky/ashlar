@@ -334,14 +334,21 @@ impl Shared {
             Change::Add(addition, value) => {
                 let number = addition.number;
                 let result = self.add(&addition, &value, made, &token);
-                let is_new = result.is_ok();
-                if let Ok(item) = &result {
-                    made.added.insert(number, item.key());
+                let new = result.as_ref().ok().map(Item::key);
+                if let Some(item) = new {
+                    made.added.insert(number, item);
                     self.watch(&addition.slug);
                 }
                 let result = result.map_err(|error| self.refusal(error));
                 (self.sink)(add::answer(number, result));
-                is_new
+                // An undo of the user is in the queue, thus it comes later.
+                for link in addition.then.into_iter().filter(|_| new.is_some()) {
+                    let item = new.unwrap_or(link.item);
+                    let change = Change::Link(Link { item, ..link });
+                    let session = job.session;
+                    self.change(Job { session, change }, made);
+                }
+                new.is_some()
             }
             Change::Shift(shift) => {
                 let result = self.shift(&shift, made, &token);
