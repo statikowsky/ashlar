@@ -14,12 +14,13 @@ use ashlar_core::{
 };
 use ashlar_media::Source;
 use gpui::{
-    AnyElement, ClickEvent, Context, EventEmitter, FocusHandle, ImageSource, IntoElement,
+    AnyElement, ClickEvent, Context, Entity, EventEmitter, FocusHandle, ImageSource, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, NativeView, ObjectFit, ParentElement, PinchEvent,
     Pixels, Point, Render, RenderImage, ScrollEvent, ScrollHandle, SharedString, Styled, Window,
     div, img, point, prelude::*, px, relative, rgb,
 };
 
+use crate::browser::talk::{OpenPerson, Talk};
 use crate::browser::{
     Back, Connect, EditBlock, HEADER, MoreLikeThis, NextBlock, PreviousBlock, ToggleInfo,
     WHEEL_SPEED, WINDOW_BUTTONS, button, control,
@@ -102,6 +103,8 @@ pub struct Scene {
     pub can_connect: bool,
     /// The user can change the texts of this block.
     pub can_edit: bool,
+    /// The user has an account.
+    pub can_comment: bool,
 }
 
 /// A movement from one value to another one.
@@ -187,6 +190,9 @@ pub struct Viewer {
     /// The view looks at the player in the next frame of the screen.
     watches: bool,
     info: bool,
+    talk: Entity<Talk>,
+    /// The comments open with the next block.
+    talks: bool,
     text: ScrollHandle,
     details: ScrollHandle,
     scrollbar: Scrollbar,
@@ -195,7 +201,14 @@ pub struct Viewer {
 impl EventEmitter<Go> for Viewer {}
 
 impl Viewer {
-    pub fn new(engine: Arc<Engine>, home: FocusHandle) -> Self {
+    pub fn new(engine: Arc<Engine>, home: FocusHandle, cx: &mut Context<Self>) -> Self {
+        let talk = cx.new(|cx| Talk::new(engine.clone(), home.clone(), cx));
+        cx.subscribe(&talk, |_, _, OpenPerson(home), cx| {
+            cx.emit(Go::Channel(home.clone()));
+        })
+        .detach();
+        // The title of the comments is a part of this view.
+        cx.observe(&talk, |_, _, cx| cx.notify()).detach();
         Self {
             engine,
             scene: Scene::default(),
@@ -230,6 +243,8 @@ impl Viewer {
             home,
             watches: false,
             info: true,
+            talk,
+            talks: false,
             text: ScrollHandle::new(),
             details: ScrollHandle::new(),
             scrollbar: Scrollbar::default(),
@@ -485,8 +500,9 @@ impl Viewer {
     }
 
     /// Forgets all data, for a sign-out.
-    pub fn clear(&mut self) {
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.shut();
+        self.talk.update(cx, |talk, cx| talk.clear(cx));
         self.also.clear();
         self.changed.clear();
     }
@@ -514,8 +530,17 @@ impl Viewer {
         let id = self.scene.item.as_ref().map(|item| item.id);
         if id != self.id {
             self.id = id;
+            self.talk.update(cx, |talk, cx| talk.set_block(id, cx));
             self.change(cx);
         }
+        let can_comment = self.scene.can_comment;
+        let opens = self.id.is_some() && std::mem::take(&mut self.talks);
+        self.talk.update(cx, |talk, cx| {
+            talk.set_can_write(can_comment);
+            if opens {
+                talk.open(cx);
+            }
+        });
         if let Some((from, to, start)) = self.glide {
             let time = (now - start).as_secs_f32() / GLIDE.as_secs_f32();
             self.look = from.between(to, ease(time));
@@ -939,6 +964,35 @@ impl Viewer {
         cx.notify();
     }
 
+    pub fn talk(&self) -> &Entity<Talk> {
+        &self.talk
+    }
+
+    /// The comments show with the block that opens now.
+    pub fn show_talk(&mut self) {
+        (self.info, self.talks) = (true, true);
+    }
+
+    pub fn toggle_talk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // In a narrow window there is no place for them.
+        let shows = self.info_width() > 0.0;
+        self.info = true;
+        if self.info_width() > 0.0 {
+            self.talk.update(cx, |talk, cx| {
+                if shows || !talk.is_open() {
+                    talk.toggle(true, window, cx);
+                }
+            });
+        }
+        cx.notify();
+    }
+
+    /// The user writes a comment, so the field has the keys.
+    pub fn is_writing(&self, window: &Window, cx: &gpui::App) -> bool {
+        let talk = self.talk.read(cx);
+        self.is_open() && self.info_width() > 0.0 && talk.is_open() && talk.is_writing(window, cx)
+    }
+
     pub fn toggle_info(&mut self, cx: &mut Context<Self>) {
         self.info = !self.info;
         cx.notify();
@@ -1108,6 +1162,7 @@ impl Viewer {
             }
         }
         let id = item.id;
+        let comments = block.and_then(|block| block.comments);
         let column = div()
             .p(px(PADDING))
             .pt(px(20.0))
@@ -1154,6 +1209,17 @@ impl Viewer {
                                 window.dispatch_action(Box::new(MoreLikeThis), cx);
                             })
                     })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        self.talk
+                            .update(cx, |talk, cx| talk.title(comments, theme, cx)),
+                    )
+                    .children(self.talk.read(cx).is_open().then(|| self.talk.clone())),
             )
             // This list comes late, so it must not move the buttons.
             .children(self.other_channels(id, theme, cx));
@@ -1759,6 +1825,12 @@ impl Render for Viewer {
                                     .h_full()
                                     .relative()
                                     .overflow_hidden()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, window, cx| {
+                                            this.talk.update(cx, |talk, cx| talk.leave(window, cx));
+                                        }),
+                                    )
                                     .children(content),
                             )
                             .children(info),

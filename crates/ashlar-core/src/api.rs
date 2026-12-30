@@ -11,6 +11,7 @@ use ureq::{Agent, Body, SendBody};
 
 use crate::PER_PAGE;
 use crate::block::{self, Block};
+use crate::comments::{self, Comment, Comments};
 use crate::model::{self, Account, ChannelInfo, Item, Key, Linked, Visibility};
 use crate::news;
 use crate::order::BlockOrder;
@@ -357,6 +358,31 @@ impl Client {
         let answer = self.get(&format!("/blocks/{id}"), None, self.token().as_deref())?;
         let json = serde_json::from_slice(&answer.body).map_err(bad_json)?;
         block::parse(json).map_err(bad_json)
+    }
+
+    /// The comments on a block. The first page has the newest ones.
+    pub(crate) fn comments(&self, block: u64, page: u32) -> Result<Comments, Error> {
+        let path =
+            format!("/blocks/{block}/comments?sort=created_at_desc&per={PER_PAGE}&page={page}");
+        let answer = self.get(&path, None, self.token().as_deref())?;
+        Comments::parse(&answer.body).map_err(bad_json)
+    }
+
+    pub(crate) fn comment(
+        &self,
+        block: u64,
+        text: &str,
+        user: u64,
+        token: &str,
+    ) -> Result<Comment, Error> {
+        let path = format!("/blocks/{block}/comments");
+        let answer = self.write(&path, &json!({ "body": text }), token)?;
+        comments::parse_one(&answer, user).map_err(bad_json)
+    }
+
+    /// Deletes a comment of the user. Nobody can take this back.
+    pub(crate) fn erase(&self, comment: u64, token: &str) -> Result<(), Error> {
+        self.delete(&format!("/comments/{comment}"), token)
     }
 
     /// The channels that have the block, the newest connection first, and

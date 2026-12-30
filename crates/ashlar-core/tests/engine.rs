@@ -14,8 +14,8 @@ use ashlar_core::store::Store;
 use ashlar_core::{
     Addition, Block, BlockJob, BlockOrder, Call, Checkup, Config, Deletion, Describer, Engine,
     Event, Eyes, Fields, FileState, Groups, Item, Key, Kind, Limits, Link, Linking, Missing, Model,
-    ModelFile, NewChannel, Outcome, Part, PictureJob, Piece, Progress, Query, Refusal, Removal,
-    Report, Revision, Shift, Sight, Sights, Step, SyncState, Target, ThumbJob, ThumbKey,
+    ModelFile, NewChannel, Outcome, Part, PictureJob, Piece, Progress, Query, Refusal, Remark,
+    Removal, Report, Revision, Shift, Sight, Sights, Step, SyncState, Target, ThumbJob, ThumbKey,
     Visibility, Where,
 };
 
@@ -55,6 +55,8 @@ struct World {
     deaf: bool,
     /// The channel 30 does not exist now.
     deleted: bool,
+    /// The comments on the block 60. The number of the first one is 1.
+    comments: Vec<Option<serde_json::Value>>,
 }
 
 struct New {
@@ -372,6 +374,31 @@ fn change(request: &Request, world: &mut World) -> Option<(u16, Vec<u8>)> {
                 status,
                 format!(r#"{{"id":{id},"position":{}}}"#, count + 1 - place).into(),
             ))
+        }
+        ("GET", _) if path.contains("/comments?") => {
+            let list: Vec<_> = world.comments.iter().flatten().collect();
+            let answer = serde_json::json!({ "data": list, "meta": { "total_count": list.len() } });
+            Some((200, answer.to_string().into()))
+        }
+        ("POST", _) if path.ends_with("/comments") => {
+            let text = body["body"].as_str().unwrap();
+            if text == "refused" {
+                return Some((403, b"{}".into()));
+            }
+            let id = 1 + world.comments.len();
+            let comment = serde_json::json!({
+                "id": id, "type": "Comment", "body": { "markdown": text },
+                "created_at": format!("2026-01-01T00:00:{id:02}Z"),
+                "user": { "id": 7, "type": "User", "name": "Ana" },
+            });
+            world.comments.push(Some(comment.clone()));
+            let status = if text == "lost" { 0 } else { 201 };
+            Some((status, comment.to_string().into()))
+        }
+        ("DELETE", _) if path.starts_with("/v3/comments/") => {
+            let id: usize = path.rsplit('/').next()?.parse().ok()?;
+            let there = world.comments[id - 1].take().is_some();
+            Some((if there { 204 } else { 404 }, Vec::new()))
         }
         ("POST", "/v3/uploads/presign") => {
             let file = &body["files"][0];
@@ -781,6 +808,69 @@ fn a_sign_in_gives_the_account_and_all_channels() {
     assert_eq!((&*name, token.as_deref()), ("Ana", Some(TOKEN)));
     wait_for_channels(&events, 120);
     assert_eq!(server.requests("/users/7/").len(), 3);
+}
+
+#[test]
+fn a_comment_is_never_there_two_times() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = signed_in(&server, dir.path());
+    let mut number = 0;
+    let mut write = |text: &str, known: Option<&[u64]>| {
+        number += 1;
+        engine.comment(Remark {
+            number,
+            block: 60,
+            text: text.into(),
+            known: known.map(|known| known.iter().copied().collect()),
+        });
+        wait(&events, |event| match event {
+            Event::Commented {
+                number: it,
+                block: 60,
+                result,
+            } if it == number => Some(result.map(|comment| (comment.id, comment.is_own))),
+            _ => None,
+        })
+    };
+    let read = || {
+        engine.find_comments(60, 1);
+        wait(&events, |event| match event {
+            Event::Comments {
+                block: 60,
+                page: 1,
+                comments,
+                total,
+            } => {
+                assert_eq!(total, comments.len());
+                Some(comments.iter().map(|it| it.id).collect::<Vec<_>>())
+            }
+            _ => None,
+        })
+    };
+    // Nothing asks for the comments before the user opens them.
+    assert!(server.requests("/comments").is_empty());
+    assert!(read().is_empty());
+    assert_eq!(write("lost", None), Err(Refusal::NoConnection));
+    assert_eq!(write("lost", Some(&[])), Ok((1, true)));
+    // The same words again, because the user wants it.
+    assert_eq!(write("good", None), Ok((2, true)));
+    assert_eq!(write("good", None), Ok((3, true)));
+    assert_eq!(write("refused", None), Err(Refusal::NoAccess));
+    assert_eq!(read(), [1, 2, 3]);
+    // The second time, the comment is not there: that is no error.
+    for _ in 0..2 {
+        engine.erase(60, 2);
+        let result = wait(&events, |event| match event {
+            Event::Erased {
+                block: 60,
+                comment: 2,
+                result,
+            } => Some(result),
+            _ => None,
+        });
+        assert_eq!(result, Ok(()));
+    }
+    assert_eq!(read(), [1, 3]);
 }
 
 #[test]

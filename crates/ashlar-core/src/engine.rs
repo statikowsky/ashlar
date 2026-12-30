@@ -18,6 +18,7 @@ use crate::api::{self, Client, Contents, Error};
 use crate::block::Block;
 use crate::channel::INFO_PAGE;
 use crate::checkup::Checkup;
+use crate::comments::Comment;
 use crate::connect::{self, Linking, Refusal};
 use crate::describe::{Describer, Home, Reader};
 use crate::model::{self, Account, ChannelInfo, Item, Key};
@@ -173,6 +174,30 @@ pub enum Event {
         block: u64,
         channels: Vec<Item>,
         total: usize,
+    },
+    /// A page of the comments on a block, the oldest one first. The first
+    /// page has the newest ones.
+    Comments {
+        block: u64,
+        page: u32,
+        comments: Vec<Comment>,
+        total: usize,
+    },
+    CommentsFailed {
+        block: u64,
+        error: Error,
+    },
+    /// The answer to [`Engine::comment`].
+    Commented {
+        number: u64,
+        block: u64,
+        result: Result<Comment, Refusal>,
+    },
+    /// The answer to [`Engine::erase`].
+    Erased {
+        block: u64,
+        comment: u64,
+        result: Result<(), Refusal>,
     },
     /// The channels in which the user has a block, after
     /// [`Engine::find_my_channels`].

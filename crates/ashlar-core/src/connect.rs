@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use crate::PER_PAGE;
 use crate::add::{self, Addition};
 use crate::api::{Contents, Error};
+use crate::comments::Remark;
 use crate::engine::{Engine, Event, Shared};
 use crate::model::{self, Item, Key, Linked, Visibility};
 use crate::order::BlockOrder;
@@ -99,6 +100,12 @@ pub(crate) enum Change {
     Revise(Revision),
     Create(NewChannel),
     Delete(Deletion),
+    Comment(Remark),
+    /// Deletes a comment.
+    Erase {
+        block: u64,
+        comment: u64,
+    },
 }
 
 /// The number of a channel, and an item in it.
@@ -290,6 +297,16 @@ impl Shared {
                     number,
                     result: Err(Refusal::NoConnection),
                 },
+                Change::Comment(Remark { number, block, .. }) => Event::Commented {
+                    number,
+                    block,
+                    result: Err(Refusal::NoConnection),
+                },
+                Change::Erase { block, comment } => Event::Erased {
+                    block,
+                    comment,
+                    result: Err(Refusal::NoConnection),
+                },
                 Change::Unlink(number) | Change::Remove(Removal { number, .. }) => {
                     Event::Unlinked {
                         number,
@@ -367,6 +384,27 @@ impl Shared {
                 let number = revision.number;
                 (self.sink)(Event::Revised { number, result });
                 revision.item.is_channel
+            }
+            Change::Comment(remark) => {
+                let result = self.comment(&remark, &token);
+                let result = result.map_err(|error| self.refusal(error));
+                let (number, block) = (remark.number, remark.block);
+                (self.sink)(Event::Commented {
+                    number,
+                    block,
+                    result,
+                });
+                false
+            }
+            Change::Erase { block, comment } => {
+                let result = self.erase(comment, &token);
+                let result = result.map_err(|error| self.refusal(error));
+                (self.sink)(Event::Erased {
+                    block,
+                    comment,
+                    result,
+                });
+                false
             }
             Change::Create(channel) => {
                 let (number, result) = (channel.number, self.create(&channel, &token));

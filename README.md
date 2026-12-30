@@ -61,6 +61,16 @@ A right click on an image, in the grid or in an open block, copies the original 
 - The number at `Notifications` is how many you did not open. It comes with the check of your account at the start, with ⌘R, and with the check of the offline copy.
 - A notification is "read" only after you click it. `Mark all as read` is in the header.
 
+### Comments
+
+The comments are in the information of a block: click `Comments`, or press C. Ashlar gets them only then.
+
+- C also puts the cursor in the field. ⌘↩ sends the comment, and Esc leaves the field.
+- With `@` and the name of a person, Are.na tells that person about the comment.
+- A text that you did not send stays with its block until you quit Ashlar. If there is no answer from Are.na, the text stays too, and the next try looks first if the comment is there.
+- `Delete` is only at your own comments. It asks one time, and nobody can bring back a deleted comment.
+- A click on a comment in `Notifications` opens the block with its comments.
+
 ### Make and change channels
 
 ⌘N, or the `+` button above the sidebar, makes a channel. Give it a title, a description, and who can see it: private (the start value), closed or public. Then it opens, and you can add blocks.
@@ -195,6 +205,7 @@ Are.na limits the requests of each account. The settings show your plan, how man
 | K | Connect the block below the mouse, the selected result or the open block to a channel |
 | E | Edit the block below the mouse, the selected result or the open block |
 | ⌘⌫ (Windows: `Del`) | Remove the block below the mouse, the selected result or the open block from your channel |
+| C | Open or close the comments of the open block |
 | ⌘Z | Take back the last connection, removal, new block or move |
 | ↓ or Enter | In the search field: go to the first block |
 | ←, →, ↑, ↓ and Enter | In the results: select a block and open it |

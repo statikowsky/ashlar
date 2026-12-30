@@ -47,8 +47,9 @@ use crate::browser::{
     FilterChannel, JumpBack, JumpForward, MoreLikeThis, MoveToBottom, MoveToTop, NewChannel,
     NewText, NextBlock, OpenFeed, OpenNotices, OpenPalette, OpenSearch, OpenSettings, OrderBlocks,
     OrderChannels, PageDown, PageUp, Paste, PlayOrScroll, PreviousBlock, Quit, Refresh,
-    RemoveBlock, ShowDataFolder, SignIn, SignOut, ToggleInfo, TogglePlay, ToggleSidebar,
-    ToggleSound, ToggleSync, Top, Undo, ZoomIn, ZoomOut, ZoomReset, order_blocks, order_channels,
+    RemoveBlock, ShowDataFolder, SignIn, SignOut, ToggleComments, ToggleInfo, TogglePlay,
+    ToggleSidebar, ToggleSound, ToggleSync, Top, Undo, ZoomIn, ZoomOut, ZoomReset, order_blocks,
+    order_channels,
 };
 
 use measure::Step;
@@ -467,6 +468,14 @@ fn shortcuts() -> Vec<KeyBinding> {
         KeyBinding::new("right", NextBlock, Some("Block")),
         KeyBinding::new("left", PreviousBlock, Some("Block")),
         KeyBinding::new("i", ToggleInfo, Some("Block")),
+        KeyBinding::new("c", ToggleComments, Some("Block")),
+        KeyBinding::new(
+            main_key!("enter"),
+            browser::talk::SendComment,
+            Some("Comment"),
+        ),
+        KeyBinding::new(main_key!("z"), field::Undo, Some("Comment > Field")),
+        KeyBinding::new(main_key!("shift-z"), field::Redo, Some("Comment > Field")),
         KeyBinding::new("space", PlayOrScroll, Some("Block")),
         KeyBinding::new("shift-right", JumpForward, Some("Block")),
         KeyBinding::new("shift-left", JumpBack, Some("Block")),

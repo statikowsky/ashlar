@@ -12,6 +12,7 @@ mod news;
 mod order;
 mod revise;
 mod search;
+pub mod talk;
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -63,6 +64,7 @@ pub use menu::{order_blocks, order_channels};
 pub use news::{OpenFeed, OpenNotices, ReadNotices};
 use order::{Card, Carried};
 use revise::Revisions;
+pub use revise::reason;
 use search::{BARS, Search};
 pub use search::{Down, Left, Open, Right, Up};
 
@@ -114,6 +116,7 @@ actions!(
         NextBlock,
         PreviousBlock,
         ToggleInfo,
+        ToggleComments,
         PlayOrScroll,
         JumpForward,
         JumpBack,
@@ -314,7 +317,7 @@ impl Browser {
         let (channel_order, block_orders) = (engine.channel_order(), engine.block_orders());
         let links = Links::new(engine.recent_channels(), engine.is_silent());
         let focus = cx.focus_handle();
-        let viewer = cx.new(|_| Viewer::new(engine.clone(), focus.clone()));
+        let viewer = cx.new(|cx| Viewer::new(engine.clone(), focus.clone(), cx));
         cx.subscribe(&viewer, |this, _, go: &Go, cx| match go {
             Go::Close => this.close_block(cx),
             Go::Step(step) => this.step_block(*step, cx),
@@ -741,7 +744,7 @@ impl Browser {
                 self.block_orders.clear();
                 self.sights = Sights::default();
                 self.leave_block(cx);
-                self.viewer.update(cx, |viewer, _| viewer.clear());
+                self.viewer.update(cx, |viewer, cx| viewer.clear(cx));
                 (self.message, self.menu, self.note) = (None, None, None);
                 if self.has_panel() {
                     self.close_palette(window, cx);
@@ -774,6 +777,43 @@ impl Browser {
                 result,
             } => self.take_link(number, channel, result, cx),
             Event::Unlinked { number, result } => self.take_unlink(number, result, cx),
+            Event::Comments {
+                block,
+                page,
+                comments,
+                total,
+            } => {
+                let talk = self.viewer.read(cx).talk().clone();
+                talk.update(cx, |talk, cx| talk.put(block, page, comments, total, cx));
+            }
+            Event::CommentsFailed { block, error } => {
+                let talk = self.viewer.read(cx).talk().clone();
+                talk.update(cx, |talk, cx| talk.failed(block, &error, cx));
+            }
+            Event::Commented {
+                number,
+                block,
+                result,
+            } => {
+                let talk = self.viewer.read(cx).talk().clone();
+                let note = talk.update(cx, |talk, cx| {
+                    talk.commented(number, block, result, window, cx)
+                });
+                if let Some(note) = note {
+                    self.tell(note, cx);
+                }
+            }
+            Event::Erased {
+                block,
+                comment,
+                result,
+            } => {
+                let talk = self.viewer.read(cx).talk().clone();
+                let note = talk.update(cx, |talk, cx| talk.erased(block, comment, result, cx));
+                if let Some(note) = note {
+                    self.tell(note, cx);
+                }
+            }
             Event::Block(_)
             | Event::BlockFailed { .. }
             | Event::Picture { .. }
@@ -1155,6 +1195,10 @@ impl Browser {
             }
             _ => {
                 self.click_result();
+                let news = item.news.as_ref();
+                if news.is_some_and(|news| news.words.is_some()) {
+                    self.viewer.update(cx, |viewer, _| viewer.show_talk());
+                }
                 self.open_block(index, cx);
             }
         }
@@ -1390,6 +1434,7 @@ impl Browser {
             can_edit: self
                 .item_to_connect(None, cx)
                 .is_some_and(|item| self.can_edit(&item, cx)),
+            can_comment: self.sidebar.is_some(),
         };
         viewer.update(cx, |viewer, cx| viewer.frame(scene, window, cx));
     }
@@ -1524,6 +1569,9 @@ impl Browser {
             commands.push(("Mark All Notifications as Read", Box::new(ReadNotices)));
         }
         let block = self.block_is_open(cx);
+        if block {
+            commands.insert(0, ("Comments", Box::new(ToggleComments)));
+        }
         if self.item_to_like(cx).is_some() {
             commands.insert(0, ("More Like This Image", Box::new(MoreLikeThis)));
         }
@@ -1719,6 +1767,9 @@ impl Browser {
             return cx.notify();
         }
         if self.block_is_open(cx) {
+            if self.viewer.read(cx).is_writing(window, cx) {
+                return window.focus(&self.focus, cx);
+            }
             return self.close_block(cx);
         }
         if self.search.is_some() {
@@ -1736,6 +1787,12 @@ impl Browser {
         {
             self.open_news(&slug, cx);
         }
+        let talk = self.viewer.read(cx).talk().clone();
+        talk.update(cx, |talk, cx| {
+            if talk.is_open() {
+                talk.open(cx);
+            }
+        });
         self.channel.mark_stale();
         self.thumbs.retry();
         self.engine.refresh_channels();
@@ -2445,11 +2502,17 @@ impl Render for Browser {
         if field.is_focused(window) && (!searches || block) {
             window.focus(&self.focus, cx);
         }
+        let writes = self.viewer.read(cx).is_writing(window, cx);
+        if !writes {
+            let talk = self.viewer.read(cx).talk().clone();
+            talk.update(cx, |talk, cx| talk.leave(window, cx));
+        }
         // The scroll keys must not take the space key from the palette.
         let covered = self.has_panel() || self.settings_open || self.sign_in != SignInPanel::Closed;
         let mut keys = KeyContext::default();
         keys.add(match (covered, block) {
             (true, _) => "Page",
+            (false, true) if writes => "Page",
             (false, true) => "Block",
             (false, false) if field.is_focused(window) => "Search",
             (false, false) => "Grid",
@@ -2638,6 +2701,10 @@ impl Render for Browser {
                     .on_action(cx.listener(|this, _: &ToggleSound, _, cx| {
                         this.viewer.update(cx, |viewer, cx| viewer.toggle_sound(cx));
                     }))
+                    .on_action(cx.listener(|this, _: &ToggleComments, window, cx| {
+                        this.viewer
+                            .update(cx, |viewer, cx| viewer.toggle_talk(window, cx));
+                    }))
                     .on_action(cx.listener(|this, _: &ToggleInfo, _, cx| {
                         this.viewer.update(cx, |viewer, cx| viewer.toggle_info(cx));
                     }))
@@ -2645,7 +2712,7 @@ impl Render for Browser {
     }
 }
 
-fn unix_time() -> u64 {
+pub fn unix_time() -> u64 {
     let time = SystemTime::now().duration_since(UNIX_EPOCH);
     time.map_or(0, |time| time.as_secs())
 }
@@ -2665,6 +2732,7 @@ pub fn keep_keys(view: &gpui::NativeView) {
     view.reserve_action::<JumpBack>();
     view.reserve_action::<ToggleSound>();
     view.reserve_action::<ToggleInfo>();
+    view.reserve_action::<ToggleComments>();
     view.reserve_action::<OpenPalette>();
     view.reserve_action::<OpenSearch>();
     view.reserve_action::<FilterChannel>();
@@ -2708,7 +2776,7 @@ mod tests {
     use ashlar_core::{ChannelInfo, Config, PER_PAGE, Visibility};
     use gpui::{ClipboardItem, Modifiers, TestAppContext, VisualTestContext, size};
 
-    const MAIN_KEY: &str = if cfg!(target_os = "macos") {
+    pub(super) const MAIN_KEY: &str = if cfg!(target_os = "macos") {
         "cmd"
     } else {
         "ctrl"
@@ -3728,6 +3796,7 @@ mod tests {
             added_by: None,
             added_by_home: None,
             added: None,
+            comments: None,
         }
     }
 

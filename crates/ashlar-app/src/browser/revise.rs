@@ -506,7 +506,7 @@ impl Browser {
     }
 }
 
-fn reason(refusal: Refusal) -> String {
+pub fn reason(refusal: Refusal) -> String {
     match refusal {
         Refusal::NoAccess => "Are.na refused it".into(),
         Refusal::NoConnection => "no connection to Are.na".into(),

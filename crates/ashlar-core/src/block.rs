@@ -33,6 +33,8 @@ pub struct Block {
     pub added_by_home: Option<Arc<str>>,
     /// The day, for example "3 Aug 2024".
     pub added: Option<String>,
+    /// The number of comments, if the page has it.
+    pub comments: Option<u32>,
 }
 
 /// Where a block comes from. The address is always a web address.
@@ -66,6 +68,7 @@ struct Wire {
     user: Option<WireUser>,
     created_at: Option<String>,
     connection: Option<WireConnection>,
+    comment_count: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -186,6 +189,7 @@ pub(crate) fn parse(value: Value) -> Result<Block, serde_json::Error> {
     let by = by.or(wire.user);
     Ok(Block {
         id: wire.id,
+        comments: wire.comment_count,
         kind,
         title: wire
             .title
