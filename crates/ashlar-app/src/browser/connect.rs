@@ -179,7 +179,7 @@ impl Links {
 
     #[cfg(all(test, feature = "shots"))]
     pub(super) fn last_piece(&self) -> Option<Piece> {
-        self.made.last()?.piece.clone()
+        self.made.iter().rev().find_map(|made| made.piece.clone())
     }
 
     #[cfg(all(test, feature = "shots"))]
@@ -623,7 +623,7 @@ impl Browser {
                         this.take_out(item.clone(), channel.clone(), cx);
                     }
                 }
-                Picked::Nothing => this.close_palette(window, cx),
+                Picked::Nothing => this.leave_palette(window, cx),
             },
         )
         .detach();

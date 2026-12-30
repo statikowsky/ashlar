@@ -86,11 +86,12 @@ Right-click a channel in the sidebar to change it or to delete it. For the open 
 Open one of your channels, and press ⌘V. Ashlar shows the text, the link, the image or the files from the clipboard, and Enter adds them. You can also drop files on the grid.
 
 - `More channels…`, or ⇧Enter, adds the new block to more than one of your channels.
+- Files that you drop go into the open channel at once. To select more channels, drop them on `More channels…`: this area shows while you hold files over the grid.
 - A link to an Are.na channel opens this channel, as before.
 - Are.na needs some seconds for a link or a file. Until then, the block shows `In process…`.
 - ⌘Z takes the new block out of the channel. But the block stays on Are.na without a channel, because Ashlar cannot delete it there.
 
-⇧⌘N opens a panel to write a new text.
+⇧⌘N opens a panel to write a new text. `More channels…`, or ⇧⌘Enter, adds it to more than one channel. If you press Esc there, your text comes back.
 
 ### Change blocks
 

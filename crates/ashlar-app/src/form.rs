@@ -17,9 +17,9 @@ use crate::picker::{
     ENTER, NextVisibility, PreviousVisibility, key, next_visibility, visibilities,
 };
 use crate::theme::Theme;
-use crate::tools::key_for;
+use crate::tools::{key_for, tip};
 
-actions!(form, [Save, NextField, PreviousField]);
+actions!(form, [Save, SaveMore, NextField, PreviousField]);
 
 /// The height of a line of text.
 const LINE: f32 = 19.0;
@@ -28,6 +28,8 @@ const OTHERS: f32 = 450.0;
 
 pub enum Answer {
     Save,
+    /// The user wants to select the channels for the new text.
+    More,
     Cancel,
 }
 
@@ -98,6 +100,8 @@ pub struct Form {
     note: Option<SharedString>,
     /// The user pressed Esc one time.
     leaves: bool,
+    /// The user can select more channels.
+    has_more: bool,
 }
 
 impl EventEmitter<Answer> for Form {}
@@ -127,7 +131,13 @@ impl Form {
             state: State::default(),
             note: None,
             leaves: false,
+            has_more: false,
         }
+    }
+
+    pub fn with_more(mut self) -> Self {
+        self.has_more = true;
+        self
     }
 
     /// Adds a field. Without a text, it waits for [`Form::fill`].
@@ -252,6 +262,12 @@ impl Form {
     fn save(&mut self, cx: &mut Context<Self>) {
         if self.can_save(cx) {
             cx.emit(Answer::Save);
+        }
+    }
+
+    fn save_more(&mut self, cx: &mut Context<Self>) {
+        if self.has_more && self.can_save(cx) {
+            cx.emit(Answer::More);
         }
     }
 
@@ -433,6 +449,15 @@ impl Render for Form {
                     .text_color(theme.text)
                     .child(note)
             }))
+            .children(self.has_more.then(|| {
+                button("more", "More channels…", &theme)
+                    .debug_selector(|| "form-more".into())
+                    .when(!can_save, |button| button.opacity(0.5).cursor_default())
+                    .when_some(key_for(&SaveMore, cx), |button, key| {
+                        button.tooltip(tip(format!("Add to more channels ({key})")))
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| this.save_more(cx)))
+            }))
             .child(
                 button("save", self.verb, &theme)
                     .debug_selector(|| "save".into())
@@ -476,6 +501,7 @@ impl Render for Form {
             .key_context("Palette Form")
             .on_action(cx.listener(|this, _: &Run, _, cx| this.save(cx)))
             .on_action(cx.listener(|this, _: &Save, _, cx| this.save(cx)))
+            .on_action(cx.listener(|this, _: &SaveMore, _, cx| this.save_more(cx)))
             .on_action(cx.listener(|this, _: &NextField, window, cx| this.step(1, window, cx)))
             .on_action(cx.listener(|this, _: &PreviousField, window, cx| {
                 this.step(-1, window, cx);

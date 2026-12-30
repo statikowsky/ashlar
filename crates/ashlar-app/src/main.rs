@@ -288,6 +288,9 @@ fn main() {
     });
     gpui_platform::application().run(move |cx: &mut App| {
         commands(cx);
+        if options.ghost {
+            cx.set_global(browser::Quiet);
+        }
         let engine = Arc::new(engine);
         let changes = engine.clone();
         cx.on_app_quit(move |_| {
@@ -508,6 +511,7 @@ fn shortcuts() -> Vec<KeyBinding> {
         KeyBinding::new(main_key!("z"), Undo, Some("Picker")),
         KeyBinding::new(main_key!("z"), Undo, Some("Undo")),
         KeyBinding::new(main_key!("enter"), form::Save, Some("Form")),
+        KeyBinding::new(main_key!("shift-enter"), form::SaveMore, Some("Form")),
         KeyBinding::new("tab", form::NextField, Some("Form")),
         KeyBinding::new("shift-tab", form::PreviousField, Some("Form")),
         KeyBinding::new("right", picker::NextVisibility, Some("Choice")),

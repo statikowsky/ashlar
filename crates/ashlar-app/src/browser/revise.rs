@@ -49,6 +49,8 @@ pub struct Revisions {
     pub(super) panel: Option<Panel>,
     /// The panel waits for a token that can write.
     parked: Option<Panel>,
+    /// The panel with a new text, while the user selects the channels for it.
+    behind: Option<Panel>,
     /// The changes without an answer.
     sent: Vec<(u64, Task)>,
     /// The new and the changed channels. The list of the server can be
@@ -222,7 +224,8 @@ impl Browser {
         };
         let title = channel.title.clone().unwrap_or_default();
         let form = cx.new(|cx| {
-            Form::new(format!("New text in {title}"), "Add", cx).with(What::Text, 12, Some(""), cx)
+            let form = Form::new(format!("New text in {title}"), "Add", cx);
+            form.with(What::Text, 12, Some(""), cx).with_more()
         });
         self.open_form(form, Task::Text(channel), window, cx);
     }
@@ -243,6 +246,7 @@ impl Browser {
         }
         cx.subscribe_in(&form, window, |this, _, answer, window, cx| match answer {
             Answer::Save => this.send_form(window, cx),
+            Answer::More => this.pick_for_text(window, cx),
             Answer::Cancel => this.close_palette(window, cx),
         })
         .detach();
@@ -256,6 +260,37 @@ impl Browser {
             window,
             cx,
         );
+    }
+
+    /// The user selects the channels for the new text. Without a selection, the
+    /// text comes back.
+    fn pick_for_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = self.revisions.panel.take() else {
+            return;
+        };
+        let Task::Text(channel) = &panel.task else {
+            self.revisions.panel = Some(panel);
+            return;
+        };
+        let channel = channel.clone();
+        let text = panel.form.read(cx).fields(cx).text.unwrap_or_default();
+        self.close_palette(window, cx);
+        let pieces = vec![Piece::Text(text.trim().into())];
+        self.pick_channels(pieces, channel, window, cx);
+        self.revisions.behind = Some(panel);
+    }
+
+    /// The user leaves the panel that is open now.
+    pub(super) fn leave_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let behind = self.revisions.behind.take();
+        self.close_palette(window, cx);
+        if let Some(panel) = behind {
+            self.show_panel(panel, window, cx);
+        }
+    }
+
+    pub(super) fn forget_text(&mut self) {
+        self.revisions.behind = None;
     }
 
     fn show_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
@@ -532,6 +567,11 @@ mod tests {
         "cmd-enter"
     } else {
         "ctrl-enter"
+    };
+    const SAVE_MORE: &str = if cfg!(target_os = "macos") {
+        "cmd-shift-enter"
+    } else {
+        "ctrl-shift-enter"
     };
     const UNDO: &str = if cfg!(target_os = "macos") {
         "cmd-z"
@@ -819,6 +859,50 @@ mod tests {
         assert_eq!(count(cx), 2);
         cx.simulate_keystrokes(UNDO);
         assert_eq!(count(cx), 1);
+    }
+
+    #[gpui::test]
+    fn a_new_text_goes_into_many_channels(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        sign_in(&browser, cx);
+        paste("c1", cx);
+        fill_kinds(&browser, &[Kind::Image], 1, 1, cx);
+        let picks = |cx: &mut VisualTestContext| {
+            let is_open = |b: &Browser| b.links.picker.is_some();
+            browser.read_with(cx, |b, _| is_open(b))
+        };
+        cx.dispatch_action(NewText);
+        // There is no text yet.
+        cx.simulate_keystrokes(SAVE_MORE);
+        assert!(is_open(&browser, cx) && !picks(cx));
+        cx.simulate_input("A line");
+        cx.simulate_keystrokes(SAVE_MORE);
+        assert!(!is_open(&browser, cx) && picks(cx));
+        // The text comes back when the user does not select the channels.
+        cx.simulate_keystrokes("escape");
+        assert!(is_open(&browser, cx) && !picks(cx));
+        cx.simulate_input(" more");
+        press("form-more", cx);
+        cx.simulate_input("channel 4");
+        cx.simulate_keystrokes("shift-enter enter");
+        assert!(!is_open(&browser, cx) && !picks(cx));
+        let (piece, note) = browser.read_with(cx, |b, _| {
+            let note = b.note.as_ref().map(|note| note.text());
+            (b.links.last_piece(), note.unwrap_or_default())
+        });
+        assert_eq!(piece, Some(Piece::Text("A line more".into())));
+        assert_eq!(note, "Added to 2 channels");
+        // It does not come back after another panel.
+        press("tool-new", cx);
+        cx.simulate_keystrokes("escape");
+        assert!(!is_open(&browser, cx));
+        // A sign-out deletes it.
+        cx.dispatch_action(NewText);
+        cx.simulate_input("Secret");
+        cx.simulate_keystrokes(SAVE_MORE);
+        give(&browser, Event::SignedOut, cx);
+        assert!(!is_open(&browser, cx) && !picks(cx));
+        assert!(browser.read_with(cx, |b, _| b.revisions.behind.is_none()));
     }
 
     #[gpui::test]

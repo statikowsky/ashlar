@@ -6,12 +6,17 @@ use std::sync::Arc;
 use ashlar_core::add::MOST_FILES;
 use ashlar_core::{Addition, Item, Piece, Refusal, links};
 use gpui::{
-    App, ClipboardEntry, ClipboardItem, Context, DragMoveEvent, ExternalPaths, Focusable,
+    App, ClipboardEntry, ClipboardItem, Context, DragMoveEvent, ExternalPaths, Focusable, Global,
     InputEvent as _, Window, prelude::*,
 };
 
 use super::{Browser, Paste, SignInPanel};
 use crate::adder::{Adder, Answer};
+
+/// The window is only for a test, so it must not take the focus of the user.
+pub struct Quiet;
+
+impl Global for Quiet {}
 
 impl Browser {
     /// A link to a channel or to a person opens it. All other things go into the open
@@ -148,6 +153,29 @@ impl Browser {
             Some(_) if pieces.len() > MOST_FILES => self.tell(too_many(), cx),
             Some(channel) => self.add(pieces, &[channel], cx),
             None => self.tell("You can add blocks only to your own channels", cx),
+        }
+    }
+
+    /// The user dropped the files on "More channels…".
+    pub(super) fn drop_for_many(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pieces = files(paths);
+        match self.channel_to_fill(cx) {
+            Some(_) if pieces.len() > MOST_FILES => self.tell(too_many(), cx),
+            Some(_) if self.has_panel() => {}
+            Some(channel) => {
+                self.pick_channels(pieces, channel, window, cx);
+                // The files come from another app, which still has the keys.
+                if !cx.has_global::<Quiet>() {
+                    cx.activate(true);
+                    window.activate_window();
+                }
+            }
+            None => {}
         }
     }
 
@@ -309,6 +337,39 @@ mod tests {
         paste("https://www.are.na/ana/some-channel", cx);
         send(enter(), cx);
         assert!(!shows(cx));
+    }
+
+    #[gpui::test]
+    fn dropped_files_go_into_many_channels(cx: &mut TestAppContext) {
+        let (browser, cx) = own_grid(cx);
+        let old = names(&browser, cx);
+        let drop = |cx: &mut VisualTestContext| {
+            let paths = ["/a/1.png".into(), "/a/2.png".into()];
+            let paths = ExternalPaths(paths.into_iter().collect());
+            let position = point(px(700.0), px(400.0));
+            send(FileDropEvent::Entered { position, paths }, cx);
+            let position = cx.debug_bounds("drop-more").unwrap().center();
+            send(FileDropEvent::Pending { position }, cx);
+            send(FileDropEvent::Submit { position }, cx);
+        };
+        let picks =
+            |cx: &mut VisualTestContext| browser.read_with(cx, |b, _| b.links.picker.is_some());
+        // Nothing goes to Are.na before the user selects the channels.
+        drop(cx);
+        assert!(picks(cx));
+        assert_eq!(names(&browser, cx), old);
+        cx.simulate_keystrokes("escape");
+        assert!(!picks(cx));
+        assert_eq!(names(&browser, cx), old);
+        drop(cx);
+        cx.simulate_input("channel 4");
+        cx.simulate_keystrokes("shift-enter enter");
+        assert!(!picks(cx));
+        assert_eq!(names(&browser, cx).len(), old.len() + 2);
+        let wanted = ("Added 2 files to 2 channels".to_owned(), Some(Act::Undo));
+        assert_eq!(note(&browser, cx), wanted);
+        cx.simulate_keystrokes(UNDO);
+        assert_eq!(names(&browser, cx), old);
     }
 
     #[gpui::test]

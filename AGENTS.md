@@ -54,6 +54,8 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - A removed block also goes out of the local pages in all orders (`Store::take_out`) and out of the search (`Shared::hide`).
 - `add.rs` in the core makes new blocks. A file goes to the storage of Are.na first (`Client::upload`), on its own thread, so that the other changes do not wait. The token must not go to the storage. The name of a file goes there only through `plain_name`.
 - An undo of an addition is a `Removal` with its number. The engine finds the real block (`Made::added`), or stops the upload (`Shared::uploads`). It cannot delete the block on Are.na: that is why a paste asks first.
+- `Revisions::behind` keeps the panel with a new text while the user selects the channels for it: `leave_palette` shows it again, and `close_palette` deletes it.
+- `browser::Quiet` says that the window is only for a test. Code that makes Ashlar the active app must look at it.
 - A new block for many channels is one `Addition`: the server makes it in the first channel, and then the engine sends `Addition::then`, on the same thread. In the UI, the other channels have `Made::after` until the answer comes. When the first channel does not work, nothing goes to the others, and a second try sends all of them.
 - After a lost answer, `find_added` looks for the new block at the top of the channel, without the blocks that were there before (`Made::known`).
 - An item that the server does not have is a draft (`Item::draft`): it does not open, and nothing connects it. `Shared::watch` gets the first page again until no block is `Kind::Pending`.

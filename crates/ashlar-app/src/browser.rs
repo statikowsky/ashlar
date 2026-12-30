@@ -59,6 +59,7 @@ use crate::viewer::{Go, Scene, Viewer};
 use crate::zoom::{At, GAP, Layout, Space, Zoom};
 
 use activity::Activity;
+pub use add::Quiet;
 pub use care::{Care, Places};
 use connect::Links;
 pub use explore::{Explore, SearchArena};
@@ -141,6 +142,8 @@ pub struct OrderChannels(pub ChannelOrder);
 pub struct OrderBlocks(pub BlockOrder);
 
 const MARGIN: f32 = 24.0;
+/// The height of the area for files that go into more than one channel.
+const DROP_MORE: f32 = 96.0;
 pub const HEADER: f32 = 48.0;
 /// The space for the window buttons of macOS, which are inside the header.
 pub const WINDOW_BUTTONS: f32 = if cfg!(target_os = "macos") {
@@ -1757,6 +1760,7 @@ impl Browser {
         self.links.pieces.clear();
         self.links.many.clear();
         self.revisions.panel = None;
+        self.forget_text();
         let field = self.field.focus_handle(cx);
         let before = self.before_palette.take();
         let focus = before.filter(|before| *before == field);
@@ -1774,7 +1778,7 @@ impl Browser {
         }
         if self.has_panel() {
             if self.can_leave_form(cx) {
-                self.close_palette(window, cx);
+                self.leave_palette(window, cx);
             }
             return;
         }
@@ -2578,6 +2582,26 @@ impl Render for Browser {
         let target = self.channel_to_fill(cx).filter(|_| self.holds_files);
         let target = target.map(|channel| {
             let title = channel.title.unwrap_or_default();
+            let color = theme.text;
+            let more = div()
+                .id("drop-more")
+                .debug_selector(|| "drop-more".into())
+                .absolute()
+                .bottom_4()
+                .left_4()
+                .right_4()
+                .h(px(DROP_MORE))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(theme.background)
+                .border_1()
+                .border_color(theme.line_hover)
+                .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_color(color))
+                .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                    this.drop_for_many(paths, window, cx);
+                }))
+                .child("More channels…");
             div()
                 .debug_selector(|| "drop-target".into())
                 .absolute()
@@ -2592,6 +2616,7 @@ impl Render for Browser {
                 .border_1()
                 .border_color(theme.line_hover)
                 .child(format!("Add to {title}"))
+                .child(more)
         });
         let main = (!covers).then(|| {
             let header = match (searches, explores) {
