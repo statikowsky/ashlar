@@ -2,17 +2,25 @@
 # Makes target/Ashlar.app, the app for macOS with its icon.
 #   ./bundle.sh            the build to ship
 #   ./bundle.sh release    compiles faster
+#   ./bundle.sh install    the build to ship, in the Applications folder
 # The app has no Developer ID signature: another Mac shows a warning.
 set -eu
 cd "$(dirname "$0")"
 profile=${1:-dist}
 target=${CARGO_TARGET_DIR:-target}
+app=$target/Ashlar.app
+installed=
+if [ "$profile" = install ]; then
+    profile=dist
+    # Another folder: the owner can have the app in target/ open.
+    app=$target/install/Ashlar.app
+    installed=/Applications/Ashlar.app
+fi
 cargo build --profile "$profile" -p ashlar-app
 program=$target/$profile/ashlar
 version=$(cargo pkgid -p ashlar-app | sed 's/.*[#@]//')
 oldest=$(otool -l "$program" | awk '/minos/ { print $2; exit }')
 
-app=$target/Ashlar.app
 contents=$app/Contents
 rm -rf "$app"
 mkdir -p "$contents/MacOS" "$contents/Resources"
@@ -56,4 +64,16 @@ cat >"$contents/Info.plist" <<PLIST
 PLIST
 plutil -lint -s "$contents/Info.plist"
 codesign --force --sign - "$app"
+
+if [ -n "$installed" ]; then
+    # An open app keeps its old files until it quits, so nothing overwrites them.
+    old=$target/install/old
+    rm -rf "$old"
+    mkdir -p "$old"
+    if [ -e "$installed" ]; then
+        mv "$installed" "$old/"
+    fi
+    mv "$app" "$installed"
+    app=$installed
+fi
 echo "$app"

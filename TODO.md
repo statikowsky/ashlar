@@ -15,11 +15,7 @@ Ashlar has the channels of other people, the feed, the notifications, the commen
 
 Load these pages only while the user looks at them. The API forbids bulk downloads, so the offline copy stays only for the user's own channels.
 
-## 2. A real installation
-
-- Ashlar opens from `target/`, the build folder. `cargo clean` deletes it. Put the app into the Applications folder.
-
-## 3. Only to share the app
+## 2. Only to share the app
 
 - A signature and a notarization from Apple. Without them, another Mac shows a warning.
 - Automatic updates.

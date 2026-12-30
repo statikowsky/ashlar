@@ -10,6 +10,7 @@ Status: it shows your channels in a sidebar, each channel as a grid of blocks, a
 ./dev.sh arena-influences                      # hot reload
 cargo run --release -- arena-influences        # full speed
 ./bundle.sh                                    # macOS: target/Ashlar.app
+./bundle.sh install                            # macOS: /Applications/Ashlar.app
 ```
 
 The argument is a channel link or a slug. Without one, Ashlar opens the last channel.

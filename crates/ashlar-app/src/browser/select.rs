@@ -483,10 +483,11 @@ impl Browser {
     /// Takes back what did not go to the server.
     pub(super) fn stop_batch(&mut self, cx: &mut Context<Self>) {
         let numbers = self.empty_queue(cx);
-        self.batch.later.clear();
+        let later = std::mem::take(&mut self.batch.later);
+        let count = numbers.len() + later.values().map(Vec::len).sum::<usize>();
         self.links.no_failure(&numbers);
         self.tell(
-            format!("{} did not go to Are.na", plural(numbers.len(), "change")),
+            format!("{} did not go to Are.na", plural(count, "change")),
             cx,
         );
     }
@@ -967,6 +968,30 @@ mod tests {
         assert_eq!(browser.read_with(cx, |b, _| b.batch.left()), 0);
         cx.simulate_keystrokes(&format!("{MAIN_KEY}-z"));
         assert_eq!(count(&browser, 90, cx), 0);
+    }
+
+    #[gpui::test]
+    fn a_stop_also_counts_the_blocks_for_a_new_channel(cx: &mut TestAppContext) {
+        let (browser, cx) = grid(cx);
+        click_with_shift("block-0", cx);
+        click_with_shift("block-2", cx);
+        let choice = Choice::New {
+            title: "Rooms".into(),
+            visibility: Visibility::Closed,
+        };
+        connect(&browser, choice, cx);
+        press("stop-batch", cx);
+        assert_eq!(note(&browser, cx), "2 changes did not go to Are.na");
+        let number = browser.read_with(cx, |b, _| b.batch.flight[0].number);
+        let event = Event::Linked {
+            number,
+            channel: Some(channel(90)),
+            result: Linking::Done,
+        };
+        give(&browser, event, cx);
+        // Only the block that made the channel is there.
+        assert_eq!(browser.read_with(cx, |b, _| b.batch.left()), 0);
+        assert_eq!(count(&browser, 90, cx), 1);
     }
 
     #[gpui::test]

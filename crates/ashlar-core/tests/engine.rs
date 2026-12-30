@@ -2167,7 +2167,9 @@ fn a_pause_stops_the_work_on_images() {
     engine.pause_sights(false);
     let done = |progress: Progress| progress.done == 117;
     wait_for_sights(&events, |sights| sights.alike.is_some_and(done));
-    assert_eq!(looks.load(Ordering::Relaxed), 117);
+    // The result of the image from the time of the pause was not saved, so the
+    // worker possibly looked at this one two times.
+    assert!((117..=118).contains(&looks.load(Ordering::Relaxed)));
 }
 
 /// An engine with a signed-in user, and a function that connects a block.
