@@ -15,6 +15,7 @@ use crate::engine::{Engine, Event, Shared};
 use crate::model::{self, Item, Key, Linked, Visibility};
 use crate::order::BlockOrder;
 use crate::revise::{Deletion, NewChannel, Revision};
+use crate::shift::Shift;
 
 /// After the last change, Ashlar waits for this time. Then it gets the list
 /// of channels again: the search and the offline copy need it.
@@ -93,13 +94,14 @@ pub(crate) enum Change {
     /// Takes back the link with this number.
     Unlink(u64),
     Remove(Removal),
+    Shift(Shift),
     Revise(Revision),
     Create(NewChannel),
     Delete(Deletion),
 }
 
 /// The number of a channel, and an item in it.
-type Spot = (u64, Key);
+pub(crate) type Spot = (u64, Key);
 
 /// What Ashlar changed since its start.
 #[derive(Default)]
@@ -111,9 +113,19 @@ pub(crate) struct Made {
     /// The links that worked, by their number.
     links: HashMap<u64, Spot>,
     /// The connections that the server has now for them.
-    connections: HashMap<Spot, u64>,
+    pub connections: HashMap<Spot, u64>,
     /// Where the item of a removal was.
     places: HashMap<u64, Place>,
+}
+
+impl Made {
+    /// The item on the server. An addition that did not work has none.
+    pub fn real(&self, item: Key) -> Option<Key> {
+        match item.draft_number() {
+            Some(number) => self.added.get(&number).copied(),
+            None => Some(item),
+        }
+    }
 }
 
 struct Place {
@@ -249,6 +261,11 @@ impl Shared {
                 Change::Add(Addition { number, .. }, _) => {
                     add::answer(number, Err(Refusal::NoConnection))
                 }
+                Change::Shift(Shift { number, back, .. }) => Event::Shifted {
+                    number,
+                    back,
+                    result: Err(Refusal::NoConnection),
+                },
                 Change::Revise(Revision { number, .. }) => Event::Revised {
                     number,
                     result: Err(Refusal::NoConnection),
@@ -312,6 +329,18 @@ impl Shared {
                 }
                 let result = result.map_err(|error| self.refusal(error));
                 (self.sink)(add::answer(number, result));
+                is_new
+            }
+            Change::Shift(shift) => {
+                let result = self.shift(&shift, made, &token);
+                let (number, back) = (shift.number, shift.back);
+                let result = result.map_err(|error| self.refusal(error));
+                let is_new = result.is_ok();
+                (self.sink)(Event::Shifted {
+                    number,
+                    back,
+                    result,
+                });
                 is_new
             }
             Change::Revise(revision) => {
@@ -392,10 +421,10 @@ impl Shared {
     /// Removes an item, and gives its position. There is none when it was not
     /// in the channel.
     fn remove(&self, removal: &Removal, made: &Made, token: &str) -> Result<Option<u64>, Error> {
-        let known = made.connections.get(&(removal.channel, removal.item));
-        let connection = match known {
+        let spot = (removal.channel, removal.item);
+        let connection = match made.connections.get(&spot) {
             Some(connection) => Some(*connection),
-            None => self.connection(removal, token)?,
+            None => self.connection(spot, &removal.slug, token)?,
         };
         let Some(connection) = connection else {
             return Ok(None);
@@ -413,23 +442,22 @@ impl Shared {
 
     /// Looks for the connection of an item: in the local pages, in the list
     /// of the user's connections, and then in the pages of the server.
-    fn connection(&self, removal: &Removal, token: &str) -> Result<Option<u64>, Error> {
-        let Removal {
-            item,
-            channel,
-            slug,
-            ..
-        } = removal;
-        if let Ok(Some(connection)) = self.store.connection(slug, *item) {
+    pub(crate) fn connection(
+        &self,
+        (channel, item): Spot,
+        slug: &str,
+        token: &str,
+    ) -> Result<Option<u64>, Error> {
+        if let Ok(Some(connection)) = self.store.connection(slug, item) {
             return Ok(Some(connection));
         }
         if !item.is_channel
-            && let Some(linked) = self.linked(item.id, *channel, token)?
+            && let Some(linked) = self.linked(item.id, channel, token)?
             && let Some(connection) = linked.connection
         {
             return Ok(Some(connection));
         }
-        self.search_pages(slug, *item)
+        self.search_pages(slug, item)
     }
 
     /// Looks for the connection of an item in the pages of the server.

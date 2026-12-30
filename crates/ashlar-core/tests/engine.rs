@@ -14,8 +14,8 @@ use ashlar_core::store::Store;
 use ashlar_core::{
     Addition, Block, BlockJob, BlockOrder, Config, Deletion, Describer, Engine, Event, Eyes,
     Fields, FileState, Groups, Item, Key, Kind, Link, Linking, Missing, Model, ModelFile,
-    NewChannel, Part, PictureJob, Piece, Progress, Query, Refusal, Removal, Revision, Sight,
-    Sights, Step, SyncState, Target, ThumbJob, ThumbKey, Visibility,
+    NewChannel, Part, PictureJob, Piece, Progress, Query, Refusal, Removal, Revision, Shift, Sight,
+    Sights, Step, SyncState, Target, ThumbJob, ThumbKey, Visibility, Where,
 };
 
 const TOKEN: &str = "good-token";
@@ -326,6 +326,28 @@ fn change(request: &Request, world: &mut World) -> Option<(u16, Vec<u8>)> {
             world.links.push(Some((block, to)));
             let answer = format!(r#"{{"data":[{{"id":{}}}]}}"#, world.links.len());
             Some((if block == 408 { 0 } else { 201 }, answer.into()))
+        }
+        ("POST", _) if path.ends_with("/move") => {
+            let id: u64 = path.split('/').nth(3)?.parse().ok()?;
+            let place = world.shelf.iter().position(|(it, _)| *it == id)?;
+            let item = world.shelf.remove(place);
+            if item.1 == 1403 {
+                world.shelf.insert(place, item);
+                return Some((403, b"{}".into()));
+            }
+            let count = world.shelf.len();
+            let place = match body["movement"].as_str().unwrap() {
+                "move_to_top" => 0,
+                "move_to_bottom" => count,
+                _ => count + 1 - body["position"].as_u64().unwrap() as usize,
+            };
+            world.shelf.insert(place, item);
+            // The answer is lost.
+            let status = if item.1 == 1408 { 0 } else { 200 };
+            Some((
+                status,
+                format!(r#"{{"id":{id},"position":{}}}"#, count + 1 - place).into(),
+            ))
         }
         ("POST", "/v3/uploads/presign") => {
             let file = &body["files"][0];
@@ -1855,6 +1877,60 @@ fn the_texts_come_as_the_owner_wrote_them() {
     let block = texts(77, false);
     assert_eq!(block.text.as_deref(), Some("a\n\n_b_"));
     assert!(block.is_own && block.title.is_empty());
+}
+
+#[test]
+fn an_item_moves_in_its_channel() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let items = [1500, 1501, 500, 1503, 1403, 1408];
+    let (engine, events) = with_shelf(&server, dir.path(), &items);
+    let key = |id| Key {
+        id,
+        is_channel: id < 1000,
+    };
+    let below = |above: &[u64], all| Where::Below {
+        above: above.iter().map(|id| key(*id)).collect(),
+        all,
+    };
+    let shift = |id, to: Where| {
+        engine.shift(Shift {
+            number: 1,
+            item: key(id),
+            channel: SHELF,
+            slug: "c30".into(),
+            to,
+            back: false,
+        });
+        wait(&events, |event| match event {
+            Event::Shifted { result, .. } => Some(result),
+            _ => None,
+        })
+    };
+    let now = || server.world.lock().unwrap().items();
+    // Down, up, and to the ends.
+    assert_eq!(shift(1500, below(&[500, 1501], false)), Ok(()));
+    assert_eq!(now(), [1501, 500, 1500, 1503, 1403, 1408]);
+    assert_eq!(shift(1503, below(&[1501], true)), Ok(()));
+    assert_eq!(now(), [1501, 1503, 500, 1500, 1403, 1408]);
+    assert_eq!(shift(500, Where::Top), Ok(()));
+    assert_eq!(shift(1501, Where::Bottom), Ok(()));
+    assert_eq!(now(), [500, 1503, 1500, 1403, 1408, 1501]);
+    assert_eq!(shift(1501, below(&[], true)), Ok(()));
+    assert_eq!(now(), [1501, 500, 1503, 1500, 1403, 1408]);
+    // The nearest neighbor is not in the channel now.
+    assert_eq!(shift(1501, below(&[1999, 1503], false)), Ok(()));
+    assert_eq!(now(), [500, 1503, 1501, 1500, 1403, 1408]);
+    // Two times is the same as one time.
+    for _ in 0..2 {
+        let result = shift(1408, below(&[500], true));
+        assert_eq!(result, Err(Refusal::NoConnection));
+        assert_eq!(now(), [500, 1408, 1503, 1501, 1500, 1403]);
+    }
+    assert_eq!(shift(1403, Where::Top), Err(Refusal::NoAccess));
+    let gone = shift(1500, below(&[1999], false));
+    assert!(matches!(gone, Err(Refusal::Other(_))), "{gone:?}");
+    assert!(matches!(shift(1998, Where::Top), Err(Refusal::Other(_))));
+    assert_eq!(now(), [500, 1408, 1503, 1501, 1500, 1403]);
 }
 
 #[test]

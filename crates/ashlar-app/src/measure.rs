@@ -460,6 +460,9 @@ pub enum Step {
     Hover(Point<Pixels>),
     /// A text or an image file, without the clipboard: the user needs that.
     Paste(ClipboardItem),
+    /// Moves a block with the mouse, from one place to another one. With
+    /// `true`, it lets the block go there.
+    Carry(Point<Pixels>, Point<Pixels>, bool),
     /// Files over the grid.
     Hold(ExternalPaths),
     Drop(ExternalPaths),
@@ -488,6 +491,36 @@ impl Step {
             // The end of a real drop takes the focus.
             Self::Drop(paths) => {
                 browser.update(cx, |browser, cx| browser.drop_files(&paths, cx));
+                return STEP;
+            }
+            Self::Carry(from, to, ends) => {
+                let mouse = |position, pressed_button| MouseMoveEvent {
+                    position,
+                    pressed_button,
+                    ..Default::default()
+                };
+                let button = MouseButton::Left;
+                window.dispatch_event(mouse(from, None).to_platform_input(), cx);
+                let event = MouseDownEvent {
+                    button,
+                    position: from,
+                    click_count: 1,
+                    ..Default::default()
+                };
+                window.dispatch_event(event.to_platform_input(), cx);
+                let beside = from + gpui::point(gpui::px(9.0), gpui::px(0.0));
+                for position in [beside, to, to] {
+                    window.dispatch_event(mouse(position, Some(button)).to_platform_input(), cx);
+                }
+                if ends {
+                    let event = MouseUpEvent {
+                        button,
+                        position: to,
+                        click_count: 1,
+                        ..Default::default()
+                    };
+                    window.dispatch_event(event.to_platform_input(), cx);
+                }
                 return STEP;
             }
             Self::Press(key, at) => {

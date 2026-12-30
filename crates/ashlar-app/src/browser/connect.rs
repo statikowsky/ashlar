@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use ashlar_core::connect::RECENT;
 use ashlar_core::{
-    BlockOrder, Edit, Item, Key, Kind, Link, Linking, Piece, Refusal, Removal, Target, ThumbKey,
-    Visibility, Where,
+    BlockOrder, Edit, Item, Key, Kind, Link, Linking, Piece, Refusal, Removal, Shift, Target,
+    ThumbKey, Visibility, Where,
 };
 use gpui::prelude::*;
 use gpui::{Context, Entity, Focusable, Pixels, Point, SharedString, Window};
@@ -33,6 +33,8 @@ struct Made {
     group: u64,
     /// The server makes the item from this.
     piece: Option<Piece>,
+    /// The item only goes from one place to another one in its channel.
+    moves: Option<(Where, Where)>,
     /// The changes have the order in which they went to the engine. A second
     /// try is a later one.
     turn: u64,
@@ -55,6 +57,30 @@ struct Made {
     on_server: bool,
     /// An answer was an error, so `on_server` can be wrong.
     unsure: bool,
+}
+
+impl Made {
+    /// A connection that is not there yet.
+    fn new(number: u64, item: Arc<Item>, channel: &Item) -> Self {
+        Self {
+            number,
+            group: number,
+            piece: None,
+            moves: None,
+            turn: 0,
+            item,
+            was: false,
+            place: None,
+            is_new: false,
+            born: None,
+            title: channel.title.clone().unwrap_or_default(),
+            visibility: channel.visibility,
+            channel: Some(channel.clone()),
+            there: false,
+            on_server: false,
+            unsure: false,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -142,9 +168,9 @@ impl Links {
         last.is_some_and(|made| made.was && !made.there)
     }
 
-    /// The changes of an item, in the order of the user.
+    /// The connections and removals of an item, in the order of the user.
     fn of_item(&self, key: Key) -> Vec<&Made> {
-        let made = self.made.iter().filter(|made| made.item.key() == key);
+        let made = self.connections().filter(|made| made.item.key() == key);
         let mut made: Vec<_> = made.collect();
         made.sort_unstable_by_key(|made| made.turn);
         made
@@ -158,6 +184,11 @@ impl Links {
         self.failed.retain(|failed| !numbers.contains(failed));
     }
 
+    /// The changes without the ones that only move an item.
+    fn connections(&self) -> impl DoubleEndedIterator<Item = &Made> {
+        self.made.iter().filter(|made| made.moves.is_none())
+    }
+
     /// Adds the changes that the server does not know to its list.
     pub(super) fn correct(&self, channels: &mut Vec<Item>) {
         for made in &self.made {
@@ -168,13 +199,13 @@ impl Links {
                 let mut channel = channel.clone();
                 let is_here =
                     |made: &&Made| made.channel.as_ref().map(|it| it.id) == Some(channel.id);
-                let all = self.made.iter().filter(is_here);
+                let all = self.connections().filter(is_here);
                 let blocks = all.map(|made| i32::from(made.on_server) - i32::from(made.was));
                 channel.count = blocks.sum::<i32>().max(0) as u32;
                 channels.insert(0, channel);
             }
         }
-        for made in &self.made {
+        for made in self.connections() {
             let id = made.channel.as_ref().map(|channel| channel.id);
             let channel = channels.iter_mut().find(|channel| Some(channel.id) == id);
             if let Some(channel) = channel {
@@ -288,21 +319,11 @@ impl Browser {
         self.links.next += 1;
         let number = self.links.next;
         self.links.made.push(Made {
-            number,
-            group: number,
-            piece: None,
-            turn: 0,
-            item,
             was: true,
             place,
-            is_new: false,
-            born: None,
-            title: channel.title.clone().unwrap_or_default(),
-            visibility: channel.visibility,
-            channel: Some(channel),
             there: true,
             on_server: true,
-            unsure: false,
+            ..Made::new(number, item, &channel)
         });
         self.unlink(number, cx);
     }
@@ -333,6 +354,12 @@ impl Browser {
     /// What a change does in the grid. There is nothing if its place is not
     /// known: then the grid shows it after the answer of the server.
     fn edit(&self, made: &Made, there: bool) -> Option<Edit> {
+        if let Some((from, to)) = &made.moves {
+            // The other orders have nothing to do with the place.
+            let to = if there { to } else { from };
+            let is_here = self.block_order() == BlockOrder::Channel;
+            return is_here.then(|| Edit::Move(made.item.key(), to.clone()));
+        }
         if !there {
             return Some(Edit::Remove(made.item.key()));
         }
@@ -491,6 +518,7 @@ impl Browser {
             number,
             group: number,
             piece: None,
+            moves: None,
             turn: 0,
             item: item.clone(),
             was: false,
@@ -518,6 +546,10 @@ impl Browser {
 
     /// Shows the connection, and sends it to the server.
     fn link(&mut self, number: u64, check: bool, cx: &mut Context<Self>) {
+        if self.send_shift(number, false) {
+            self.show_link(number, true, cx);
+            return self.offer_undo("Moved".into(), cx);
+        }
         let silent = self.links.silent;
         let Some(made) = self.links.find(number) else {
             return;
@@ -561,6 +593,73 @@ impl Browser {
         }
     }
 
+    /// Moves an item in its channel, from one place to another one.
+    pub(super) fn shift(
+        &mut self,
+        item: Arc<Item>,
+        channel: Item,
+        places: (Where, Where),
+        cx: &mut Context<Self>,
+    ) {
+        let (key, id) = (item.key(), channel.id);
+        self.links.forget(|made| {
+            let is_here = made.channel.as_ref().is_some_and(|it| it.id == id);
+            made.moves.is_some() && made.item.key() == key && is_here
+        });
+        let number = self.links.next_change();
+        self.links.made.push(Made {
+            moves: Some(places),
+            ..Made::new(number, item, &channel)
+        });
+        self.link(number, false, cx);
+    }
+
+    /// Sends a move, or its undo. Gives false for another change.
+    fn send_shift(&mut self, number: u64, back: bool) -> bool {
+        let Some(made) = self.links.find(number) else {
+            return false;
+        };
+        let (Some((from, to)), Some(channel)) = (&made.moves, &made.channel) else {
+            return false;
+        };
+        self.engine.shift(Shift {
+            number,
+            item: made.item.key(),
+            channel: channel.id,
+            slug: channel.slug.clone().unwrap_or_default(),
+            to: if back { from.clone() } else { to.clone() },
+            back,
+        });
+        true
+    }
+
+    /// The answer to a move.
+    pub(super) fn take_shift(
+        &mut self,
+        number: u64,
+        back: bool,
+        result: Result<(), Refusal>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(()) => {
+                self.settle(number, !back, cx);
+                self.offer_failed(cx);
+            }
+            Err(refusal) => {
+                if refusal == Refusal::NoConnection {
+                    // It possibly moved, so the pages say where it is.
+                    self.channel.mark_stale();
+                    self.open = self.engine.renew();
+                }
+                match back {
+                    true => self.take_unlink(number, Err(refusal), cx),
+                    false => self.take_refusal(number, refusal, cx),
+                }
+            }
+        }
+    }
+
     pub(super) fn offer_undo(&mut self, text: String, cx: &mut Context<Self>) {
         self.tell_with(text, Some(Act::Undo), Some(UNDO_TIME), cx);
     }
@@ -571,22 +670,11 @@ impl Browser {
         for piece in pieces {
             self.links.next += 1;
             let number = self.links.next;
+            let item = Arc::new(piece.draft(number));
             self.links.made.push(Made {
-                number,
                 group,
-                item: Arc::new(piece.draft(number)),
                 piece: Some(piece),
-                turn: 0,
-                was: false,
-                place: None,
-                is_new: false,
-                born: None,
-                title: channel.title.clone().unwrap_or_default(),
-                visibility: channel.visibility,
-                channel: Some(channel.clone()),
-                there: false,
-                on_server: false,
-                unsure: false,
+                ..Made::new(number, item, channel)
             });
             self.link(number, false, cx);
         }
@@ -621,7 +709,8 @@ impl Browser {
             return;
         };
         (made.there, made.turn) = (there, turn);
-        let (key, channel) = (made.item.key(), made.channel.clone());
+        let key = made.item.key();
+        let channel = made.channel.clone().filter(|_| made.moves.is_none());
         if let Some(channel) = channel {
             let by = if there { 1 } else { -1 };
             if let Some(sidebar) = &self.sidebar {
@@ -641,7 +730,7 @@ impl Browser {
 
     /// The channels of the connections that are there, the last one first.
     fn find_recent(&mut self) {
-        let made = self.links.made.iter().rev();
+        let made = self.links.connections().rev();
         let made = made.filter(|made| made.there && !made.was && made.piece.is_none());
         let made = made.filter_map(|made| Some(made.channel.as_ref()?.id));
         let mut recent: Vec<u64> = Vec::new();
@@ -680,6 +769,11 @@ impl Browser {
     }
 
     fn unlink(&mut self, number: u64, cx: &mut Context<Self>) {
+        self.links.failed.retain(|failed| *failed != number);
+        if self.send_shift(number, true) {
+            self.show_link(number, false, cx);
+            return self.tell("Moved back", cx);
+        }
         let Some(made) = self.links.find(number) else {
             return;
         };
@@ -701,7 +795,6 @@ impl Browser {
                 slug: channel.slug.clone()?,
             })
         });
-        self.links.failed.retain(|failed| *failed != number);
         match removal {
             Some(removal) => self.engine.remove(removal),
             None => self.engine.disconnect(number),
@@ -844,6 +937,7 @@ impl Browser {
         let made = self.links.made.iter();
         let mut made = made.filter(|made| failed.contains(&made.number));
         match (failed.len(), made.next()) {
+            (1, Some(made)) if made.moves.is_some() => format!("Not moved in {}", made.title),
             (1, Some(made)) if made.on_server => format!("Not removed from {}", made.title),
             (1, Some(made)) if made.was => format!("Not put back into {}", made.title),
             (1, Some(made)) if made.piece.is_some() => format!("Not added to {}", made.title),

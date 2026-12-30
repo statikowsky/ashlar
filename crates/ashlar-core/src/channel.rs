@@ -48,6 +48,7 @@ const ABOVE: usize = 32;
 pub enum Edit {
     Remove(Key),
     Put(Arc<Item>, Where),
+    Move(Key, Where),
 }
 
 /// A place in the grid.
@@ -58,12 +59,28 @@ struct Slot {
     place: Option<usize>,
 }
 
+fn find(slots: &[Slot], key: Key) -> Option<usize> {
+    let is = |slot: &Slot| slot.item.as_ref().is_some_and(|item| item.key() == key);
+    slots.iter().position(is)
+}
+
+impl Where {
+    /// There is no place if the items next to it are on a page that is not
+    /// here.
+    fn index(&self, slots: &[Slot]) -> Option<usize> {
+        match self {
+            Self::Top => Some(0),
+            Self::Bottom => Some(slots.len()),
+            Self::Below { above, all } => {
+                let above = above.iter().find_map(|key| find(slots, *key));
+                above.map(|index| index + 1).or(all.then_some(0))
+            }
+        }
+    }
+}
+
 impl Edit {
     fn apply(&self, slots: &mut Vec<Slot>) {
-        let find = |slots: &[Slot], key: Key| {
-            let is = |slot: &Slot| slot.item.as_ref().is_some_and(|item| item.key() == key);
-            slots.iter().position(is)
-        };
         match self {
             Self::Remove(key) => {
                 if let Some(index) = find(slots, *key) {
@@ -75,18 +92,16 @@ impl Edit {
                 if find(slots, item.key()).is_some() {
                     return;
                 }
-                let index = match to {
-                    Where::Top => Some(0),
-                    Where::Bottom => Some(slots.len()),
-                    Where::Below { above, all } => {
-                        let above = above.iter().find_map(|key| find(slots, *key));
-                        above.map(|index| index + 1).or(all.then_some(0))
-                    }
-                };
-                // The other one can be on a page that is not here.
-                if let Some(index) = index {
+                if let Some(index) = to.index(slots) {
                     let item = Some(item.clone());
                     slots.insert(index, Slot { item, place: None });
+                }
+            }
+            Self::Move(key, to) => {
+                if let Some(old) = find(slots, *key) {
+                    let slot = slots.remove(old);
+                    let index = to.index(slots).unwrap_or(old);
+                    slots.insert(index, slot);
                 }
             }
         }
@@ -196,6 +211,23 @@ impl ChannelState {
         let above: Vec<_> = near.map_while(|item| Some(item?.key())).collect();
         let all = above.len() == count;
         Some(Where::Below { above, all })
+    }
+
+    /// The place before the item at `index`, as the user sees it, for `item`,
+    /// which moves away from its own place.
+    pub fn gap(&self, index: usize, item: Key) -> Where {
+        let above = (0..index).rev().map(|index| Some(self.item(index)?.key()));
+        let (mut near, mut all) = (Vec::new(), true);
+        for key in above.filter(|key| *key != Some(item)) {
+            match key {
+                Some(key) if near.len() < ABOVE => near.push(key),
+                _ => {
+                    all = false;
+                    break;
+                }
+            }
+        }
+        Where::Below { above: near, all }
     }
 
     /// Where the block is now, if it is not at `index`.
@@ -470,6 +502,45 @@ mod tests {
         let above = vec![Key::block(50)];
         assert_eq!(place, Where::Below { above, all: false });
         assert_eq!(channel.place_of(Key::block(99)), None);
+    }
+
+    #[test]
+    fn an_item_moves_to_a_gap() {
+        let mut channel = ChannelState::default();
+        channel.put_page(1, items(0..6), 6, true);
+        let key = Key::block;
+        // The user sees each gap, and the item is then there.
+        for (item, gap, wanted) in [
+            (4, 1, [0, 4, 1, 2, 3, 5]),
+            (1, 4, [0, 2, 3, 1, 4, 5]),
+            (3, 0, [3, 0, 1, 2, 4, 5]),
+            (0, 6, [1, 2, 3, 4, 5, 0]),
+            (2, 2, [0, 1, 2, 3, 4, 5]),
+            (2, 3, [0, 1, 2, 3, 4, 5]),
+        ] {
+            let (old, to) = (
+                channel.gap(item, key(item as u64)),
+                channel.gap(gap, key(item as u64)),
+            );
+            channel.set_edits(vec![Edit::Move(key(item as u64), to)]);
+            assert_eq!(ids(&channel), wanted.map(Some), "{item} to {gap}");
+            // The page of the block is still the one of the server.
+            let there = channel.find(key(item as u64)).unwrap();
+            assert_eq!(channel.page_of(there), 1);
+            channel.set_edits(vec![Edit::Move(key(item as u64), old)]);
+            assert_eq!(ids(&channel), (0..6).map(Some).collect::<Vec<_>>());
+            channel.set_edits(Vec::new());
+        }
+        channel.commit(&Edit::Move(key(5), Where::Top));
+        channel.commit(&Edit::Move(key(0), Where::Bottom));
+        assert_eq!(ids(&channel), [5, 1, 2, 3, 4, 0].map(Some));
+        // The neighbors are not here.
+        let below = Where::Below {
+            above: vec![key(99)],
+            all: false,
+        };
+        channel.commit(&Edit::Move(key(1), below));
+        assert_eq!(ids(&channel), [5, 1, 2, 3, 4, 0].map(Some));
     }
 
     #[test]

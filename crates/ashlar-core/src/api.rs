@@ -15,6 +15,7 @@ use crate::block::{self, Block};
 use crate::model::{self, Account, ChannelInfo, Item, Key, Linked, Visibility};
 use crate::order::BlockOrder;
 use crate::revise::{Fields, Texts};
+use crate::shift::Movement;
 
 pub const BASE: &str = "https://api.are.na/v3";
 const USER_AGENT: &str = concat!("Ashlar/", env!("CARGO_PKG_VERSION"));
@@ -436,6 +437,17 @@ impl Client {
     pub fn position(&self, connection: u64, token: &str) -> Result<u64, Error> {
         let answer = self.get(&format!("/connections/{connection}"), None, Some(token))?;
         model::parse_position(&answer.body).map_err(bad_json)
+    }
+
+    /// Gives a connection another position.
+    pub fn shift(&self, connection: u64, to: Movement, token: &str) -> Result<(), Error> {
+        let body = match to {
+            Movement::Top => json!({ "movement": "move_to_top" }),
+            Movement::Bottom => json!({ "movement": "move_to_bottom" }),
+            Movement::To(position) => json!({ "movement": "insert_at", "position": position }),
+        };
+        self.write(&format!("/connections/{connection}/move"), &body, token)
+            .map(|_| ())
     }
 
     /// Removes a connection. The block stays on Are.na.

@@ -189,6 +189,12 @@ pub enum Event {
     /// The first page of this channel, or another one, came again: the search
     /// can find more, and a new block can be complete.
     Refreshed(Arc<str>),
+    /// The answer to [`Engine::shift`].
+    Shifted {
+        number: u64,
+        back: bool,
+        result: Result<(), Refusal>,
+    },
     /// The answer to [`Engine::revise`]: the new state of the item.
     Revised {
         number: u64,

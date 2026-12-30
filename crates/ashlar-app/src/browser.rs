@@ -6,6 +6,7 @@
 mod add;
 mod connect;
 mod menu;
+mod order;
 mod revise;
 mod search;
 
@@ -51,6 +52,7 @@ use crate::zoom::{At, GAP, Layout, Space, Zoom};
 use connect::Links;
 use menu::{Act, Menu};
 pub use menu::{order_blocks, order_channels};
+use order::{Card, Carried};
 use revise::Revisions;
 use search::{BARS, Search};
 pub use search::{Down, Left, Open, Right, Up};
@@ -81,6 +83,8 @@ actions!(
         MoreLikeThis,
         CopyImage,
         RemoveBlock,
+        MoveToTop,
+        MoveToBottom,
         NewChannel,
         EditChannel,
         DeleteChannel,
@@ -217,6 +221,10 @@ pub struct Browser {
     palette: Option<Entity<Palette>>,
     /// The panel for a pasted block.
     adder: Option<Entity<Adder>>,
+    /// The block that the user moves with the mouse.
+    carried: Option<Carried>,
+    /// The user can move the blocks of the grid.
+    orders: bool,
     /// The changes to channels and to the texts of blocks.
     revisions: Revisions,
     /// The user holds files from another app over the window.
@@ -350,6 +358,8 @@ impl Browser {
             settings_open: false,
             palette: None,
             adder: None,
+            carried: None,
+            orders: false,
             revisions: Revisions::default(),
             holds_files: false,
             before_palette: None,
@@ -623,6 +633,11 @@ impl Browser {
                 self.ask_search(false, cx);
             }
             Event::Added { number, result } => self.take_added(number, result, cx),
+            Event::Shifted {
+                number,
+                back,
+                result,
+            } => self.take_shift(number, back, result, cx),
             Event::Revised { number, result } => self.take_revised(number, result, window, cx),
             Event::Created { number, result } => self.take_created(number, result, window, cx),
             Event::Deleted { number, result } => self.take_deleted(number, result, window, cx),
@@ -1380,6 +1395,13 @@ impl Browser {
         }
         if self.item_to_remove(None, cx).is_some() {
             commands.insert(0, ("Remove from the Channel", Box::new(RemoveBlock)));
+            if self.can_order(cx) {
+                commands.insert(
+                    0,
+                    ("Move to the Bottom of the Channel", Box::new(MoveToBottom)),
+                );
+                commands.insert(0, ("Move to the Top of the Channel", Box::new(MoveToTop)));
+            }
         }
         if self.image_to_copy(cx).is_some() {
             commands.insert(0, ("Copy the Image", Box::new(CopyImage)));
@@ -1522,6 +1544,10 @@ impl Browser {
 
     fn back(&mut self, _: &Back, window: &mut Window, cx: &mut Context<Self>) {
         if self.menu.take().is_some() {
+            return cx.notify();
+        }
+        if self.carried.take().is_some() {
+            cx.stop_active_drag(window);
             return cx.notify();
         }
         if self.has_panel() {
@@ -1990,6 +2016,9 @@ impl Browser {
         let place = thumb.map(|thumb| cell::image_place(sides.cell, thumb.aspect));
         let line = theme.line_hover;
         let like = self.like_button(index, &item, place, theme, cx);
+        let carried = self.carried.as_ref();
+        let is_carried = carried.is_some_and(|carried| carried.key == item.key());
+        let card = (self.orders && !item.key().is_draft()).then(|| image.clone());
         cell.cursor_pointer()
             .debug_selector(|| format!("block-{index}"))
             .on_mouse_down(
@@ -2006,6 +2035,12 @@ impl Browser {
                 let outside = event.modifiers().secondary(cx);
                 this.click(index, outside, cx);
             }))
+            .when_some(card, |cell, image| {
+                cell.on_drag(item.clone(), move |item, at, _, cx| {
+                    Card::new(item.clone(), image.clone(), at, cx)
+                })
+            })
+            .when(is_carried, |cell| cell.opacity(0.3))
             .relative()
             .child(cell::square(&item, image, sides, theme).hover(|style| style.border_color(line)))
             .children(self.over_result(index, place, theme, window))
@@ -2141,6 +2176,7 @@ impl Browser {
         )
         .track_scroll(&self.scroll);
         body.child(list.size_full())
+            .children(self.gap_line(&theme))
             .child(self.sensor(cx))
             .child(scrollbar)
             .into_any_element()
@@ -2164,6 +2200,8 @@ impl Render for Browser {
         self.prepare_block(window, cx);
         self.prepare_picker(cx);
         self.play(cx);
+        self.scroll_with_block(window, cx);
+        self.orders = self.can_order(cx);
         let viewer = self.viewer.read(cx);
         let (block, covers) = (viewer.is_open(), viewer.covers());
         let viewer = viewer.is_visible().then(|| {
@@ -2257,6 +2295,8 @@ impl Render for Browser {
                 .flex_col()
                 .relative()
                 .on_drag_move(cx.listener(Self::hold_files))
+                .on_drag_move(cx.listener(Self::carry))
+                .on_drop(cx.listener(|this, item: &Arc<Item>, _, cx| this.put_down(item, cx)))
                 .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                     this.drop_files(paths, cx);
                 }))
@@ -2290,6 +2330,8 @@ impl Render for Browser {
             .on_action(cx.listener(Self::copy_image))
             .on_action(cx.listener(Self::connect))
             .on_action(cx.listener(Self::remove_block))
+            .on_action(cx.listener(Self::move_to_top))
+            .on_action(cx.listener(Self::move_to_bottom))
             .on_action(cx.listener(Self::new_channel))
             .on_action(cx.listener(Self::edit_channel))
             .on_action(cx.listener(Self::delete_channel))

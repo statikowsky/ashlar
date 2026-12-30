@@ -43,10 +43,11 @@ use gpui::{
 
 use crate::browser::{
     Back, Bottom, Browser, Connect, CopyImage, DeleteChannel, EditChannel, FilterChannel, JumpBack,
-    JumpForward, MoreLikeThis, NewChannel, NextBlock, OpenPalette, OpenSearch, OpenSettings,
-    OrderBlocks, OrderChannels, PageDown, PageUp, Paste, PlayOrScroll, PreviousBlock, Quit,
-    Refresh, RemoveBlock, ShowDataFolder, SignIn, SignOut, ToggleInfo, TogglePlay, ToggleSidebar,
-    ToggleSound, ToggleSync, Top, Undo, ZoomIn, ZoomOut, ZoomReset, order_blocks, order_channels,
+    JumpForward, MoreLikeThis, MoveToBottom, MoveToTop, NewChannel, NextBlock, OpenPalette,
+    OpenSearch, OpenSettings, OrderBlocks, OrderChannels, PageDown, PageUp, Paste, PlayOrScroll,
+    PreviousBlock, Quit, Refresh, RemoveBlock, ShowDataFolder, SignIn, SignOut, ToggleInfo,
+    TogglePlay, ToggleSidebar, ToggleSound, ToggleSync, Top, Undo, ZoomIn, ZoomOut, ZoomReset,
+    order_blocks, order_channels,
 };
 
 use measure::Step;
@@ -142,6 +143,11 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
                     _ => None,
                 });
                 options.mouse.push(Step::Press(key, at));
+            }
+            "--carry" | "--move" => {
+                let (from, to) = (place(args.next())?, place(args.next())?);
+                let ends = arg == "--move";
+                options.mouse.push(Step::Carry(from, to, ends));
             }
             "--hover" => options.mouse.push(Step::Hover(place(args.next())?)),
             "--paste" => {
@@ -257,7 +263,7 @@ fn main() {
     };
     if config.api == real && options.mouse.iter().any(changes) {
         eprintln!(
-            "ashlar: --press, --menu, --paste and --drop need ASHLAR_API, the address of a server for tests"
+            "ashlar: --press, --menu, --move, --paste and --drop need ASHLAR_API, the address of a server for tests"
         );
         std::process::exit(2);
     }
@@ -326,6 +332,8 @@ fn commands(cx: &mut App) {
             MenuItem::action("More Like This Image", MoreLikeThis),
             MenuItem::action("Connect to a Channel…", Connect),
             MenuItem::action("Remove the Block from the Channel", RemoveBlock),
+            MenuItem::action("Move the Block to the Top", MoveToTop),
+            MenuItem::action("Move the Block to the Bottom", MoveToBottom),
             MenuItem::action("Undo the Last Change", Undo),
             MenuItem::action("Copy the Image", CopyImage),
         ]),

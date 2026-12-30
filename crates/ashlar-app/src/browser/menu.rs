@@ -12,8 +12,8 @@ use gpui::{
 };
 
 use super::{
-    Browser, Connect, CopyImage, DeleteChannel, EditChannel, OrderBlocks, OrderChannels,
-    RemoveBlock, SignInPanel, Undo,
+    Browser, Connect, CopyImage, DeleteChannel, EditChannel, MoveToBottom, MoveToTop, OrderBlocks,
+    OrderChannels, RemoveBlock, SignInPanel, Undo,
 };
 use crate::theme::Theme;
 use crate::tools::key_for;
@@ -262,7 +262,28 @@ impl Browser {
                         }))
                         .into_any_element()
                 });
-                let lines = connect.into_iter().chain(copy).chain(remove);
+                // The menu shows only what changes the order.
+                let place = self
+                    .channel
+                    .find(item.key())
+                    .filter(|_| home.is_some() && !item.key().is_draft() && self.can_order(cx));
+                let top = place.filter(|place| *place > 0).map(|_| {
+                    line("move-top", "Move to the top".into())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.move_to_top(&MoveToTop, window, cx);
+                        }))
+                        .into_any_element()
+                });
+                let last = self.channel.len().saturating_sub(1);
+                let bottom = place.filter(|place| *place < last).map(|_| {
+                    line("move-bottom", "Move to the bottom".into())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.move_to_bottom(&MoveToBottom, window, cx);
+                        }))
+                        .into_any_element()
+                });
+                let lines = connect.into_iter().chain(copy).chain(top);
+                let lines = lines.chain(bottom).chain(remove);
                 (anchored().position(*at), lines.collect())
             }
             Menu::Channel { at, .. } => {
