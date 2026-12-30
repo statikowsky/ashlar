@@ -10,6 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ashlar_core::api::Error;
+use ashlar_core::page::{self, Wanted};
 use ashlar_core::store::Store;
 use ashlar_core::{
     Addition, Block, BlockJob, BlockOrder, Call, Checkup, Config, Deletion, Describer, Engine,
@@ -595,6 +596,24 @@ fn route(request: &Request) -> (u16, Vec<u8>) {
             .into(),
         );
     }
+    if let Some(query) = path.strip_prefix("/v3/search?query=") {
+        if query.starts_with("expensive") {
+            return (403, b"{}".into());
+        }
+        let page: usize = path.rsplit('=').next().unwrap().parse().unwrap();
+        let items: Vec<_> = ((page - 1) * 50..(page * 50).min(70))
+            .map(|id| match id % 3 {
+                0 => {
+                    format!(r#"{{"id":{id},"type":"Channel","slug":"c{id}","updated_at":"{id}"}}"#)
+                }
+                1 => format!(r#"{{"id":{id},"type":"User","name":"P{id}"}}"#),
+                _ => format!(r#"{{"id":{id},"type":"Text","content":{{"plain":"x"}}}}"#),
+            })
+            .collect();
+        let items = items.join(",");
+        let answer = format!(r#"{{"data":[{items}],"meta":{{"total_count":70}}}}"#);
+        return (200, answer.into());
+    }
     if let Some(query) = path.strip_prefix("/v3/me/feed?limit=50") {
         return (200, feed_part(query).into());
     }
@@ -918,6 +937,52 @@ fn next_page(events: &Receiver<Event>) -> (u32, Vec<Item>, usize, bool) {
         } => Some((page, items, total, fresh)),
         _ => None,
     })
+}
+
+#[test]
+fn the_results_of_are_na_keep_their_order() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = signed_in(&server, dir.path());
+    let order = BlockOrder::Channel;
+    let open = |text: &str, page: u32| {
+        let address = page::search(Wanted::All, text);
+        let open = engine.open(address.clone(), order);
+        engine.want_pages(open, &address, order, &[page, 0]);
+    };
+    // Without words, there is no request.
+    open(" ", 1);
+    assert_eq!(next_page(&events).2, 0);
+    assert!(server.requests("/search").is_empty());
+    for page in [1, 2] {
+        open("a gate", page);
+        let fresh = |events: &Receiver<Event>| loop {
+            let answer = next_page(events);
+            // The first page is on the disk when the second one comes.
+            if answer.3 {
+                return answer;
+            }
+            assert_eq!((answer.0, answer.2), (1, 70));
+        };
+        let (number, items, total, _) = fresh(&events);
+        assert_eq!((number, total), (page, 70));
+        let first = u64::from(page - 1) * 50;
+        assert!(
+            items
+                .iter()
+                .map(|item| item.id)
+                .eq(first..(first + 50).min(70))
+        );
+    }
+    let requests = server.requests("/search");
+    assert_eq!(requests.len(), 2);
+    let path = "/v3/search?query=a%20gate&type=All&sort=score_desc&per=50&page=1";
+    assert_eq!(requests[0].path, path);
+    open("expensive", 1);
+    let error = wait(&events, |event| match event {
+        Event::PageFailed { error, .. } => Some(error),
+        _ => None,
+    });
+    assert_eq!(error, Error::NoPlan);
 }
 
 #[test]

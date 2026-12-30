@@ -650,7 +650,12 @@ impl Engine {
                 return shared.open_news(open, &slug);
             }
             if let Ok(Some(info)) = shared.store.info(&slug) {
-                let total = info.total;
+                let mut total = info.total;
+                if let Some(Page::Search(..)) = Page::of(&slug) {
+                    // Only the results know their number.
+                    let first = shared.store.page(&slug, 1).ok().flatten();
+                    total = first.map_or(0, |first| first.total);
+                }
                 (shared.sink)(Event::Info {
                     open,
                     info,

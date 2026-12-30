@@ -41,6 +41,8 @@ pub enum Error {
     NoAccess,
     /// There is no person, group or other page with this address.
     NoPage,
+    /// The user does not pay for this part of Are.na.
+    NoPlan,
     /// The token is not valid.
     BadToken,
     RateLimited,
@@ -52,8 +54,8 @@ pub enum Error {
 impl Error {
     /// The answer will be the same one until the user does something.
     pub fn is_final(&self) -> bool {
-        use Error::{BadToken, NoAccess, NoPage, NotFound};
-        matches!(self, NotFound | NoAccess | NoPage | BadToken)
+        use Error::{BadToken, NoAccess, NoPage, NoPlan, NotFound};
+        matches!(self, NotFound | NoAccess | NoPage | NoPlan | BadToken)
     }
 
     /// The same error for a page that is not a channel.
@@ -70,6 +72,7 @@ impl std::fmt::Display for Error {
         match self {
             Error::NotFound => f.write_str("This channel does not exist, or it is private."),
             Error::NoPage => f.write_str("This page does not exist, or it is private."),
+            Error::NoPlan => f.write_str("Only Are.na Premium has the search in all of Are.na."),
             Error::NoAccess => f.write_str("You do not have access to this channel."),
             Error::BadToken => f.write_str("Are.na does not accept this token."),
             Error::RateLimited => f.write_str("Are.na received too many requests. Ashlar waits."),
@@ -278,6 +281,13 @@ impl Client {
     /// A channel, or another page: see [`Page`].
     pub fn channel(&self, slug: &str) -> Result<ChannelInfo, Error> {
         if let Some(page) = Page::of(slug) {
+            if let Page::Search(_, text) = page {
+                return Ok(ChannelInfo {
+                    slug: slug.into(),
+                    title: text.into(),
+                    ..ChannelInfo::default()
+                });
+            }
             let answer = self.get(&page.path(), None, self.token().as_deref());
             let answer = answer.map_err(Error::of_page)?;
             return model::parse_person(slug, &answer.body).map_err(bad_json);
@@ -294,6 +304,22 @@ impl Client {
         page: u32,
         etag: Option<&str>,
     ) -> Result<Contents, Error> {
+        if let Some(Page::Search(_, "")) = Page::of(slug) {
+            return Ok(Contents::New {
+                items: Vec::new(),
+                total: 0,
+                etag: None,
+                raw: br#"{"data":[],"meta":{"total_count":0}}"#.into(),
+            });
+        }
+        if let Some(of @ Page::Search(..)) = Page::of(slug) {
+            return self
+                .page(&of.path(), page, etag)
+                .map_err(|error| match error {
+                    Error::NoAccess => Error::NoPlan,
+                    error => error,
+                });
+        }
         if let Some(of) = Page::of(slug) {
             let path = format!("{}/{CHANNELS_OF}", of.path());
             let answer = self.page(&path, page, etag).map_err(Error::of_page)?;
@@ -786,7 +812,7 @@ impl Client {
 }
 
 /// A text as a part of an address.
-fn encoded(text: &str) -> String {
+pub(crate) fn encoded(text: &str) -> String {
     let mut encoded = String::with_capacity(text.len());
     for byte in text.bytes() {
         match byte {

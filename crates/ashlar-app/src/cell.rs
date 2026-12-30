@@ -114,7 +114,12 @@ fn person(item: &Item, image: Option<Arc<RenderImage>>, theme: &Theme) -> Div {
     let name = SharedString::from(item.title.clone().unwrap_or_default());
     let face = div().flex_none().size(px(FACE)).bg(theme.empty);
     let face = item.thumb.is_some().then(|| match image {
-        Some(image) => face.child(img(ImageSource::Render(image)).size_full()),
+        Some(image) => {
+            use gpui::StyledImage as _;
+            let image = img(ImageSource::Render(image)).size(px(FACE));
+            face.overflow_hidden()
+                .child(image.object_fit(gpui::ObjectFit::Cover))
+        }
         None => face,
     });
     let channels = if item.count == 1 {

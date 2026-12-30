@@ -7,6 +7,7 @@ mod activity;
 mod add;
 mod care;
 mod connect;
+mod explore;
 mod menu;
 mod news;
 mod order;
@@ -59,6 +60,7 @@ use crate::zoom::{At, GAP, Layout, Space, Zoom};
 use activity::Activity;
 pub use care::{Care, Places};
 use connect::Links;
+pub use explore::{Explore, SearchArena};
 use menu::{Act, Menu};
 pub use menu::{order_blocks, order_channels};
 pub use news::{OpenFeed, OpenNotices, ReadNotices};
@@ -189,6 +191,8 @@ pub struct Browser {
     search: Option<Search>,
     /// The text of the search.
     field: Entity<Field>,
+    /// The words of the search in all of Are.na.
+    finder: Entity<Field>,
     history: Vec<Visit>,
     thumbs: Thumbs,
     /// The images in the grid move, if the user wants it.
@@ -329,6 +333,7 @@ impl Browser {
         let field = cx.new(|cx| Field::new(search::HINT, cx));
         cx.subscribe(&field, |this, _, _: &Changed, cx| this.ask_search(true, cx))
             .detach();
+        let finder = cx.new(|cx| Field::new(explore::HINT, cx));
         Self {
             engine,
             events,
@@ -337,6 +342,7 @@ impl Browser {
             channel: ChannelState::default(),
             search: None,
             field,
+            finder,
             history: Vec::new(),
             thumbs: Thumbs::default(),
             plays,
@@ -445,6 +451,7 @@ impl Browser {
         self.show_edits(cx);
         self.message = None;
         self.start_list(visit.scroll);
+        self.show_words(cx);
         if let Some(search) = &self.search {
             let query = search.query.clone();
             self.show_query(&query, cx);
@@ -847,7 +854,12 @@ impl Browser {
 
     /// The space above the grid.
     fn above(&self) -> f32 {
-        HEADER + if self.search.is_some() { BARS } else { 0.0 }
+        let bars = match self.search {
+            Some(_) => BARS,
+            None if self.explores().is_some() => explore::TYPES,
+            None => 0.0,
+        };
+        HEADER + bars
     }
 
     /// The left side of the header, without the window buttons.
@@ -1562,6 +1574,7 @@ impl Browser {
             commands.insert(0, ("Search in Your Channels", Box::new(OpenSearch)));
         }
         if signed_in {
+            commands.push(("Search in All of Are.na", Box::new(SearchArena)));
             commands.push(("Feed", Box::new(OpenFeed)));
             commands.push(("Notifications", Box::new(OpenNotices)));
         }
@@ -2370,6 +2383,9 @@ impl Browser {
                     key_for(&Paste, cx).unwrap_or_default()
                 )
                 .into(),
+                (None, Some(_)) if self.explores().is_some() => {
+                    self.nothing_found().unwrap_or_default().into()
+                }
                 (None, Some(_)) if self.shows_page() => {
                     match (self.channel.is_fresh(1), self.shows_news()) {
                         (true, true) => "There is no news",
@@ -2502,6 +2518,11 @@ impl Render for Browser {
         if field.is_focused(window) && (!searches || block) {
             window.focus(&self.focus, cx);
         }
+        let explores = self.explores().is_some();
+        let finder = self.finder.focus_handle(cx).is_focused(window);
+        if finder && (!explores || block) {
+            window.focus(&self.focus, cx);
+        }
         let writes = self.viewer.read(cx).is_writing(window, cx);
         if !writes {
             let talk = self.viewer.read(cx).talk().clone();
@@ -2515,6 +2536,7 @@ impl Render for Browser {
             (false, true) if writes => "Page",
             (false, true) => "Block",
             (false, false) if field.is_focused(window) => "Search",
+            (false, false) if finder && explores => "Page",
             (false, false) => "Grid",
         });
         if searches && !covered && !block {
@@ -2549,11 +2571,13 @@ impl Render for Browser {
                 .child(format!("Add to {title}"))
         });
         let main = (!covers).then(|| {
-            let header = match searches {
-                true => self.search_header(&theme, cx).into_any_element(),
-                false => self.header(&theme, cx).into_any_element(),
+            let header = match (searches, explores) {
+                (true, _) => self.search_header(&theme, cx).into_any_element(),
+                (_, true) => self.explore_header(&theme, window, cx).into_any_element(),
+                _ => self.header(&theme, cx).into_any_element(),
             };
             let bars = searches.then(|| self.search_bars(&theme, cx)).flatten();
+            let types = self.explore_types(&theme, cx);
             div()
                 .flex_1()
                 .min_w_0()
@@ -2569,6 +2593,7 @@ impl Render for Browser {
                 }))
                 .child(header)
                 .children(bars)
+                .children(types)
                 .child(self.body(&theme, window, cx))
                 .children(target)
         });
@@ -2599,6 +2624,7 @@ impl Render for Browser {
             .on_action(cx.listener(Self::open_palette))
             .on_action(cx.listener(Self::open_search))
             .on_action(cx.listener(Self::filter_channel))
+            .on_action(cx.listener(Self::search_arena))
             .on_action(cx.listener(Self::more_like_this))
             .on_action(cx.listener(Self::copy_image))
             .on_action(cx.listener(Self::connect))

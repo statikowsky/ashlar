@@ -47,9 +47,9 @@ use crate::browser::{
     FilterChannel, JumpBack, JumpForward, MoreLikeThis, MoveToBottom, MoveToTop, NewChannel,
     NewText, NextBlock, OpenFeed, OpenNotices, OpenPalette, OpenSearch, OpenSettings, OrderBlocks,
     OrderChannels, PageDown, PageUp, Paste, PlayOrScroll, PreviousBlock, Quit, Refresh,
-    RemoveBlock, ShowDataFolder, SignIn, SignOut, ToggleComments, ToggleInfo, TogglePlay,
-    ToggleSidebar, ToggleSound, ToggleSync, Top, Undo, ZoomIn, ZoomOut, ZoomReset, order_blocks,
-    order_channels,
+    RemoveBlock, SearchArena, ShowDataFolder, SignIn, SignOut, ToggleComments, ToggleInfo,
+    TogglePlay, ToggleSidebar, ToggleSound, ToggleSync, Top, Undo, ZoomIn, ZoomOut, ZoomReset,
+    order_blocks, order_channels,
 };
 
 use measure::Step;
@@ -346,6 +346,7 @@ fn commands(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Search in Your Channels…", OpenSearch),
             MenuItem::action("Filter This Channel…", FilterChannel),
+            MenuItem::action("Search in All of Are.na…", SearchArena),
             MenuItem::action("More Like This Image", MoreLikeThis),
             MenuItem::action("Connect to a Channel…", Connect),
             MenuItem::action("Edit the Block…", EditBlock),
@@ -446,6 +447,8 @@ fn shortcuts() -> Vec<KeyBinding> {
         KeyBinding::new(main_key!("shift-p"), OpenPalette, None),
         KeyBinding::new(main_key!("f"), OpenSearch, None),
         KeyBinding::new(main_key!("shift-f"), FilterChannel, None),
+        KeyBinding::new(main_key!("alt-f"), SearchArena, None),
+        KeyBinding::new("enter", browser::Explore, Some("Explore")),
         KeyBinding::new(main_key!("l"), MoreLikeThis, None),
         KeyBinding::new(main_key!("c"), CopyImage, None),
         KeyBinding::new("down", browser::Down, Some("Search")),

@@ -643,7 +643,7 @@ impl Shared {
 
     pub(crate) fn refusal(&self, error: Error) -> Refusal {
         match error {
-            Error::NoAccess | Error::BadToken => Refusal::NoAccess,
+            Error::NoAccess | Error::NoPlan | Error::BadToken => Refusal::NoAccess,
             Error::Network(_) => Refusal::NoConnection,
             Error::NotFound | Error::NoPage => Refusal::Other("it is not on Are.na now".into()),
             Error::RateLimited => {

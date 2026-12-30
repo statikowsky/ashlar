@@ -4,17 +4,14 @@ Ideas for Ashlar, the most useful ones first. Nothing here is decided: ask the o
 
 ## 1. More of Are.na
 
-Ashlar shows the user's own channels and the ones that they follow, and other channels only from a link. This is what the API permits (version 3.0.0, read on 2026-12-30 from `https://api.are.na/v3/openapi`):
+Ashlar has the channels of other people, the feed, the notifications, the comments and the search. This is what is not there (version 3.0.0, read on 2026-12-30 from `https://api.are.na/v3/openapi`):
 
 | Feature | API | Condition |
 | --- | --- | --- |
 | People and groups that the user follows | `GET /v3/users/{id}/following` | |
 | Follow or unfollow | Not in the API | Only on the website |
 | Followers and blocks of a person | `/v3/users/{id}` | |
-| Search in all of Are.na | `GET /v3/search` | Premium plan or higher |
 | Groups | `/v3/groups` | Sign-in for changes |
-
-The next one: the search in all of Are.na, only for a plan that has it. It must be separate from the local search, which sends no request.
 
 Load these pages only while the user looks at them. The API forbids bulk downloads, so the offline copy stays only for the user's own channels.
 

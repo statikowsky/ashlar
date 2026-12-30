@@ -140,6 +140,14 @@ The buttons below the field select a type, a channel, a shape and a color. You c
 
 Accents and capital letters do not matter: `casa` finds `Čaša`. A block that is in more than one of your channels shows once, with the number of the other channels.
 
+### Search in all of Are.na
+
+This is another search, and it needs Are.na Premium. Click `All of Are.na` at the right of the search, or press ⌥⌘F.
+
+- It sends a request only when you press Enter, because Are.na limits requests. The words go to Are.na. The words of the normal search never do.
+- The results are blocks, channels and people, the best match first. The buttons below the field show only one type.
+- A block opens as in a channel, and you can connect it with K. A click on a channel or a person opens it. Esc goes back.
+
 ### Search in images
 
 On macOS, Ashlar can also look into the images. The options are in the settings, and they are off at the start:
@@ -205,6 +213,7 @@ Are.na limits the requests of each account. The settings show your plan, how man
 | K | Connect the block below the mouse, the selected result or the open block to a channel |
 | E | Edit the block below the mouse, the selected result or the open block |
 | ⌘⌫ (Windows: `Del`) | Remove the block below the mouse, the selected result or the open block from your channel |
+| ⌥⌘F | Search in all of Are.na |
 | C | Open or close the comments of the open block |
 | ⌘Z | Take back the last connection, removal, new block or move |
 | ↓ or Enter | In the search field: go to the first block |

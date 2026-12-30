@@ -131,6 +131,29 @@ impl Search {
     }
 }
 
+/// A button that is on or off.
+pub(super) fn choice(id: &'static str, on: bool, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+    let (text, line) = (theme.text, theme.line);
+    div()
+        .id(id)
+        .debug_selector(|| format!("filter-{id}"))
+        .flex_none()
+        .h(px(26.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .text_color(if on {
+            theme.background
+        } else {
+            theme.text_muted
+        })
+        .when(on, |button| button.bg(theme.text))
+        .when(!on, |button| {
+            button.hover(move |style| style.text_color(text).bg(line))
+        })
+}
+
 impl Browser {
     /// The blocks in the grid: the channel, or the results of the search.
     pub(super) fn list(&self) -> &ChannelState {
@@ -872,6 +895,18 @@ impl Browser {
             .children(like)
             .child(div().flex_1().min_w_0().child(self.field.clone()))
             .children(clear);
+        let arena = div()
+            .id("search-arena")
+            .debug_selector(|| "search-arena".into())
+            .cursor_pointer()
+            .text_color(theme.text_muted)
+            .hover(move |style| style.text_color(text))
+            .tooltip(tip_for(
+                "Search for these words in all of Are.na",
+                SearchArena,
+            ))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(SearchArena), cx))
+            .child("All of Are.na");
         let close = div()
             .id("close-search")
             .debug_selector(|| "close-search".into())
@@ -895,6 +930,7 @@ impl Browser {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press_title))
             .children(self.header_tools(theme))
             .child(control(field).flex_1().min_w_0())
+            .child(control(arena))
             .child(control(close))
     }
 
@@ -958,27 +994,7 @@ impl Browser {
     ) -> Option<impl IntoElement + use<>> {
         let search = self.search.as_ref()?;
         let query = &search.query;
-        let filter = |id: &'static str, on: bool| {
-            let (text, line) = (theme.text, theme.line);
-            div()
-                .id(id)
-                .debug_selector(|| format!("filter-{id}"))
-                .flex_none()
-                .h(px(26.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .text_color(if on {
-                    theme.background
-                } else {
-                    theme.text_muted
-                })
-                .when(on, |button| button.bg(theme.text))
-                .when(!on, |button| {
-                    button.hover(move |style| style.text_color(text).bg(line))
-                })
-        };
+        let filter = |id: &'static str, on: bool| choice(id, on, theme);
         let types = TYPES.map(|(name, kind)| {
             let on = query.kind == kind;
             filter(name, on)
