@@ -1,5 +1,7 @@
 //! Are.na links.
 
+use crate::page;
+
 /// The channel slug in a pasted text: a channel link, or the slug alone.
 pub fn channel_slug(text: &str) -> Option<String> {
     let text = text.trim();
@@ -23,6 +25,48 @@ pub fn channel_slug(text: &str) -> Option<String> {
     };
     let valid = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_');
     (!slug.is_empty() && slug.chars().all(valid)).then(|| slug.to_owned())
+}
+
+/// The channel, or the page of a person, in a pasted text. See
+/// [`crate::page`].
+pub fn address(text: &str) -> Option<String> {
+    channel_slug(text).or_else(|| Some(page::person(profile(text)?, false).to_string()))
+}
+
+/// "charles" in "https://www.are.na/charles".
+fn profile(text: &str) -> Option<&str> {
+    /// Pages of the website that are not a person.
+    const OTHERS: [&str; 16] = [
+        "about",
+        "account",
+        "blog",
+        "developers",
+        "editorial",
+        "explore",
+        "feed",
+        "help",
+        "login",
+        "notifications",
+        "premium",
+        "pricing",
+        "privacy",
+        "search",
+        "settings",
+        "terms",
+    ];
+    let (start, path) = text.trim().split_once("are.na/")?;
+    let is_start = [
+        "",
+        "https://",
+        "http://",
+        "www.",
+        "https://www.",
+        "http://www.",
+    ];
+    let path = path.split(['?', '#']).next()?.trim_end_matches('/');
+    let valid = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_');
+    let is_name = !path.is_empty() && path.chars().all(valid);
+    (is_start.contains(&start) && is_name && !OTHERS.contains(&path)).then_some(path)
 }
 
 /// The page where the user creates a token.
@@ -85,6 +129,22 @@ mod tests {
             "https://evil.com/are.na/x/y",
         ] {
             assert_eq!(channel_slug(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn finds_the_address_of_a_person() {
+        for (text, address) in [
+            ("https://www.are.na/charles", Some("@user/charles")),
+            ("are.na/ana-1/?x", Some("@user/ana-1")),
+            ("https://www.are.na/a/b", Some("b")),
+            ("https://www.are.na/about", None),
+            ("https://www.are.na/block/5", None),
+            ("https://example.com/are.na/x", None),
+            ("https://are.na/", None),
+            ("two words", None),
+        ] {
+            assert_eq!(super::address(text).as_deref(), address, "{text}");
         }
     }
 

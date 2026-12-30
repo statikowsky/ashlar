@@ -211,9 +211,11 @@ impl Palette {
         self.found = found.into_iter().map(|(_, index)| index).collect();
         // Any word can be a slug, so only a full link counts here.
         let is_link = self.links && query.contains("are.na/");
-        let slug = links::channel_slug(text).filter(|_| is_link);
-        self.link = slug
-            .map(|slug| Entry::new(format!("Open {slug}"), "Link", Choice::Channel(slug.into())));
+        let slug = links::address(text).filter(|_| is_link);
+        self.link = slug.map(|slug| {
+            let name = slug.trim_start_matches("@user/");
+            Entry::new(format!("Open {name}"), "Link", Choice::Channel(slug.into()))
+        });
         self.selected = 0;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
     }

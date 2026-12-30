@@ -22,7 +22,7 @@ use ashlar_core::channel::INFO_PAGE;
 use ashlar_core::grid::{Bands, Grid, load_order};
 use ashlar_core::{
     Account, Block, BlockJob, BlockOrder, ChannelOrder, ChannelState, Engine, Event, FileState,
-    Item, Kind, Original, Originals, Sight, Sights, SyncState, ThumbJob, ThumbKey, links,
+    Item, Kind, Original, Originals, Sight, Sights, SyncState, ThumbJob, ThumbKey, links, page,
     sync::Part,
 };
 use async_channel::Receiver;
@@ -42,7 +42,7 @@ use crate::palette::{self, Choice, Palette};
 use crate::place;
 use crate::scrollbar::Scrollbar;
 use crate::secrets;
-use crate::settings::{Mark, Settings};
+use crate::settings::{Mark, Settings, plural};
 use crate::sidebar::{self, ChannelMenu, OpenChannel, ShowFollowed, Sidebar, WantFollowed};
 use crate::slider::{Slide, Slider};
 use crate::system;
@@ -1761,7 +1761,26 @@ impl Browser {
     fn header(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let info = self.channel.info.as_ref();
         let title = info.map(|info| SharedString::from(info.title.clone()));
-        let owner = info.map(|info| SharedString::from(info.owner.clone()));
+        let owner = info.filter(|info| !info.owner.is_empty()).map(|info| {
+            let owner = div().flex_none().text_color(theme.text_muted);
+            let owner = owner.child(SharedString::from(info.owner.clone()));
+            let Some(home) = info.home.clone() else {
+                return owner.into_any_element();
+            };
+            let owner = owner
+                .id("owner")
+                .debug_selector(|| "owner".into())
+                .cursor_pointer()
+                .hover(|style| style.text_color(theme.text))
+                .tooltip(tip("Show the channels of this person"))
+                .on_click(cx.listener(move |this, _, _, cx| this.open(home.clone(), cx)));
+            control(owner).into_any_element()
+        });
+        let about = info.and_then(|info| info.about.clone()).map(|about| {
+            let about = SharedString::from(about);
+            let line = div().min_w_0().truncate().text_color(theme.text_muted);
+            line.child(about)
+        });
         let back = (!self.history.is_empty()).then(|| {
             div()
                 .id("back")
@@ -1775,7 +1794,8 @@ impl Browser {
         });
         let right = self.message.clone().or_else(|| {
             let total = self.channel.len();
-            info.map(|_| format!("{total} {}", if total == 1 { "item" } else { "items" }).into())
+            let name = if self.shows_page() { "channel" } else { "item" };
+            info.map(|_| plural(total, name).into())
         });
         div()
             .h(px(HEADER))
@@ -1789,10 +1809,9 @@ impl Browser {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press_title))
             .children(self.header_tools(theme))
             .children(back.map(control))
-            .children(
-                owner.map(|owner| div().flex_none().text_color(theme.text_muted).child(owner)),
-            )
+            .children(owner)
             .children(title.map(|title| div().min_w_0().truncate().child(title)))
+            .children(about)
             .child(div().flex_1())
             .children(self.hidden_progress(theme).map(control))
             .children(right.map(|text| {
@@ -1868,9 +1887,14 @@ impl Browser {
             && !self.channel.is_empty()
     }
 
+    /// The grid has a page that is not a channel, such as the one of a person.
+    fn shows_page(&self) -> bool {
+        self.slug.as_ref().is_some_and(|slug| page::is_page(slug))
+    }
+
     /// The order can change. An open block would lose its neighbors.
     fn has_block_order(&self, cx: &gpui::App) -> bool {
-        self.shows_channel() && !self.block_is_open(cx)
+        self.shows_channel() && !self.shows_page() && !self.block_is_open(cx)
     }
 
     fn filter_button(&self, theme: &Theme, cx: &gpui::App) -> Option<impl IntoElement + use<>> {
@@ -1896,7 +1920,7 @@ impl Browser {
                 this.menu = Some(Menu::Blocks(this.block_order_spot.get()));
                 cx.notify();
             }));
-        self.shows_channel().then_some(button)
+        (self.shows_channel() && !self.shows_page()).then_some(button)
     }
 
     /// The top of the sidebar.
@@ -2255,6 +2279,9 @@ impl Browser {
                     key_for(&Paste, cx).unwrap_or_default()
                 )
                 .into(),
+                (None, Some(_)) if self.shows_page() && self.channel.is_loaded() => {
+                    "There are no channels here".into()
+                }
                 (None, Some(_)) if self.channel.is_loaded() => match self.channel_to_fill(cx) {
                     Some(_) => "This channel is empty. Paste something, or drop files here.",
                     None => "This channel is empty",
@@ -2732,6 +2759,8 @@ mod tests {
             title: "X".into(),
             owner: "O".into(),
             total,
+            home: Some(page::person(8, false)),
+            ..ChannelInfo::default()
         };
         give(
             browser,
@@ -2899,6 +2928,48 @@ mod tests {
         assert!(cx.debug_bounds("followed-0").is_none());
         press("followed", cx);
         assert!(cx.debug_bounds("followed-0").is_some());
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_name_shows_the_channels_of_the_person(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        browser.update(cx, |browser, cx| browser.open("x".into(), cx));
+        fill(&browser, 120, cx);
+        assert!(cx.debug_bounds("tool-blocks").is_some());
+        press("owner", cx);
+        assert_eq!(slug(&browser, cx).as_deref(), Some("@user/8"));
+        let open = browser.read_with(cx, |browser, _| browser.open);
+        let info = ChannelInfo {
+            slug: "@user/8".into(),
+            title: "Eva".into(),
+            about: Some("Signs".into()),
+            total: 3,
+            ..ChannelInfo::default()
+        };
+        let fresh = true;
+        give(&browser, Event::Info { open, info, fresh }, cx);
+        let (items, total) = ((0..2).map(channel).collect(), 2);
+        let page = Event::Page {
+            open,
+            page: 1,
+            items,
+            total,
+            fresh,
+        };
+        give(&browser, page, cx);
+        assert_eq!(browser.read_with(cx, |b, _| b.channel.len()), 2);
+        // A person has no owner, and the server has no other order.
+        for name in ["owner", "tool-blocks", "tool-filter"] {
+            assert!(cx.debug_bounds(name).is_none(), "{name}");
+        }
+        press("block-1", cx);
+        assert_eq!(slug(&browser, cx).as_deref(), Some("c1"));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(slug(&browser, cx).as_deref(), Some("@user/8"));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(slug(&browser, cx).as_deref(), Some("x"));
+        paste("https://www.are.na/ana", cx);
+        assert_eq!(slug(&browser, cx).as_deref(), Some("@user/ana"));
     }
 
     #[gpui::test]
@@ -3613,6 +3684,7 @@ mod tests {
             file: None,
             film: None,
             added_by: None,
+            added_by_home: None,
             added: None,
         }
     }

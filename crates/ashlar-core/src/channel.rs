@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use crate::PER_PAGE;
 use crate::model::{ChannelInfo, Item, Key};
+use crate::page;
 
 /// The page number that stands for the channel's own data.
 pub const INFO_PAGE: u32 = 0;
@@ -268,8 +269,10 @@ impl ChannelState {
     }
 
     pub fn put_info(&mut self, info: ChannelInfo, fresh: bool) {
-        // The page answers are newer than cached channel data.
-        if fresh || self.items.is_empty() {
+        // The page answers are newer than cached channel data. The number of
+        // the channels of a person has the private ones too.
+        let is_channel = !page::is_page(&info.slug);
+        if fresh && is_channel || self.items.is_empty() {
             self.items.resize(info.total, None);
         }
         self.info = Some(info);

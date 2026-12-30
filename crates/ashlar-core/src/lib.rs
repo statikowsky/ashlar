@@ -19,6 +19,7 @@ pub mod model;
 pub mod moving;
 pub mod order;
 pub mod originals;
+pub mod page;
 pub mod queue;
 pub mod revise;
 pub mod rich;

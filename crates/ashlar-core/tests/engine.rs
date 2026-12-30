@@ -568,6 +568,35 @@ fn route(request: &Request) -> (u16, Vec<u8>) {
             .into(),
         );
     }
+    // A person and a group with 60 channels. The rows of a page have the
+    // opposite order.
+    if let Some(query) = path.split_once("/contents?type=Channel&sort=updated_at_desc&per=50&page=")
+        && ["/v3/users/eva", "/v3/groups/3"].contains(&query.0)
+    {
+        let page: usize = query.1.parse().unwrap();
+        let ids = (page - 1) * 50..(page * 50).min(60);
+        let items: Vec<String> = ids
+            .rev()
+            .map(|id| {
+                format!(
+                    r#"{{"id":{id},"type":"Channel","slug":"p{id}","updated_at":"{}"}}"#,
+                    900 - id
+                )
+            })
+            .collect();
+        let items = items.join(",");
+        let answer = format!(r#"{{"data":[{items}],"meta":{{"total_count":60}}}}"#);
+        return (200, answer.into());
+    }
+    if path == "/v3/users/eva" {
+        let person = r#"{"id":8,"type":"User","name":"Eva\nN","bio":{"plain":"Signs\n\nand stairs"},"counts":{"channels":64}}"#;
+        return (200, person.into());
+    }
+    if path == "/v3/groups/3" {
+        let group =
+            r#"{"id":3,"type":"Group","name":"Team","description":null,"counts":{"channels":60}}"#;
+        return (200, group.into());
+    }
     if let Some(query) = path.strip_prefix("/v3/users/7/following?type=Channel&per=50&page=") {
         let page: usize = query.parse().unwrap();
         let items: Vec<String> = ((page - 1) * 50..(page * 50).min(60))
@@ -735,6 +764,59 @@ fn the_followed_channels_come_only_page_by_page() {
     let failed = |event| matches!(event, Event::FollowingFailed(1)).then_some(());
     wait(&events, failed);
     assert_eq!(server.requests("/following").len(), 3);
+}
+
+#[test]
+fn a_person_and_a_group_have_a_page_like_a_channel() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = signed_in(&server, dir.path());
+    let info = |events: &Receiver<Event>| {
+        wait(events, |event| match event {
+            Event::Info { info, .. } => Some(info),
+            _ => None,
+        })
+    };
+    let page = |events: &Receiver<Event>| {
+        wait(events, |event| match event {
+            Event::Page { items, total, .. } => {
+                let ids: Vec<_> = items.iter().map(|item| item.id).collect();
+                Some((ids, total))
+            }
+            _ => None,
+        })
+    };
+    let (eva, order): (Arc<str>, _) = ("@user/eva".into(), BlockOrder::Channel);
+    let open = engine.open(eva.clone(), order);
+    engine.want_pages(open, &eva, order, &[0]);
+    let person = info(&events);
+    assert_eq!(
+        (&*person.title, person.about.as_deref()),
+        ("Eva N", Some("Signs and stairs"))
+    );
+    assert_eq!(person.slug, eva);
+    // The last changed channel is first.
+    engine.want_pages(open, &eva, order, &[2]);
+    assert_eq!(page(&events), ((50..60).collect(), 60));
+    let team: Arc<str> = "@group/3".into();
+    let open = engine.open(team.clone(), order);
+    engine.want_pages(open, &team, order, &[0]);
+    assert_eq!(&*info(&events).title, "Team");
+    engine.want_pages(open, &team, order, &[1]);
+    assert_eq!(page(&events), ((0..50).collect(), 60));
+    // The local data is here at once, also when the page did not change.
+    engine.open(eva.clone(), order);
+    assert_eq!(info(&events), person);
+    assert_eq!(page(&events).0, (50..60).collect::<Vec<_>>());
+    // The app does not start with the page of a person.
+    assert_eq!(engine.last_opened(), None);
+    let nobody: Arc<str> = "@user/nobody".into();
+    let open = engine.open(nobody.clone(), order);
+    engine.want_pages(open, &nobody, order, &[1]);
+    let error = wait(&events, |event| match event {
+        Event::PageFailed { error, .. } => Some(error),
+        _ => None,
+    });
+    assert_eq!(error, Error::NoPage);
 }
 
 #[test]

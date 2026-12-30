@@ -35,7 +35,7 @@ use std::process;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ashlar_core::{BlockOrder, ChannelOrder, Config, Engine, Event, links};
+use ashlar_core::{BlockOrder, ChannelOrder, Config, Engine, Event, links, page};
 use gpui::{
     Action, App, AppContext as _, ClipboardItem, ExternalPaths, Focusable as _, Image, ImageFormat,
     KeyBinding, Keystroke, Menu, MenuItem, MouseButton, Pixels, Point, TitlebarOptions,
@@ -181,7 +181,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
             "--shot" => options.shot = Some(args.next().ok_or(USAGE)?.into()),
             flag if flag.starts_with('-') => return Err(USAGE.into()),
             text => {
-                let slug = links::channel_slug(text);
+                // Such as "@user/7", for a picture of another page.
+                let is_page = page::is_page(text);
+                let slug = links::address(text).or(is_page.then(|| text.to_owned()));
                 options.slug = Some(slug.ok_or(format!("{text} is not a channel"))?.into());
             }
         }

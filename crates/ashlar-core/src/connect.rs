@@ -607,7 +607,7 @@ impl Shared {
         match error {
             Error::NoAccess | Error::BadToken => Refusal::NoAccess,
             Error::Network(_) => Refusal::NoConnection,
-            Error::NotFound => Refusal::Other("it is not on Are.na now".into()),
+            Error::NotFound | Error::NoPage => Refusal::Other("it is not on Are.na now".into()),
             Error::RateLimited => {
                 let wait = self.client.wait_to_write();
                 let wait = wait

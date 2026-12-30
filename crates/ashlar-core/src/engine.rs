@@ -24,6 +24,7 @@ use crate::model::{self, Account, ChannelInfo, Item, Key};
 use crate::moving::Reels;
 use crate::order::{BlockOrder, ChannelOrder};
 use crate::originals::{Folder, Originals};
+use crate::page;
 use crate::queue::{Job, Queue};
 use crate::revise::Texts;
 use crate::search::{Index, Results, SearchJob};
@@ -631,7 +632,7 @@ impl Engine {
                         fresh: false,
                     });
                 }
-                let _ = shared.store.mark_opened(&slug, now());
+                shared.mark_opened(&slug);
             }
         });
         open
@@ -873,6 +874,14 @@ impl Shared {
         }
     }
 
+    /// The next start opens this channel. The other pages are not for that:
+    /// each start would ask the server for them.
+    fn mark_opened(&self, slug: &str) {
+        if !page::is_page(slug) {
+            let _ = self.store.mark_opened(slug, now());
+        }
+    }
+
     fn work_on_pages(&self) {
         loop {
             let job = self.pages.next(0);
@@ -897,7 +906,7 @@ impl Shared {
                 Ok(info) => {
                     // The cache is an extra: without it, the app still works.
                     let _ = self.store.save_info(session, &info);
-                    let _ = self.store.mark_opened(&info.slug, now());
+                    self.mark_opened(&info.slug);
                     Event::Info {
                         open,
                         info,

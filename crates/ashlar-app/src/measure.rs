@@ -89,6 +89,7 @@ pub fn channel(dir: &Path) -> std::io::Result<ChannelState> {
         title: text("Measure"),
         owner: text("Ashlar"),
         total: ITEMS,
+        ..ChannelInfo::default()
     };
     channel.put_info(info, true);
     originals(dir, &disk, &items).map_err(std::io::Error::other)?;

@@ -12,7 +12,7 @@ Ashlar shows the user's own channels and the ones that they follow, and other ch
 | Follow or unfollow | Not in the API | Only on the website |
 | Feed | `GET /v3/me/feed` | Sign-in |
 | Notifications, and "mark as read" | `/v3/me/notifications` | Sign-in |
-| Profiles, followers, channels and blocks of a person | `/v3/users/{id}` | |
+| Followers and blocks of a person | `/v3/users/{id}` | |
 | Comments: read, write, and delete the user's own | `/v3/blocks/{id}/comments`, `/v3/comments/{id}` | Sign-in to write or delete |
 | Search in all of Are.na | `GET /v3/search` | Premium plan or higher |
 | Groups | `/v3/groups` | Sign-in for changes |
@@ -20,9 +20,8 @@ Ashlar shows the user's own channels and the ones that they follow, and other ch
 A good order:
 
 1. The feed.
-2. Profiles: a click on a name shows the channels of that person.
-3. Comments, in the information of a block.
-4. The search in all of Are.na, only for a plan that has it. It must be separate from the local search, which sends no request.
+2. Comments, in the information of a block.
+3. The search in all of Are.na, only for a plan that has it. It must be separate from the local search, which sends no request.
 
 Load these pages only while the user looks at them. The API forbids bulk downloads, so the offline copy stays only for the user's own channels.
 

@@ -1063,6 +1063,7 @@ mod tests {
             title: "T".into(),
             owner: "O".into(),
             total: 60,
+            ..ChannelInfo::default()
         }
     }
 

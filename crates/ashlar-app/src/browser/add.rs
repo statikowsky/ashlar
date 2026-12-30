@@ -14,7 +14,7 @@ use super::{Browser, Paste, SignInPanel};
 use crate::adder::{Adder, Answer};
 
 impl Browser {
-    /// A link to a channel opens it. All other things go into the open
+    /// A link to a channel or to a person opens it. All other things go into the open
     /// channel, if it is one of the user.
     pub(super) fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         let clipboard = cx.read_from_clipboard();
@@ -29,7 +29,7 @@ impl Browser {
     ) {
         let text = clipboard.as_ref().and_then(ClipboardItem::text);
         let text = text.as_deref().unwrap_or_default().trim();
-        match (&self.sign_in, links::channel_slug(text)) {
+        match (&self.sign_in, links::address(text)) {
             (SignInPanel::Checking, _) => {}
             (SignInPanel::Open(_), _) if links::is_token(text) => {
                 self.sign_in = SignInPanel::Checking;

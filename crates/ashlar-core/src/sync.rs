@@ -236,6 +236,7 @@ impl Shared {
                     slug: slug.clone(),
                     owner: channel.owner.clone().unwrap_or_default(),
                     total: data.total,
+                    ..ChannelInfo::default()
                 };
                 self.store.save_info(session, &info).map_err(broken)?;
             }

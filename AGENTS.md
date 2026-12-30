@@ -81,6 +81,8 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - These pages come only while the user looks at them: no list in the background, and no offline copy. The terms of Are.na forbid bulk downloads.
 - `follow.rs` in the core has the channels that the user follows. The sidebar asks for a page when its rows are on the screen (`WantFollowed`), one time until a refresh. `Sidebar::channels` has only the user's own channels, because many parts use it to find out what the user can change.
 - The API cannot follow or unfollow.
+- `page.rs` in the core has the addresses of the pages that are not a channel, such as `@user/7`. An address is in the place of a slug: `Client::contents` and `Client::channel` ask for another path, and the grid, the local pages, the history and the block view work without other code. `Browser::shows_page` is true for them: they have no order, no filter and no owner. Such a page never opens at the start (`Shared::mark_opened`).
+- The list of a person can have fewer channels than the number in the profile, because that number has the private ones too.
 
 ## Rules for the block view
 - `browser.rs` says in each frame which block is open (`prepare_block`), and `viewer.rs` loads and draws it. The grid follows the open block, so its pages and small images load as usual.

@@ -10,6 +10,7 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 
 use crate::color;
+use crate::page;
 use crate::revise::Texts;
 
 /// The longest text that a grid cell can show, in characters.
@@ -167,13 +168,20 @@ impl Item {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ChannelInfo {
     pub id: u64,
     pub slug: Arc<str>,
     pub title: Arc<str>,
     pub owner: Arc<str>,
     pub total: usize,
+    /// The address of the page of the owner; see [`crate::page`]. The older
+    /// local data does not have it.
+    #[serde(default)]
+    pub home: Option<Arc<str>>,
+    /// What a person says about themselves.
+    #[serde(default)]
+    pub about: Option<Arc<str>>,
 }
 
 #[derive(Deserialize)]
@@ -198,6 +206,19 @@ struct WireContent {
 #[derive(Deserialize)]
 struct WireOwner {
     name: Option<String>,
+    id: Option<u64>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+}
+
+impl WireOwner {
+    /// The address of the page of this person or group.
+    fn home(&self) -> Option<Arc<str>> {
+        Some(page::person(
+            self.id?,
+            self.kind.as_deref() == Some("Group"),
+        ))
+    }
 }
 
 #[derive(Deserialize)]
@@ -297,10 +318,41 @@ pub fn parse_channel(json: &[u8]) -> Result<ChannelInfo, serde_json::Error> {
     let wire: WireChannel = serde_json::from_slice(json)?;
     Ok(ChannelInfo {
         id: wire.id,
+        home: wire.owner.as_ref().and_then(WireOwner::home),
+        about: None,
         title: wire.title.unwrap_or_else(|| wire.slug.clone()).into(),
         slug: wire.slug.into(),
         owner: wire.owner.and_then(|o| o.name).unwrap_or_default().into(),
         total: wire.counts.map_or(0, |c| c.contents as usize),
+    })
+}
+
+/// A person or a group, as the page with this address.
+pub(crate) fn parse_person(address: &str, json: &[u8]) -> Result<ChannelInfo, serde_json::Error> {
+    #[derive(Deserialize)]
+    struct Counts {
+        channels: usize,
+    }
+    #[derive(Deserialize)]
+    struct Wire {
+        name: Option<String>,
+        bio: Option<WireContent>,
+        /// The same for a group.
+        description: Option<WireContent>,
+        counts: Option<Counts>,
+    }
+    let wire: Wire = serde_json::from_slice(json)?;
+    let about = wire.bio.or(wire.description).and_then(|bio| bio.plain);
+    let about = about.map(|text| one_line(cut(text.trim(), MAX_TEXT)));
+    Ok(ChannelInfo {
+        // A channel can have the same number as a person.
+        id: 0,
+        slug: address.into(),
+        title: one_line(&wire.name.unwrap_or_default()).into(),
+        owner: "".into(),
+        total: wire.counts.map_or(0, |counts| counts.channels),
+        home: None,
+        about: about.filter(|text| !text.is_empty()).map(Into::into),
     })
 }
 

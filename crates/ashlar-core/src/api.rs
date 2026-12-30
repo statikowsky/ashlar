@@ -13,6 +13,7 @@ use crate::PER_PAGE;
 use crate::block::{self, Block};
 use crate::model::{self, Account, ChannelInfo, Item, Key, Linked, Visibility};
 use crate::order::BlockOrder;
+use crate::page::Page;
 use crate::revise::{Fields, Texts};
 use crate::shift::Movement;
 use crate::traffic::{Sent, Traffic, Way, place};
@@ -26,6 +27,8 @@ const REFUSED_WAIT: u64 = 10;
 const MAX_WAIT: u64 = 60 * 60;
 /// The largest page that the server gives.
 const MAX_PER_PAGE: u32 = 100;
+/// The channels of a person or a group.
+const CHANNELS_OF: &str = "contents?type=Channel&sort=updated_at_desc&";
 const MAX_IMAGE_BYTES: u64 = 32 << 20;
 /// The server takes a new file only from here.
 const STORAGE: &str = "https://s3.amazonaws.com/arena_images-temp/";
@@ -34,6 +37,8 @@ const STORAGE: &str = "https://s3.amazonaws.com/arena_images-temp/";
 pub enum Error {
     NotFound,
     NoAccess,
+    /// There is no person, group or other page with this address.
+    NoPage,
     /// The token is not valid.
     BadToken,
     RateLimited,
@@ -45,7 +50,16 @@ pub enum Error {
 impl Error {
     /// The answer will be the same one until the user does something.
     pub fn is_final(&self) -> bool {
-        matches!(self, Error::NotFound | Error::NoAccess | Error::BadToken)
+        use Error::{BadToken, NoAccess, NoPage, NotFound};
+        matches!(self, NotFound | NoAccess | NoPage | BadToken)
+    }
+
+    /// The same error for a page that is not a channel.
+    fn of_page(self) -> Self {
+        match self {
+            Error::NotFound | Error::NoAccess => Error::NoPage,
+            error => error,
+        }
     }
 }
 
@@ -53,6 +67,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::NotFound => f.write_str("This channel does not exist, or it is private."),
+            Error::NoPage => f.write_str("This page does not exist, or it is private."),
             Error::NoAccess => f.write_str("You do not have access to this channel."),
             Error::BadToken => f.write_str("Are.na does not accept this token."),
             Error::RateLimited => f.write_str("Are.na received too many requests. Ashlar waits."),
@@ -78,6 +93,14 @@ pub enum Contents {
         raw: Vec<u8>,
     },
     NotModified,
+}
+
+/// The server gives the rows of a page in the opposite order.
+fn last_changed_first(mut contents: Contents) -> Contents {
+    if let Contents::New { items, .. } = &mut contents {
+        model::last_changed_first(items);
+    }
+    contents
 }
 
 /// Why a file did not arrive.
@@ -248,7 +271,13 @@ impl Client {
         model::parse_me(&answer.body).map_err(bad_json)
     }
 
+    /// A channel, or another page: see [`Page`].
     pub fn channel(&self, slug: &str) -> Result<ChannelInfo, Error> {
+        if let Some(page) = Page::of(slug) {
+            let answer = self.get(&page.path(), None, self.token().as_deref());
+            let answer = answer.map_err(Error::of_page)?;
+            return model::parse_person(slug, &answer.body).map_err(bad_json);
+        }
         let answer = self.get(&format!("/channels/{slug}"), None, self.token().as_deref())?;
         model::parse_channel(&answer.body).map_err(bad_json)
     }
@@ -261,6 +290,11 @@ impl Client {
         page: u32,
         etag: Option<&str>,
     ) -> Result<Contents, Error> {
+        if let Some(of) = Page::of(slug) {
+            let path = format!("{}/{CHANNELS_OF}", of.path());
+            let answer = self.page(&path, page, etag).map_err(Error::of_page)?;
+            return Ok(last_changed_first(answer));
+        }
         let sort = order.sort().map(|sort| format!("sort={sort}&"));
         let sort = sort.unwrap_or_default();
         self.page(&format!("/channels/{slug}/contents?{sort}"), page, etag)
@@ -271,7 +305,7 @@ impl Client {
     /// search of Are.na: it can be some seconds late, and the rows of a page
     /// have the opposite order.
     pub fn channels_of(&self, user: u64, page: u32, etag: Option<&str>) -> Result<Contents, Error> {
-        let path = format!("/users/{user}/contents?type=Channel&sort=updated_at_desc&");
+        let path = format!("/users/{user}/{CHANNELS_OF}");
         self.page(&path, page, etag)
     }
 

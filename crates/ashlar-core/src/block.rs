@@ -10,6 +10,7 @@ use crate::film::{self, Film};
 use crate::links;
 use crate::model::{Kind, kind_of};
 use crate::originals::{self, Media, Original};
+use crate::page;
 use crate::rich::{self, Part};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -28,6 +29,8 @@ pub struct Block {
     /// The player, if the source is a video of YouTube or Vimeo.
     pub film: Option<Film>,
     pub added_by: Option<Arc<str>>,
+    /// The address of the page of that person.
+    pub added_by_home: Option<Arc<str>>,
     /// The day, for example "3 Aug 2024".
     pub added: Option<String>,
 }
@@ -105,6 +108,18 @@ struct WireVersion {
 #[derive(Deserialize)]
 struct WireUser {
     name: Option<String>,
+    id: Option<u64>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+}
+
+impl WireUser {
+    fn home(&self) -> Option<Arc<str>> {
+        Some(page::person(
+            self.id?,
+            self.kind.as_deref() == Some("Group"),
+        ))
+    }
 }
 
 #[derive(Deserialize)]
@@ -165,6 +180,7 @@ pub(crate) fn parse(value: Value) -> Result<Block, serde_json::Error> {
         Some(connection) => (connection.connected_by, connection.connected_at),
         None => (None, None),
     };
+    let by = by.or(wire.user);
     Ok(Block {
         id: wire.id,
         kind,
@@ -186,7 +202,8 @@ pub(crate) fn parse(value: Value) -> Result<Block, serde_json::Error> {
         picture: wire.image.and_then(picture),
         file,
         film,
-        added_by: by.or(wire.user).and_then(|user| user.name).map(Into::into),
+        added_by_home: by.as_ref().and_then(WireUser::home),
+        added_by: by.and_then(|user| user.name).map(Into::into),
         added: at.or(wire.created_at).as_deref().and_then(day),
     })
 }

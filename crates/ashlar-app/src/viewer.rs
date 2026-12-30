@@ -1087,7 +1087,21 @@ impl Viewer {
                 rows.push(row("Source", link.into_any_element()));
             }
             if let Some(name) = block.added_by.clone() {
-                rows.push(row("Added by", SharedString::from(name).into_any_element()));
+                let name = div().truncate().child(SharedString::from(name));
+                let name = match block.added_by_home.clone() {
+                    Some(home) => name
+                        .id("added-by")
+                        .debug_selector(|| "added-by".into())
+                        .cursor_pointer()
+                        .underline()
+                        .text_decoration_color(theme.line_hover)
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(Go::Channel(home.clone()));
+                        }))
+                        .into_any_element(),
+                    None => name.into_any_element(),
+                };
+                rows.push(row("Added by", name));
             }
             if let Some(day) = block.added.clone() {
                 rows.push(row("Added", day.into_any_element()));

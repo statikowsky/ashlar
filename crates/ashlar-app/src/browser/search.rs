@@ -5,7 +5,7 @@ use ashlar_core::{Color, Model, Place, Progress, Query, Results, Shape, Step, Ty
 use gpui::{AnyElement, App, FontWeight, rgb};
 
 use super::*;
-use crate::settings::{megabytes, plural};
+use crate::settings::megabytes;
 use crate::tools::{icon, tip};
 
 actions!(search, [Left, Right, Up, Down, Open]);
