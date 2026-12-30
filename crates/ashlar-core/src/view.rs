@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use fast_image_resize::Resizer;
@@ -107,7 +107,12 @@ impl Engine {
         let number = self.shared.file.fetch_add(1, Ordering::Relaxed) + 1;
         self.in_background(move |shared| {
             let block = file.block;
-            let state = match shared.fetch_file(number, &file) {
+            let goes_on = || shared.file.load(Ordering::Relaxed) == number;
+            let tell = |bytes| {
+                let state = FileState::Loading(bytes);
+                (shared.sink)(Event::File { block, state });
+            };
+            let state = match shared.fetch_file(&file, goes_on, tell) {
                 Ok(path) => FileState::Ready(path),
                 Err(FileError::Stopped) => return,
                 Err(FileError::Gone) => FileState::Failed("This file is not on Are.na now".into()),
@@ -159,7 +164,7 @@ impl Shared {
         }
     }
 
-    fn local_block(&self, job: &BlockJob) -> Option<Block> {
+    pub(crate) fn local_block(&self, job: &BlockJob) -> Option<Block> {
         let slug = job.order.key(&job.slug);
         // After a change of the user, it can be on the page next to it.
         let pages = [job.page, job.page + 1, job.page.saturating_sub(1)];
@@ -222,16 +227,19 @@ impl Shared {
         self.read_image(url, goes_on, |file| decode_original(file, job.px, resizer))
     }
 
+    /// The data of a block for an action of the user.
+    pub(crate) fn full_block(&self, job: &BlockJob) -> Result<Block, FileError> {
+        if let Some(block) = self.local_block(job) {
+            return Ok(block);
+        }
+        self.wait_for_budget();
+        let block = self.client.block(job.id);
+        block.map_err(|error| FileError::Network(error.to_string()))
+    }
+
     fn copy_image(&self, job: &BlockJob, goes_on: impl Fn() -> bool) -> Result<Vec<u8>, FileError> {
         let session = self.store.session();
-        let block = self.local_block(job).map_or_else(
-            || {
-                self.wait_for_budget();
-                self.client.block(job.id)
-            },
-            Ok,
-        );
-        let block = block.map_err(|error| FileError::Network(error.to_string()))?;
+        let block = self.full_block(job)?;
         let picture = block.picture.ok_or(FileError::Gone)?;
         let image = match (
             self.read_image(&picture.url, &goes_on, to_png),
@@ -290,7 +298,29 @@ impl Shared {
         (dir, path)
     }
 
-    fn fetch_file(&self, number: u64, file: &Original) -> Result<PathBuf, FileError> {
+    /// The original image that the block view saved, if it is complete.
+    fn cached_original(&self, file: &Original) -> Option<PathBuf> {
+        let path = self.disk.path(ThumbKey::new(&file.url));
+        let size = fs::metadata(&path).ok()?.len();
+        (size > 0 && size == file.bytes).then_some(path)
+    }
+
+    /// True when [`Shared::fetch_file`] needs no network.
+    pub(crate) fn has_file(&self, file: &Original) -> bool {
+        self.local_original(&file.url).is_some()
+            || self.opened_path(file).1.exists()
+            || self.cached_original(file).is_some()
+    }
+
+    /// The path of a local copy. `tell` gets the number of bytes during a
+    /// download, which stops when `goes_on` gives false.
+    pub(crate) fn fetch_file(
+        &self,
+        file: &Original,
+        goes_on: impl Fn() -> bool,
+        tell: impl Fn(u64),
+    ) -> Result<PathBuf, FileError> {
+        static DOWNLOADS: AtomicU64 = AtomicU64::new(0);
         if let Some(path) = self.local_original(&file.url) {
             return Ok(path);
         }
@@ -300,40 +330,49 @@ impl Shared {
             return Ok(path);
         }
         fs::create_dir_all(&dir)?;
+        // Two actions can get the same file at the same time.
+        let number = DOWNLOADS.fetch_add(1, Ordering::Relaxed);
         let part = dir.join(format!("{number}.part"));
-        let result = self.download(number, file, &part).and_then(|()| {
+        let from_cache = self.cached_original(file);
+        let from_cache = from_cache.is_some_and(|image| fs::copy(image, &part).is_ok());
+        let result = match from_cache {
+            true => Ok(()),
+            false => self.download(file, &part, goes_on, tell),
+        };
+        let result = result.and_then(|()| {
             fs::rename(&part, &path)?;
             mark_as_download(&path);
             lock(&path)?;
             // After a sign-out, nothing would delete this file.
             if self.store.session() != session {
+                let _ = fs::remove_file(&path);
                 return Err(FileError::Stopped);
             }
-            Ok(path.clone())
+            Ok(path)
         });
         if result.is_err() {
             let _ = fs::remove_file(&part);
-            let _ = fs::remove_file(&path);
+            // Another action can have a file here: then the folder stays.
             let _ = fs::remove_dir(&dir);
         }
         result
     }
 
-    fn download(&self, number: u64, file: &Original, to: &Path) -> Result<(), FileError> {
+    fn download(
+        &self,
+        file: &Original,
+        to: &Path,
+        goes_on: impl Fn() -> bool,
+        tell: impl Fn(u64),
+    ) -> Result<(), FileError> {
         let mut file_on_disk = Counted {
             file: File::create(to)?,
             bytes: 0,
             told: Instant::now(),
-            tell: |bytes| {
-                (self.sink)(Event::File {
-                    block: file.block,
-                    state: FileState::Loading(bytes),
-                });
-            },
+            tell,
         };
         (file_on_disk.tell)(0);
-        let goes_on = || self.file.load(Ordering::Relaxed) == number;
-        self.client.file(&file.url, &mut file_on_disk, goes_on)?;
+        self.client.file(&file.url, &mut file_on_disk, &goes_on)?;
         if goes_on() {
             Ok(())
         } else {

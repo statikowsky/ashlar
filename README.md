@@ -56,6 +56,13 @@ A click on a block opens it in Ashlar, with its information at the right.
 
 A right click on an image, in the grid or in an open block, copies the original image for other apps. The copy is a PNG, and a GIF gives its first picture.
 
+### Take blocks to other apps
+
+- ⌘S, or `Save image…` in the menu of a right click, saves the original image or file: of the block below the mouse, or of the open block. The first time, Ashlar offers your folder for downloads. `Show in Finder` in the note shows the new file.
+- On a Mac, drag an image or a file from the grid out of the window: to Finder, to a design app or into a mail. If the file is not on your computer, Ashlar gets it first and says when you can drag it again. In your own channels, a drag in the window changes the order, as before.
+- ⇧⌘C copies the link of the block below the mouse, or of the open block. If there is none, it copies the link of the channel. `Copy link` is also in the menu of a right click, for blocks and for the channels in the sidebar.
+- A link and a text have no file: ⌘S and the drag work only for images and files.
+
 ### Feed and notifications
 
 `Feed` and `Notifications` are at the top of the sidebar. They need a sign-in.

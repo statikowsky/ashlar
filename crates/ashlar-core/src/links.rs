@@ -102,6 +102,11 @@ pub fn block_url(id: u64) -> String {
     format!("https://www.are.na/block/{id}")
 }
 
+/// The website finds the channel without the name of its owner.
+pub fn channel_url(slug: &str) -> String {
+    format!("https://www.are.na/channel/{slug}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,6 +135,11 @@ mod tests {
         ] {
             assert_eq!(channel_slug(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn a_copied_link_opens_the_same_channel() {
+        assert_eq!(address(&channel_url("a-b_1")).as_deref(), Some("a-b_1"));
     }
 
     #[test]

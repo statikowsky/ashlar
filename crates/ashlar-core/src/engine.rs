@@ -25,7 +25,7 @@ use crate::model::{self, Account, ChannelInfo, Item, Key};
 use crate::moving::Reels;
 use crate::news::Tapes;
 use crate::order::{BlockOrder, ChannelOrder};
-use crate::originals::{Folder, Originals};
+use crate::originals::{Folder, Original, Originals};
 use crate::page::{self, Page};
 use crate::queue::{Job, Queue};
 use crate::revise::Texts;
@@ -230,6 +230,20 @@ pub enum Event {
         block: u64,
         state: FileState,
     },
+    /// The original of a block, after [`Engine::find_original`], or why there
+    /// is none.
+    Original {
+        block: u64,
+        file: Result<Original, String>,
+    },
+    /// The new file, after [`Engine::save_file`], or why there is none.
+    Saved(Result<PathBuf, String>),
+    /// The file for another app, after [`Engine::lend_file`]. There is none
+    /// when it is not on this computer.
+    Lent {
+        block: u64,
+        file: Result<Option<PathBuf>, String>,
+    },
     /// The first page of this channel, or another one, came again: the search
     /// can find more, and a new block can be complete.
     Refreshed(Arc<str>),
@@ -325,6 +339,8 @@ pub(crate) struct Shared {
     pub(crate) file: AtomicU64,
     /// The number of the last image to copy.
     pub(crate) copy: AtomicU64,
+    /// The last file for another app: see [`Engine::lend_file`].
+    pub(crate) lent: AtomicU64,
     /// The number of the last check of the local data. An older one stops.
     pub(crate) checkup: AtomicU64,
     pub(crate) sink: Sink,
@@ -399,6 +415,7 @@ impl Engine {
             gaze,
             file: AtomicU64::new(0),
             copy: AtomicU64::new(0),
+            lent: AtomicU64::new(0),
             checkup: AtomicU64::new(0),
             sink: Box::new(move |event| sink(event)),
         });

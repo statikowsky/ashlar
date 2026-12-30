@@ -144,12 +144,14 @@ impl Browser {
     pub(super) fn carry(
         &mut self,
         event: &DragMoveEvent<Arc<Item>>,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let key = event.drag(cx).key();
         self.menu = None;
-        let gap = self.gap_at(event.event.position);
+        self.carry_out(event.event.position, window);
+        let orders = self.can_order(cx);
+        let gap = self.gap_at(event.event.position).filter(|_| orders);
         let time = self.carried.take().map(|carried| carried.time);
         self.carried = Some(Carried {
             key,
@@ -190,6 +192,7 @@ impl Browser {
 
     /// Scrolls while the block is near the top or the bottom of the grid.
     pub(super) fn scroll_with_block(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let orders = self.can_order(cx);
         let Some(carried) = &mut self.carried else {
             return;
         };
@@ -208,7 +211,7 @@ impl Browser {
         let part = (part / EDGE).clamp(-1.0, 1.0);
         let old = self.scroll_top();
         let top = (old + part * SPEED * time).clamp(0.0, self.max_scroll_top());
-        if part != 0.0 && self.gap_at(mouse).is_some() {
+        if orders && part != 0.0 && self.gap_at(mouse).is_some() {
             if top != old {
                 self.set_scroll_top(top);
                 let gap = self.gap_at(mouse);

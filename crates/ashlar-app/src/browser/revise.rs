@@ -113,11 +113,11 @@ impl Browser {
     /// The channel of the menu, or the open one.
     fn channel_to_change(&mut self, cx: &mut Context<Self>) -> Option<Item> {
         cx.notify();
-        if let Some(Menu::Channel { channel, .. }) = self.menu.take() {
-            return Some(channel);
-        }
-        let slug = self.slug.as_ref()?;
-        let channel = self.own(slug, cx).cloned();
+        let slug = match self.menu.take() {
+            Some(Menu::Channel { channel, .. }) => channel.slug?,
+            _ => self.slug.clone()?,
+        };
+        let channel = self.own(&slug, cx).cloned();
         if channel.is_none() {
             self.tell("Open one of your channels first", cx);
         }

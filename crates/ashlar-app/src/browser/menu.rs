@@ -4,22 +4,25 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ashlar_core::{BlockJob, BlockOrder, ChannelOrder, Item};
+use ashlar_core::{BlockJob, BlockOrder, ChannelOrder, Item, Kind};
 use gpui::prelude::*;
 use gpui::{
     Action, Anchor, AnyElement, Bounds, ClipboardEntry, ClipboardItem, Context, Image, ImageFormat,
     MouseButton, Pixels, Point, SharedString, Task, Window, anchored, div, point, px,
 };
 
+use super::export::{self, SHOW};
 use super::{
-    Browser, Connect, CopyImage, DeleteChannel, EditBlock, EditChannel, MoveToBottom, MoveToTop,
-    OrderBlocks, OrderChannels, RemoveBlock, SelectBlock, SignInPanel, Undo,
+    Browser, Connect, CopyImage, CopyLink, DeleteChannel, EditBlock, EditChannel, MoveToBottom,
+    MoveToTop, OrderBlocks, OrderChannels, RemoveBlock, SaveFile, SelectBlock, SignInPanel, Undo,
 };
 use crate::theme::Theme;
 use crate::tools::key_for;
 
 /// A note about something that is done goes away after this time.
 const NOTE_TIME: Duration = Duration::from_secs(2);
+/// For a note with something to read or to click.
+pub(super) const LONG_NOTE: Duration = Duration::from_secs(6);
 
 pub enum Menu {
     /// After a right click on a block.
@@ -29,6 +32,8 @@ pub enum Menu {
         item: Arc<Item>,
         /// If the block has an image.
         image: Option<BlockJob>,
+        /// If the block has a file to save.
+        file: Option<BlockJob>,
         /// The user's channel that has it.
         home: Option<Item>,
         at: Point<Pixels>,
@@ -80,6 +85,8 @@ pub enum Act {
     Undo,
     TryAgain,
     NewToken,
+    /// The file that the user saved.
+    ShowFile,
 }
 
 /// A short text over all other parts.
@@ -100,14 +107,16 @@ impl Note {
 impl Browser {
     pub(super) fn open_menu(&mut self, index: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
         let image = self.image_of(index);
+        let file = self.file_at(index);
         let home = self.home_of(index, cx);
         let item = self.list().item(index);
-        let item = item
-            .filter(|item| image.is_some() || home.is_some() || self.can_connect(item).is_some());
+        let item =
+            item.filter(|item| export::link(item).is_some() || image.is_some() || home.is_some());
         let item = item.cloned();
         self.menu = item.map(|item| Menu::Block {
             item,
             image,
+            file,
             home,
             at,
         });
@@ -230,10 +239,17 @@ impl Browser {
                 }))
                 .into_any_element()
         };
+        let link = || {
+            line("copy-link", "Copy link".into())
+                .children(key(&CopyLink))
+                .on_click(cx.listener(|this, _, window, cx| this.copy_link(&CopyLink, window, cx)))
+                .into_any_element()
+        };
         let (place, lines): (_, Vec<AnyElement>) = match menu {
             Menu::Block {
                 item,
                 image,
+                file,
                 home,
                 at,
             } => {
@@ -250,6 +266,18 @@ impl Browser {
                         .children(key(&CopyImage))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.copy_image(&CopyImage, window, cx);
+                        }))
+                        .into_any_element()
+                });
+                let save = file.as_ref().map(|_| {
+                    let name = match item.kind {
+                        Kind::Image => "Save image…",
+                        _ => "Save file…",
+                    };
+                    line("save-file", name.into())
+                        .children(key(&SaveFile))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.save_file(&SaveFile, window, cx);
                         }))
                         .into_any_element()
                 });
@@ -302,24 +330,31 @@ impl Browser {
                         }))
                         .into_any_element()
                 });
+                let link = export::link(item).is_some().then(link);
                 let lines = select
                     .into_iter()
                     .chain(connect)
                     .chain(edit)
                     .chain(copy)
+                    .chain(save)
+                    .chain(link)
                     .chain(top);
                 let lines = lines.chain(bottom).chain(remove);
                 (anchored().position(*at), lines.collect())
             }
-            Menu::Channel { at, .. } => {
+            Menu::Channel { channel, at } => {
+                let slug = channel.slug.as_ref();
+                let is_own = slug.is_some_and(|slug| self.own(slug, cx).is_some());
                 let edit = line("edit-channel", "Edit…".into()).on_click(
                     cx.listener(|this, _, window, cx| this.edit_channel(&EditChannel, window, cx)),
                 );
                 let delete = line("delete-channel", "Delete…".into()).on_click(cx.listener(
                     |this, _, window, cx| this.delete_channel(&DeleteChannel, window, cx),
                 ));
-                let lines = [edit, delete].map(IntoElement::into_any_element);
-                (anchored().position(*at), lines.into())
+                let [edit, delete] =
+                    [edit, delete].map(|line| is_own.then(|| line.into_any_element()));
+                let lines = edit.into_iter().chain([link()]).chain(delete);
+                (anchored().position(*at), lines.collect())
             }
             Menu::Channels(button) => {
                 let lines = ChannelOrder::ALL.map(|it| {
@@ -419,6 +454,7 @@ impl Browser {
             Act::Undo => self.undo(&Undo, window, cx),
             Act::TryAgain => self.try_again(cx),
             Act::NewToken => self.ask_for_token(window, cx),
+            Act::ShowFile => self.show_saved(cx),
         }
     }
 
@@ -462,6 +498,7 @@ impl Browser {
                 Act::Undo => format!("Undo {}", key_for(&Undo, cx).unwrap_or_default()),
                 Act::TryAgain => "Try again".into(),
                 Act::NewToken => "New token…".into(),
+                Act::ShowFile => SHOW.into(),
             };
             div()
                 .id("act")
@@ -503,7 +540,7 @@ fn below(button: Bounds<Pixels>) -> gpui::Anchored {
 mod tests {
     use super::super::tests::*;
     use super::*;
-    use ashlar_core::{Event, Kind};
+    use ashlar_core::Event;
     use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 
     fn right_click(name: &'static str, cx: &mut VisualTestContext) {

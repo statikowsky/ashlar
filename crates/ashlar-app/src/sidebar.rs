@@ -397,14 +397,12 @@ impl Sidebar {
             .when(selected, |row| row.bg(theme.selected))
             .hover(|style| style.text_color(theme.text))
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenChannel(slug.clone()))))
-            .when(own, |row| {
-                row.on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |_, event: &MouseDownEvent, _, cx| {
-                        cx.emit(ChannelMenu(channel.clone(), event.position));
-                    }),
-                )
-            })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |_, event: &MouseDownEvent, _, cx| {
+                    cx.emit(ChannelMenu(channel.clone(), event.position));
+                }),
+            )
             .debug_selector(|| format!("{group}-{index}"))
             .child(
                 div()

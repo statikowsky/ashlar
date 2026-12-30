@@ -4,12 +4,13 @@ use ashlar_core::{BlockOrder, ChannelOrder};
 use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, actions};
 
 use crate::browser::{
-    Back, CheckData, Connect, CopyImage, DeleteChannel, EditBlock, EditChannel, FilterChannel,
-    MoreLikeThis, MoveToBottom, MoveToTop, NewChannel, NewText, NextBlock, OpenFeed, OpenNotices,
-    OpenPalette, OpenSearch, OpenSettings, OrderBlocks, OrderChannels, Paste, PlayOrScroll,
-    PreviousBlock, Quit, Refresh, RemoveBlock, SearchArena, SelectBlock, ShowDataFolder, SignIn,
-    SignOut, ToggleActivity, ToggleComments, ToggleInfo, TogglePlay, ToggleSidebar, ToggleSound,
-    ToggleSync, ZoomIn, ZoomOut, ZoomReset, order_blocks, order_channels,
+    Back, CheckData, Connect, CopyChannelLink, CopyImage, CopyLink, DeleteChannel, EditBlock,
+    EditChannel, FilterChannel, MoreLikeThis, MoveToBottom, MoveToTop, NewChannel, NewText,
+    NextBlock, OpenFeed, OpenNotices, OpenPalette, OpenSearch, OpenSettings, OrderBlocks,
+    OrderChannels, Paste, PlayOrScroll, PreviousBlock, Quit, Refresh, RemoveBlock, SaveFile,
+    SearchArena, SelectBlock, ShowDataFolder, SignIn, SignOut, ToggleActivity, ToggleComments,
+    ToggleInfo, TogglePlay, ToggleSidebar, ToggleSound, ToggleSync, ZoomIn, ZoomOut, ZoomReset,
+    order_blocks, order_channels,
 };
 use crate::{field, system};
 
@@ -82,6 +83,8 @@ fn menus() -> Vec<Menu> {
             MenuItem::action("New Channel…", NewChannel),
             MenuItem::action("New Text…", NewText),
             MenuItem::separator(),
+            MenuItem::action("Save the File of the Block…", SaveFile),
+            MenuItem::separator(),
             MenuItem::action("Close Window", CloseWindow),
         ]),
         // In a field, these change the text. In the grid, the browser has them.
@@ -102,6 +105,7 @@ fn menus() -> Vec<Menu> {
             MenuItem::action("Back", Back),
             MenuItem::action("Refresh", Refresh),
             MenuItem::separator(),
+            MenuItem::action("Copy the Link to This Channel", CopyChannelLink),
             MenuItem::action("Edit This Channel…", EditChannel),
             MenuItem::action("Delete This Channel…", DeleteChannel),
         ]),
@@ -111,6 +115,7 @@ fn menus() -> Vec<Menu> {
             MenuItem::action("Edit…", EditBlock),
             MenuItem::separator(),
             MenuItem::action("Copy the Image", CopyImage),
+            MenuItem::action("Copy the Link", CopyLink),
             MenuItem::action("More Like This Image", MoreLikeThis),
             MenuItem::separator(),
             MenuItem::action("Move to the Top of the Channel", MoveToTop),

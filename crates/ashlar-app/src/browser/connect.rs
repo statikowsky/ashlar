@@ -159,6 +159,12 @@ pub struct Links {
 }
 
 impl Links {
+    /// The number of changes from the start of the app.
+    #[cfg(all(test, feature = "shots"))]
+    pub(super) fn count(&self) -> usize {
+        self.made.len()
+    }
+
     pub(super) fn new(recent: Vec<u64>, silent: bool) -> Self {
         Self {
             old: recent.clone(),
@@ -1838,8 +1844,11 @@ mod tests {
             cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
             cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
         };
+        // A channel in the grid has only its link.
         right_click("block-2", cx);
+        assert!(cx.debug_bounds("copy-link").is_some());
         assert!(cx.debug_bounds("connect").is_none());
+        cx.simulate_keystrokes("escape");
         right_click("block-1", cx);
         assert!(cx.debug_bounds("copy-image").is_none());
         press("connect", cx);

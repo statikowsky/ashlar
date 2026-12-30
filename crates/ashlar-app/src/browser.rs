@@ -8,6 +8,7 @@ mod add;
 mod care;
 mod connect;
 mod explore;
+mod export;
 mod menu;
 mod news;
 mod order;
@@ -64,6 +65,8 @@ pub use add::Quiet;
 pub use care::{Care, Places};
 use connect::Links;
 pub use explore::{Explore, SearchArena};
+use export::Exports;
+pub use export::{CopyChannelLink, CopyLink, SaveFile};
 use menu::{Act, Menu};
 pub use menu::{order_blocks, order_channels};
 pub use news::{OpenFeed, OpenNotices, ReadNotices};
@@ -200,6 +203,7 @@ pub struct Browser {
     field: Entity<Field>,
     selection: Selection,
     batch: Batch,
+    exports: Exports,
     /// The words of the search in all of Are.na.
     finder: Entity<Field>,
     history: Vec<Visit>,
@@ -354,6 +358,7 @@ impl Browser {
             finder,
             selection: Selection::default(),
             batch: Batch::default(),
+            exports: Exports::default(),
             history: Vec::new(),
             thumbs: Thumbs::default(),
             plays,
@@ -791,6 +796,9 @@ impl Browser {
             }
             Event::File { block, state } => self.take_file(block, state, cx),
             Event::Copied(image) => self.take_copy(image, cx),
+            Event::Original { block, file } => self.take_original(block, file, window, cx),
+            Event::Saved(file) => self.take_saved(file, cx),
+            Event::Lent { block, file } => self.take_lent(block, file, cx),
             Event::MyChannelsWith { block, channels } => self.take_my_channels(block, channels, cx),
             Event::Linked {
                 number,
@@ -1621,6 +1629,15 @@ impl Browser {
                 commands.insert(0, ("Move to the Top of the Channel", Box::new(MoveToTop)));
             }
         }
+        if self.channel_link().is_some() {
+            commands.push(("Copy the Link to This Channel", Box::new(CopyChannelLink)));
+        }
+        if let Some(index) = self.target(None, cx) {
+            commands.insert(0, ("Copy the Link to the Block", Box::new(CopyLink)));
+            if self.file_at(index).is_some() {
+                commands.insert(0, ("Save the File…", Box::new(SaveFile)));
+            }
+        }
         if self.image_to_copy(cx).is_some() {
             commands.insert(0, ("Copy the Image", Box::new(CopyImage)));
         }
@@ -2298,7 +2315,8 @@ impl Browser {
         let can_select = self.can_select();
         let mark = can_select.then(|| self.select_box(index, &item, place, theme, cx));
         let is_free = self.orders && !self.is_selecting();
-        let card = (is_free && !item.key().is_draft()).then(|| image.clone());
+        let lends = self.can_lend(&item);
+        let card = (lends || is_free && !item.key().is_draft()).then(|| image.clone());
         cell.cursor_pointer()
             .debug_selector(|| format!("block-{index}"))
             .on_mouse_down(
@@ -2319,8 +2337,17 @@ impl Browser {
                 this.click(index, modifiers.secondary(cx), cx);
             }))
             .when_some(card, |cell, image| {
+                let browser = cx.weak_entity();
                 cell.on_drag(item.clone(), move |item, at, _, cx| {
+                    let _ = browser.update(cx, |this, cx| this.start_out(index, item, cx));
                     Card::new(item.clone(), image.clone(), at, cx)
+                })
+            })
+            .when(lends, |cell| {
+                let browser = cx.weak_entity();
+                cell.external_drag_payload(move |item: &Arc<Item>, _, cx| {
+                    let file = browser.update(cx, |this, cx| this.hand_out(item, cx));
+                    file.ok().flatten()
                 })
             })
             .when(is_carried, |cell| cell.opacity(0.3))
@@ -2334,6 +2361,147 @@ impl Browser {
                     .children(self.result_channel(index, sides, theme, cx))
                     .children(news),
             )
+    }
+
+    /// All that the keys and the menus do.
+    fn listen(root: gpui::Div, results: bool, block: bool, cx: &mut Context<Self>) -> gpui::Div {
+        root.on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::back))
+            .on_action(cx.listener(Self::refresh))
+            .on_action(cx.listener(Self::open_sign_in))
+            .on_action(cx.listener(Self::sign_out))
+            .on_action(cx.listener(Self::toggle_sidebar))
+            .on_action(cx.listener(Self::toggle_sync))
+            .on_action(cx.listener(Self::toggle_originals))
+            .on_action(cx.listener(Self::check_data))
+            .on_action(cx.listener(Self::repair_data))
+            .on_action(cx.listener(Self::toggle_activity))
+            .on_action(cx.listener(Self::open_feed))
+            .on_action(cx.listener(Self::open_notices))
+            .on_action(cx.listener(Self::read_notices))
+            .on_action(cx.listener(Self::toggle_play))
+            .on_action(cx.listener(Self::open_settings))
+            .on_action(cx.listener(Self::open_palette))
+            .on_action(cx.listener(Self::open_search))
+            .on_action(cx.listener(Self::filter_channel))
+            .on_action(cx.listener(Self::search_arena))
+            .on_action(cx.listener(Self::more_like_this))
+            .on_action(cx.listener(Self::copy_image))
+            .on_action(cx.listener(Self::connect))
+            .on_action(cx.listener(Self::select_block))
+            .on_action(cx.listener(Self::select_all))
+            // The lines of the menu "Edit". A field takes them first.
+            .on_action(cx.listener(|this, _: &field::Undo, window, cx| {
+                this.undo(&Undo, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &field::Copy, window, cx| {
+                this.copy_image(&CopyImage, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &field::SelectAll, window, cx| {
+                this.select_all(&SelectAll, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
+                if this.can_quit(cx) {
+                    window.remove_window();
+                }
+            }))
+            .on_action(|_: &Minimize, window, _| window.minimize_window())
+            .on_action(|_: &ZoomWindow, window, _| window.zoom_window())
+            .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
+            .on_action(cx.listener(Self::remove_block))
+            .on_action(cx.listener(Self::edit_block))
+            .on_action(cx.listener(Self::new_text))
+            .on_action(cx.listener(Self::move_to_top))
+            .on_action(cx.listener(Self::move_to_bottom))
+            .on_action(cx.listener(Self::new_channel))
+            .on_action(cx.listener(Self::edit_channel))
+            .on_action(cx.listener(Self::delete_channel))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::order_channels))
+            .on_action(cx.listener(Self::order_blocks))
+            .on_action(cx.listener(|this, _: &ToggleSilent, _, cx| {
+                this.links.silent = !this.links.silent;
+                this.engine.set_silent(this.links.silent);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleScenes, _, cx| {
+                let on = this.sights.scenes.is_some();
+                this.deleted = on;
+                if on {
+                    this.decline_scenes(cx);
+                }
+                this.engine.set_sight(Sight::Scenes, !on);
+            }))
+            .on_action(cx.listener(|this, _: &FetchModel, _, _| this.engine.fetch_model()))
+            .on_action(cx.listener(|this, _: &ToggleAlike, _, _| {
+                let on = this.sights.alike.is_some();
+                this.engine.set_sight(Sight::Alike, !on);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleWords, _, _| {
+                let on = this.sights.words.is_some();
+                this.engine.set_sight(Sight::Words, !on);
+            }))
+            .on_action(cx.listener(|this, _: &PauseSights, _, _| {
+                this.engine.pause_sights(!this.sights.paused);
+            }))
+            .on_action(cx.listener(|this, _: &ShowDataFolder, _, cx| {
+                cx.reveal_path(this.engine.data());
+            }))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_step(1, cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_step(-1, cx)))
+            .on_action(cx.listener(Self::zoom_reset))
+            .on_action(
+                cx.listener(|this, _: &PageDown, window, cx| this.scroll_by(1.0, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &PageUp, window, cx| this.scroll_by(-1.0, window, cx)))
+            .on_action(cx.listener(|this, _: &Top, _, cx| this.scroll_to(0.0, cx)))
+            .on_action(cx.listener(|this, _: &Bottom, _, cx| this.scroll_to(f32::MAX, cx)))
+            .on_action(cx.listener(Self::save_file))
+            .on_action(cx.listener(Self::copy_link))
+            .on_action(cx.listener(Self::copy_channel_link))
+            .when(results, |root| {
+                root.on_action(cx.listener(|this, _: &Left, window, cx| {
+                    this.move_cursor(-1, 0, window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &Right, window, cx| {
+                    this.move_cursor(1, 0, window, cx);
+                }))
+                .on_action(
+                    cx.listener(|this, _: &Up, window, cx| this.move_cursor(0, -1, window, cx)),
+                )
+                .on_action(
+                    cx.listener(|this, _: &Down, window, cx| this.move_cursor(0, 1, window, cx)),
+                )
+                .on_action(cx.listener(|this, _: &Open, _, cx| this.open_result(cx)))
+            })
+            .when(block, |root| {
+                root.on_action(cx.listener(|this, _: &NextBlock, _, cx| this.step_block(1, cx)))
+                    .on_action(
+                        cx.listener(|this, _: &PreviousBlock, _, cx| this.step_block(-1, cx)),
+                    )
+                    .on_action(cx.listener(|this, _: &PlayOrScroll, window, cx| {
+                        let viewer = this.viewer.clone();
+                        if !viewer.update(cx, |viewer, cx| viewer.toggle_play(cx)) {
+                            this.scroll_by(1.0, window, cx);
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &JumpForward, _, cx| {
+                        this.viewer.update(cx, |viewer, cx| viewer.jump(1.0, cx));
+                    }))
+                    .on_action(cx.listener(|this, _: &JumpBack, _, cx| {
+                        this.viewer.update(cx, |viewer, cx| viewer.jump(-1.0, cx));
+                    }))
+                    .on_action(cx.listener(|this, _: &ToggleSound, _, cx| {
+                        this.viewer.update(cx, |viewer, cx| viewer.toggle_sound(cx));
+                    }))
+                    .on_action(cx.listener(|this, _: &ToggleComments, window, cx| {
+                        this.viewer
+                            .update(cx, |viewer, cx| viewer.toggle_talk(window, cx));
+                    }))
+                    .on_action(cx.listener(|this, _: &ToggleInfo, _, cx| {
+                        this.viewer.update(cx, |viewer, cx| viewer.toggle_info(cx));
+                    }))
+            })
     }
 
     /// The blocks in a zoom: each one has its own place.
@@ -2656,98 +2824,12 @@ impl Render for Browser {
             .text_color(theme.text)
             .key_context(keys)
             .track_focus(&self.focus)
-            .on_action(cx.listener(Self::paste))
-            .on_action(cx.listener(Self::back))
-            .on_action(cx.listener(Self::refresh))
-            .on_action(cx.listener(Self::open_sign_in))
-            .on_action(cx.listener(Self::sign_out))
-            .on_action(cx.listener(Self::toggle_sidebar))
-            .on_action(cx.listener(Self::toggle_sync))
-            .on_action(cx.listener(Self::toggle_originals))
-            .on_action(cx.listener(Self::check_data))
-            .on_action(cx.listener(Self::repair_data))
-            .on_action(cx.listener(Self::toggle_activity))
-            .on_action(cx.listener(Self::open_feed))
-            .on_action(cx.listener(Self::open_notices))
-            .on_action(cx.listener(Self::read_notices))
-            .on_action(cx.listener(Self::toggle_play))
-            .on_action(cx.listener(Self::open_settings))
-            .on_action(cx.listener(Self::open_palette))
-            .on_action(cx.listener(Self::open_search))
-            .on_action(cx.listener(Self::filter_channel))
-            .on_action(cx.listener(Self::search_arena))
-            .on_action(cx.listener(Self::more_like_this))
-            .on_action(cx.listener(Self::copy_image))
-            .on_action(cx.listener(Self::connect))
-            .on_action(cx.listener(Self::select_block))
             .on_action(cx.listener(Self::quit))
-            .on_action(cx.listener(Self::select_all))
-            // The lines of the menu "Edit". A field takes them first.
-            .on_action(cx.listener(|this, _: &field::Undo, window, cx| {
-                this.undo(&Undo, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &field::Copy, window, cx| {
-                this.copy_image(&CopyImage, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &field::SelectAll, window, cx| {
-                this.select_all(&SelectAll, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
-                if this.can_quit(cx) {
-                    window.remove_window();
-                }
-            }))
-            .on_action(|_: &Minimize, window, _| window.minimize_window())
-            .on_action(|_: &ZoomWindow, window, _| window.zoom_window())
-            .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
-            .on_action(cx.listener(Self::remove_block))
-            .on_action(cx.listener(Self::edit_block))
-            .on_action(cx.listener(Self::new_text))
-            .on_action(cx.listener(Self::move_to_top))
-            .on_action(cx.listener(Self::move_to_bottom))
-            .on_action(cx.listener(Self::new_channel))
-            .on_action(cx.listener(Self::edit_channel))
-            .on_action(cx.listener(Self::delete_channel))
-            .on_action(cx.listener(Self::undo))
-            .on_action(cx.listener(Self::order_channels))
-            .on_action(cx.listener(Self::order_blocks))
-            .on_action(cx.listener(|this, _: &ToggleSilent, _, cx| {
-                this.links.silent = !this.links.silent;
-                this.engine.set_silent(this.links.silent);
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &ToggleScenes, _, cx| {
-                let on = this.sights.scenes.is_some();
-                this.deleted = on;
-                if on {
-                    this.decline_scenes(cx);
-                }
-                this.engine.set_sight(Sight::Scenes, !on);
-            }))
-            .on_action(cx.listener(|this, _: &FetchModel, _, _| this.engine.fetch_model()))
-            .on_action(cx.listener(|this, _: &ToggleAlike, _, _| {
-                let on = this.sights.alike.is_some();
-                this.engine.set_sight(Sight::Alike, !on);
-            }))
-            .on_action(cx.listener(|this, _: &ToggleWords, _, _| {
-                let on = this.sights.words.is_some();
-                this.engine.set_sight(Sight::Words, !on);
-            }))
-            .on_action(cx.listener(|this, _: &PauseSights, _, _| {
-                this.engine.pause_sights(!this.sights.paused);
-            }))
-            .on_action(cx.listener(|this, _: &ShowDataFolder, _, cx| {
-                cx.reveal_path(this.engine.data());
-            }))
-            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_step(1, cx)))
-            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_step(-1, cx)))
-            .on_action(cx.listener(Self::zoom_reset))
-            .on_action(
-                cx.listener(|this, _: &PageDown, window, cx| this.scroll_by(1.0, window, cx)),
-            )
-            .on_action(cx.listener(|this, _: &PageUp, window, cx| this.scroll_by(-1.0, window, cx)))
-            .on_action(cx.listener(|this, _: &Top, _, cx| this.scroll_to(0.0, cx)))
-            .on_action(cx.listener(|this, _: &Bottom, _, cx| this.scroll_to(f32::MAX, cx)))
+            // The panel of the system has the keys. With these, a key there
+            // could change a channel through the menu.
+            .when(!self.exports.panel, |root| {
+                Self::listen(root, searches && !block, block, cx)
+            })
             .on_mouse_down(
                 MouseButton::Navigate(gpui::NavigationDirection::Back),
                 cx.listener(|this, _, window, cx| this.back(&Back, window, cx)),
@@ -2764,49 +2846,6 @@ impl Render for Browser {
             .children(self.links.picker.as_ref().map(|(picker, _)| picker.clone()))
             .children(self.note(&theme, cx))
             .children(self.menu(&theme, cx))
-            .when(searches && !block, |root| {
-                root.on_action(cx.listener(|this, _: &Left, window, cx| {
-                    this.move_cursor(-1, 0, window, cx);
-                }))
-                .on_action(cx.listener(|this, _: &Right, window, cx| {
-                    this.move_cursor(1, 0, window, cx);
-                }))
-                .on_action(
-                    cx.listener(|this, _: &Up, window, cx| this.move_cursor(0, -1, window, cx)),
-                )
-                .on_action(
-                    cx.listener(|this, _: &Down, window, cx| this.move_cursor(0, 1, window, cx)),
-                )
-                .on_action(cx.listener(|this, _: &Open, _, cx| this.open_result(cx)))
-            })
-            .when(block, |root| {
-                root.on_action(cx.listener(|this, _: &NextBlock, _, cx| this.step_block(1, cx)))
-                    .on_action(
-                        cx.listener(|this, _: &PreviousBlock, _, cx| this.step_block(-1, cx)),
-                    )
-                    .on_action(cx.listener(|this, _: &PlayOrScroll, window, cx| {
-                        let viewer = this.viewer.clone();
-                        if !viewer.update(cx, |viewer, cx| viewer.toggle_play(cx)) {
-                            this.scroll_by(1.0, window, cx);
-                        }
-                    }))
-                    .on_action(cx.listener(|this, _: &JumpForward, _, cx| {
-                        this.viewer.update(cx, |viewer, cx| viewer.jump(1.0, cx));
-                    }))
-                    .on_action(cx.listener(|this, _: &JumpBack, _, cx| {
-                        this.viewer.update(cx, |viewer, cx| viewer.jump(-1.0, cx));
-                    }))
-                    .on_action(cx.listener(|this, _: &ToggleSound, _, cx| {
-                        this.viewer.update(cx, |viewer, cx| viewer.toggle_sound(cx));
-                    }))
-                    .on_action(cx.listener(|this, _: &ToggleComments, window, cx| {
-                        this.viewer
-                            .update(cx, |viewer, cx| viewer.toggle_talk(window, cx));
-                    }))
-                    .on_action(cx.listener(|this, _: &ToggleInfo, _, cx| {
-                        this.viewer.update(cx, |viewer, cx| viewer.toggle_info(cx));
-                    }))
-            })
     }
 }
 

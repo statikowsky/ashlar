@@ -45,11 +45,11 @@ use gpui::{
 };
 
 use crate::browser::{
-    Back, Bottom, Browser, Connect, CopyImage, EditBlock, FilterChannel, JumpBack, JumpForward,
-    MoreLikeThis, NewChannel, NewText, NextBlock, OpenPalette, OpenSearch, OpenSettings, PageDown,
-    PageUp, Paste, PlayOrScroll, PreviousBlock, Quit, Refresh, RemoveBlock, SearchArena, SelectAll,
-    SelectBlock, SignIn, ToggleComments, ToggleInfo, ToggleSidebar, ToggleSound, Top, Undo, ZoomIn,
-    ZoomOut, ZoomReset,
+    Back, Bottom, Browser, Connect, CopyImage, CopyLink, EditBlock, FilterChannel, JumpBack,
+    JumpForward, MoreLikeThis, NewChannel, NewText, NextBlock, OpenPalette, OpenSearch,
+    OpenSettings, PageDown, PageUp, Paste, PlayOrScroll, PreviousBlock, Quit, Refresh, RemoveBlock,
+    SaveFile, SearchArena, SelectAll, SelectBlock, SignIn, ToggleComments, ToggleInfo,
+    ToggleSidebar, ToggleSound, Top, Undo, ZoomIn, ZoomOut, ZoomReset,
 };
 
 use measure::Step;
@@ -394,6 +394,8 @@ fn shortcuts() -> Vec<KeyBinding> {
         KeyBinding::new("enter", browser::Explore, Some("Explore")),
         KeyBinding::new(main_key!("l"), MoreLikeThis, None),
         KeyBinding::new(main_key!("c"), CopyImage, None),
+        KeyBinding::new(main_key!("shift-c"), CopyLink, None),
+        KeyBinding::new(main_key!("s"), SaveFile, None),
         KeyBinding::new("down", browser::Down, Some("Search")),
         KeyBinding::new("enter", browser::Down, Some("Search")),
         KeyBinding::new("pagedown", PageDown, Some("Search")),

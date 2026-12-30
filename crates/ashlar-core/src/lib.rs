@@ -12,6 +12,7 @@ pub mod comments;
 pub mod connect;
 pub mod describe;
 pub mod engine;
+pub mod export;
 pub mod film;
 pub mod follow;
 pub mod grid;

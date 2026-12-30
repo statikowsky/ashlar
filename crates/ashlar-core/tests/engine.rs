@@ -560,12 +560,8 @@ fn route(request: &Request) -> (u16, Vec<u8>) {
         return (404, Vec::new());
     }
     if path.starts_with("/image") {
-        let mut file = std::io::Cursor::new(Vec::new());
         let id = path.rsplit('/').next().and_then(|id| id.parse().ok());
-        image::RgbImage::from_pixel(4, 4, image::Rgb([id.unwrap_or(0), 0, 0]))
-            .write_to(&mut file, image::ImageFormat::Png)
-            .unwrap();
-        return (200, file.into_inner());
+        return (200, png(id.unwrap_or(0)));
     }
     if path == "/v3/me" {
         return match signed_in {
@@ -685,7 +681,9 @@ fn route(request: &Request) -> (u16, Vec<u8>) {
         );
     }
     if path.starts_with("/v3/channels/view/contents") {
-        return (200, VIEW.replace("HOST", &request.host).into());
+        let size = png(0).len().to_string();
+        let view = VIEW.replace("HOST", &request.host).replace("SIZE", &size);
+        return (200, view.into());
     }
     if path == "/v3/blocks/777" {
         return (
@@ -768,8 +766,17 @@ fn dated_page(query: &str) -> String {
 
 /// One block of each type. The original of 2 has an unknown format, and the
 /// original of 3 does not exist.
+/// An image with this number as its red part.
+fn png(red: u8) -> Vec<u8> {
+    let mut file = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(4, 4, image::Rgb([red, 0, 0]))
+        .write_to(&mut file, image::ImageFormat::Png)
+        .unwrap();
+    file.into_inner()
+}
+
 const VIEW: &str = r#"{"meta":{"total_count":6},"data":[
-    {"id":1,"type":"Image","title":"One","image":{"src":"http://HOST/image/original","width":4,"height":4}},
+    {"id":1,"type":"Image","title":"One","image":{"src":"http://HOST/image/original","width":4,"height":4,"file_size":SIZE}},
     {"id":2,"type":"Image","image":{"src":"http://HOST/original/2","large":{"src":"http://HOST/image/large"}}},
     {"id":3,"type":"Image","image":{"src":"http://HOST/original/8"}},
     {"id":4,"type":"Attachment","title":"A report","attachment":{"url":"http://HOST/original/4","file_extension":"pdf"}},
@@ -1652,6 +1659,15 @@ fn block(engine: &Engine, events: &Receiver<Event>, id: u64) -> Block {
     })
 }
 
+fn view_job(id: u64) -> BlockJob {
+    BlockJob {
+        slug: "view".into(),
+        order: BlockOrder::Channel,
+        page: 1,
+        id,
+    }
+}
+
 /// The width of the original image, or nothing if it does not arrive.
 fn picture(engine: &Engine, events: &Receiver<Event>, id: u64) -> Option<u32> {
     let picture = block(engine, events, id).picture.unwrap();
@@ -1787,6 +1803,116 @@ fn a_file_opens_from_a_local_copy() {
         matches!(event, Event::SignedOut).then_some(())
     });
     assert!(!opened.exists());
+}
+
+#[test]
+fn a_file_goes_to_the_place_of_the_user() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = open_view(&server, dir.path());
+    let find = |id| {
+        engine.find_original(view_job(id));
+        wait(&events, |event| match event {
+            Event::Original { block, file } if block == id => Some(file),
+            _ => None,
+        })
+    };
+    let save = |file, to: &Path| {
+        engine.save_file(file, to.into());
+        wait(&events, |event| match event {
+            Event::Saved(result) => Some(result),
+            _ => None,
+        })
+    };
+    // The name comes from the local page, without a request.
+    let report = find(4).unwrap();
+    assert_eq!(report.file_name(), "A report.pdf");
+    assert!(server.requests("/original/4").is_empty());
+    assert!(find(6).is_err());
+
+    // It replaces an old file, also one that nobody can write.
+    let to = dir.path().join("Mine.pdf");
+    std::fs::write(&to, "a longer old file").unwrap();
+    let mut mode = std::fs::metadata(&to).unwrap().permissions();
+    mode.set_readonly(true);
+    std::fs::set_permissions(&to, mode).unwrap();
+    assert_eq!(save(report.clone(), &to), Ok(to.clone()));
+    assert_eq!(std::fs::read(&to).unwrap(), b"file 4");
+    assert!(!std::fs::metadata(&to).unwrap().permissions().readonly());
+    #[cfg(target_os = "macos")]
+    assert!(xattr::get(&to, "com.apple.quarantine").unwrap().is_some());
+    // The second time, it comes from this computer. The image hosts do not
+    // get the token.
+    save(report.clone(), &dir.path().join("Again.pdf")).unwrap();
+    assert_eq!(server.requests("/original/4").len(), 1);
+    assert!(server.requests("/original/4")[0].token.is_none());
+
+    // A copy of a file to itself changes nothing.
+    engine.fetch_file(report.clone());
+    let opened = wait(&events, |event| match event {
+        Event::File {
+            state: FileState::Ready(path),
+            ..
+        } => Some(path),
+        _ => None,
+    });
+    assert_eq!(save(report.clone(), &opened), Ok(opened.clone()));
+    assert_eq!(std::fs::read(&opened).unwrap(), b"file 4");
+
+    // Without a file, there is no place for it.
+    let error = save(find(3).unwrap(), &dir.path().join("3.png")).unwrap_err();
+    assert_eq!(error, "This file is not on Are.na now");
+    assert!(!dir.path().join("3.png").exists());
+    let nowhere = dir.path().join("no folder").join("a.pdf");
+    assert!(
+        save(report, &nowhere)
+            .unwrap_err()
+            .starts_with("The file is not saved")
+    );
+
+    // The block view has this image already.
+    assert_eq!(picture(&engine, &events, 1), Some(4));
+    let to = dir.path().join("One.png");
+    save(find(1).unwrap(), &to).unwrap();
+    assert_eq!(std::fs::read(&to).unwrap(), png(0));
+    assert_eq!(server.requests("/image/original").len(), 1);
+}
+
+#[test]
+fn another_app_gets_a_file_with_its_name() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = open_view(&server, dir.path());
+    let lend = |id, downloads| {
+        engine.lend_file(view_job(id), downloads);
+        wait(&events, |event| match event {
+            Event::Lent { block, file } if block == id => Some(file),
+            _ => None,
+        })
+    };
+    // At first, it only looks here.
+    assert_eq!(lend(4, false), Ok(None));
+    assert!(server.requests("/original/4").is_empty());
+    let path = lend(4, true).unwrap().unwrap();
+    assert_eq!(path.file_name().unwrap(), "A report.pdf");
+    assert_eq!(std::fs::read(&path).unwrap(), b"file 4");
+    assert!(!std::fs::metadata(&path).unwrap().permissions().readonly());
+    assert_eq!(lend(4, false), Ok(Some(path.clone())));
+    assert_eq!(server.requests("/original/4").len(), 1);
+    // Another app took it away, or changed it.
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(lend(4, false), Ok(Some(path.clone())));
+    std::fs::write(&path, "changed").unwrap();
+    assert_eq!(lend(4, false), Ok(Some(path.clone())));
+    assert_eq!(std::fs::read(&path).unwrap(), b"file 4");
+    assert!(lend(3, true).is_err());
+
+    // The next file stops the slow one before it.
+    engine.lend_file(view_job(5), true);
+    assert_eq!(lend(4, true), Ok(Some(path.clone())));
+    engine.sign_out();
+    wait(&events, |event| {
+        matches!(event, Event::SignedOut).then_some(())
+    });
+    assert!(!path.exists());
 }
 
 /// The images of the server have the number of their block as their red part.
