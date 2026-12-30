@@ -510,6 +510,13 @@ pub fn reason(refusal: Refusal) -> String {
     match refusal {
         Refusal::NoAccess => "Are.na refused it".into(),
         Refusal::NoConnection => "no connection to Are.na".into(),
+        Refusal::Limit(wait) => {
+            let minutes = wait.as_secs().div_ceil(60).max(1) as usize;
+            format!(
+                "Are.na allows no more changes for {}",
+                crate::settings::plural(minutes, "minute")
+            )
+        }
         Refusal::Other(reason) => reason,
     }
 }

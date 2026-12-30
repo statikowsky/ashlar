@@ -2311,11 +2311,11 @@ fn a_refused_change_has_its_reason() {
     assert_eq!(refusal(1, 403), Refusal::NoAccess);
     assert_eq!(refusal(2, 422), Refusal::Other("No more blocks".into()));
     assert_eq!(refusal(3, 500), Refusal::NoConnection);
-    let limit = Refusal::Other("Are.na allows no more changes for 1 minute".into());
-    assert_eq!(refusal(4, 429), limit);
+    let is_limit = |refusal| matches!(refusal, Refusal::Limit(wait) if !wait.is_zero());
+    assert!(is_limit(refusal(4, 429)));
     // During the limit, Ashlar asks the server for nothing.
     let count = server.changes().len();
-    assert_eq!(refusal(5, 50), limit);
+    assert!(is_limit(refusal(5, 50)));
     assert_eq!(server.changes().len(), count);
 }
 

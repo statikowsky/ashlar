@@ -11,7 +11,6 @@ use gpui::{
     div, px,
 };
 
-use super::menu::Menu;
 use super::{Browser, MARGIN, MoveToBottom, MoveToTop, SignInPanel};
 use crate::cell::{self, Sides};
 use crate::theme::Theme;
@@ -100,16 +99,16 @@ impl Browser {
 
     /// Moves the item of the menu, or the one that the keys mean.
     fn move_to_end(&mut self, to: Where, window: &mut Window, cx: &mut Context<Self>) {
-        let of_menu = match self.menu.take() {
-            Some(Menu::Block { item, .. }) => Some(item),
-            _ => None,
-        };
+        let of_menu = self.take_menu_item();
         cx.notify();
         if !self.can_order(cx) {
             return self.tell(
                 "You can move blocks only in your own channels, in the order of the channel",
                 cx,
             );
+        }
+        if self.acts_on_many(of_menu.as_ref(), cx) {
+            return self.move_selected(&to, cx);
         }
         let mouse = Some(window.mouse_position());
         let item = of_menu.or_else(|| self.item_to_remove(mouse, cx).map(|(item, _)| item));

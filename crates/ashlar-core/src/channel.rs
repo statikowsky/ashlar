@@ -217,9 +217,14 @@ impl ChannelState {
     /// The place before the item at `index`, as the user sees it, for `item`,
     /// which moves away from its own place.
     pub fn gap(&self, index: usize, item: Key) -> Where {
+        self.gap_without(index, |key| key == item)
+    }
+
+    /// The same, without the items that move away.
+    pub fn gap_without(&self, index: usize, moves: impl Fn(Key) -> bool) -> Where {
         let above = (0..index).rev().map(|index| Some(self.item(index)?.key()));
         let (mut near, mut all) = (Vec::new(), true);
-        for key in above.filter(|key| *key != Some(item)) {
+        for key in above.filter(|key| key.is_none_or(|key| !moves(key))) {
             match key {
                 Some(key) if near.len() < ABOVE => near.push(key),
                 _ => {

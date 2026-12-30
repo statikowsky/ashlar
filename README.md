@@ -109,6 +109,15 @@ K connects a block to your channels: the block below the mouse, the selected res
 - The change shows at once. If Are.na does not accept it, it goes back, and a note tells the reason. Ashlar does not keep changes for later when there is no network.
 - The people who follow you see a new connection to a public or closed channel in their feed. `Show my connections in the feed` in the settings turns this off.
 
+### Select many blocks
+
+- Put the mouse on a block and click its box, or press X. ⇧ and a click also selects a block, and later all blocks up to that one. After the first one, a normal click selects too. ⌘A selects all, and Esc selects nothing.
+- `Connect…` (K), `Remove` (⌘⌫), `To the top` and `To the bottom` are in the header then. One ⌘Z takes the full step back.
+- It works in a channel, in the results of the search, in the feed, and in the channels of other people. You can remove and move blocks only in your own channels.
+- Are.na permits only some changes in a minute: 30 with the Free plan, and 300 in an hour. The screen shows all changes at once, and a line at the bottom says how many did not go. Ashlar waits for the limit and then goes on.
+- `Stop` takes back the changes that did not go. Without a connection, nothing goes, and `Try again` sends them again.
+- Do not quit Ashlar before the line is gone. It asks one time if you do.
+
 ### Change the order
 
 In your own channels, drag a block to another place. A line shows where it goes, and the grid scrolls when you hold the block near its top or its bottom. Esc stops the drag. `Move to the top` and `Move to the bottom` are in the menu of a right click. ⌘Z takes the last move back.
@@ -214,6 +223,8 @@ Are.na limits the requests of each account. The settings show your plan, how man
 | E | Edit the block below the mouse, the selected result or the open block |
 | ⌘⌫ (Windows: `Del`) | Remove the block below the mouse, the selected result or the open block from your channel |
 | ⌥⌘F | Search in all of Are.na |
+| X | Select the block below the mouse, or do not select it |
+| ⌘A | Select all blocks |
 | C | Open or close the comments of the open block |
 | ⌘Z | Take back the last connection, removal, new block or move |
 | ↓ or Enter | In the search field: go to the first block |

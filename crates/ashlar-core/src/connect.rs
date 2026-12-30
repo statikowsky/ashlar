@@ -80,6 +80,8 @@ pub enum Refusal {
     /// Usually the token can only read.
     NoAccess,
     NoConnection,
+    /// Are.na permits no more changes for this time.
+    Limit(Duration),
     /// The reason in words, without a full stop.
     Other(String),
 }
@@ -197,6 +199,11 @@ impl Engine {
                 (shared.sink)(Event::MyChannelsWith { block, channels });
             }
         });
+    }
+
+    /// The time until Are.na permits the next change, if there is a limit now.
+    pub fn wait_to_write(&self) -> Option<Duration> {
+        self.shared.client.wait_to_write()
     }
 
     /// The channels that the user connected blocks to, the last one first.
@@ -651,11 +658,7 @@ impl Shared {
                 let wait = wait
                     .or_else(|| self.client.wait_time(0))
                     .unwrap_or_default();
-                let minutes = wait.as_secs().div_ceil(60).max(1);
-                let unit = if minutes == 1 { "minute" } else { "minutes" };
-                Refusal::Other(format!(
-                    "Are.na allows no more changes for {minutes} {unit}"
-                ))
+                Refusal::Limit(wait)
             }
             Error::Other(text) => Refusal::Other(text.trim_end_matches('.').into()),
         }

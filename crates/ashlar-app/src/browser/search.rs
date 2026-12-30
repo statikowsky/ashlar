@@ -279,6 +279,9 @@ impl Browser {
             .text()
             .clone_into(&mut search.query.text);
         search.query.unsure &= !changed;
+        if changed {
+            self.selection = Selection::default();
+        }
         search.changed |= changed;
         search.asked = Some(Instant::now());
         search.number = self.engine.search(search.query.clone());
@@ -729,6 +732,7 @@ impl Browser {
     /// True when a block with the mouse on it shows "More like this".
     pub(super) fn has_like(&self, item: &Item) -> bool {
         self.can_like()
+            && !self.is_selecting()
             && (self.search.is_some() || self.finds_similar())
             && self.grid.cell >= LIKE_CELL
             && item.is_block()

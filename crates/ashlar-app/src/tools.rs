@@ -39,6 +39,7 @@ pub const FEED: &str = icon!(
 );
 pub const BELL: &str =
     icon!(r#"<path d="M2.5 11.5h11M4 11.5v-4.5a4 4 0 0 1 8 0v4.5M6.5 13.75h3"/>"#);
+pub const CHECK: &str = icon!(r#"<path d="M3 8.5l3.5 3.5 6.5-7.5"/>"#);
 /// A group that is open, and one that is closed.
 pub const OPENED: &str = icon!(r#"<path d="M4 6l4 4 4-4"/>"#);
 pub const CLOSED: &str = icon!(r#"<path d="M6 4l4 4-4 4"/>"#);

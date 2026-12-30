@@ -47,9 +47,9 @@ use crate::browser::{
     FilterChannel, JumpBack, JumpForward, MoreLikeThis, MoveToBottom, MoveToTop, NewChannel,
     NewText, NextBlock, OpenFeed, OpenNotices, OpenPalette, OpenSearch, OpenSettings, OrderBlocks,
     OrderChannels, PageDown, PageUp, Paste, PlayOrScroll, PreviousBlock, Quit, Refresh,
-    RemoveBlock, SearchArena, ShowDataFolder, SignIn, SignOut, ToggleComments, ToggleInfo,
-    TogglePlay, ToggleSidebar, ToggleSound, ToggleSync, Top, Undo, ZoomIn, ZoomOut, ZoomReset,
-    order_blocks, order_channels,
+    RemoveBlock, SearchArena, SelectAll, SelectBlock, ShowDataFolder, SignIn, SignOut,
+    ToggleComments, ToggleInfo, TogglePlay, ToggleSidebar, ToggleSound, ToggleSync, Top, Undo,
+    ZoomIn, ZoomOut, ZoomReset, order_blocks, order_channels,
 };
 
 use measure::Step;
@@ -348,6 +348,8 @@ fn commands(cx: &mut App) {
             MenuItem::action("Filter This Channel…", FilterChannel),
             MenuItem::action("Search in All of Are.na…", SearchArena),
             MenuItem::action("More Like This Image", MoreLikeThis),
+            MenuItem::action("Select the Block", SelectBlock),
+            MenuItem::action("Select All Blocks", SelectAll),
             MenuItem::action("Connect to a Channel…", Connect),
             MenuItem::action("Edit the Block…", EditBlock),
             MenuItem::action("Remove the Block from the Channel", RemoveBlock),
@@ -493,6 +495,8 @@ fn shortcuts() -> Vec<KeyBinding> {
         KeyBinding::new("alt-enter", picker::Remove, Some("Picker")),
         KeyBinding::new("tab", picker::NextVisibility, Some("Picker")),
         KeyBinding::new("shift-tab", picker::PreviousVisibility, Some("Picker")),
+        KeyBinding::new("x", SelectBlock, Some("Grid")),
+        KeyBinding::new(main_key!("a"), SelectAll, Some("Grid")),
         KeyBinding::new("k", Connect, Some("Grid")),
         KeyBinding::new("k", Connect, Some("Block")),
         KeyBinding::new("e", EditBlock, Some("Grid")),

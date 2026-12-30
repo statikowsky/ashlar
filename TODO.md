@@ -15,19 +15,11 @@ Ashlar has the channels of other people, the feed, the notifications, the commen
 
 Load these pages only while the user looks at them. The API forbids bulk downloads, so the offline copy stays only for the user's own channels.
 
-## 2. Select many blocks
-
-Now one block can go to many channels, but not many blocks at the same time.
-
-- Select blocks in the grid and in the results of the search.
-- Connect, remove or move all of them in one step, and take that step back with one ⌘Z.
-- Each block is its own request: `POST /v3/connections` takes one block and up to 20 channels. The Free plan permits 30 changes in a minute and 300 in an hour, so a large selection needs time. Show the progress, and what did not work.
-
-## 3. A real installation
+## 2. A real installation
 
 - Ashlar opens from `target/`, the build folder. `cargo clean` deletes it. Put the app into the Applications folder.
 
-## 4. Only to share the app
+## 3. Only to share the app
 
 - A signature and a notarization from Apple. Without them, another Mac shows a warning.
 - Automatic updates.

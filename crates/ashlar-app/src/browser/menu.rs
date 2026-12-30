@@ -13,7 +13,7 @@ use gpui::{
 
 use super::{
     Browser, Connect, CopyImage, DeleteChannel, EditBlock, EditChannel, MoveToBottom, MoveToTop,
-    OrderBlocks, OrderChannels, RemoveBlock, SignInPanel, Undo,
+    OrderBlocks, OrderChannels, RemoveBlock, SelectBlock, SignInPanel, Undo,
 };
 use crate::theme::Theme;
 use crate::tools::key_for;
@@ -290,7 +290,24 @@ impl Browser {
                         }))
                         .into_any_element()
                 });
-                let lines = connect.into_iter().chain(edit).chain(copy).chain(top);
+                let select = self.can_connect(item).map(|item| {
+                    let name = match self.is_selected(item.key()) {
+                        true => "Do not select",
+                        false => "Select",
+                    };
+                    line("select-block", name.into())
+                        .children(key(&SelectBlock))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.select_block(&SelectBlock, window, cx);
+                        }))
+                        .into_any_element()
+                });
+                let lines = select
+                    .into_iter()
+                    .chain(connect)
+                    .chain(edit)
+                    .chain(copy)
+                    .chain(top);
                 let lines = lines.chain(bottom).chain(remove);
                 (anchored().position(*at), lines.collect())
             }
@@ -410,7 +427,36 @@ impl Browser {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
-        let note = self.note.as_ref()?;
+        let batch = self.batch_line(theme, cx);
+        if self.note.is_none() && batch.is_none() {
+            return None;
+        }
+        let note = self
+            .note
+            .as_ref()
+            .map(|note| self.note_line(note, theme, cx));
+        Some(
+            div()
+                .absolute()
+                .bottom(px(24.0))
+                .left_0()
+                .w_full()
+                .px_4()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_2()
+                .children(batch)
+                .children(note),
+        )
+    }
+
+    fn note_line(
+        &self,
+        note: &Note,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let button = note.act.map(|act| {
             let name = match act {
                 Act::Undo => format!("Undo {}", key_for(&Undo, cx).unwrap_or_default()),
@@ -427,7 +473,7 @@ impl Browser {
                 .on_click(cx.listener(move |this, _, window, cx| this.act(act, window, cx)))
                 .child(name)
         });
-        let text = div()
+        div()
             .debug_selector(|| "note".into())
             .occlude()
             .max_w_full()
@@ -442,18 +488,7 @@ impl Browser {
             // A click here must not close the panel below.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(div().min_w_0().truncate().child(note.text.clone()))
-            .children(button);
-        Some(
-            div()
-                .absolute()
-                .bottom(px(24.0))
-                .left_0()
-                .w_full()
-                .px_4()
-                .flex()
-                .justify_center()
-                .child(text),
-        )
+            .children(button)
     }
 }
 

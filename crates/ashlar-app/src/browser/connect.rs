@@ -15,7 +15,7 @@ use gpui::prelude::*;
 use gpui::{Context, Entity, Focusable, Pixels, Point, SharedString, Window};
 
 use super::menu::{Act, Menu};
-use super::{Browser, Connect, MARGIN, RemoveBlock, SignIn, SignInPanel, Undo};
+use super::{Browser, Connect, MARGIN, RemoveBlock, SignIn, SignInPanel, Undo, reason};
 use crate::picker::{Channels, Choice, Picked, Picker};
 use crate::zoom::GAP;
 
@@ -26,11 +26,13 @@ const UNDO_TIME: Duration = Duration::from_secs(6);
 pub(super) const LATE: Duration = Duration::from_secs(60);
 
 /// A connection that the user made or removed since the start of the app.
-struct Made {
+pub(super) struct Made {
     /// The engine knows it by this number.
     number: u64,
     /// The changes with the same group are one step for the user.
-    group: u64,
+    pub(super) group: u64,
+    /// It is one of many, so it waits in the queue: see `select.rs`.
+    is_many: bool,
     /// The server makes the item from this.
     piece: Option<Piece>,
     /// The server must make the item first, for the change with this number.
@@ -41,13 +43,13 @@ struct Made {
     /// The changes have the order in which they went to the engine. A second
     /// try is a later one.
     turn: u64,
-    item: Arc<Item>,
+    pub(super) item: Arc<Item>,
     /// The item was in the channel before, so this is a removal.
     was: bool,
     /// Where it was, in the order of the channel.
     place: Option<Where>,
     /// Nothing while the server makes the channel.
-    channel: Option<Item>,
+    pub(super) channel: Option<Item>,
     /// Ashlar made the channel for this connection.
     is_new: bool,
     /// The time when the new channel came.
@@ -55,19 +57,55 @@ struct Made {
     title: Arc<str>,
     visibility: Visibility,
     /// The block is in the channel, as the user sees it.
-    there: bool,
+    pub(super) there: bool,
     /// The same, as the server last said.
-    on_server: bool,
+    pub(super) on_server: bool,
     /// An answer was an error, so `on_server` can be wrong.
-    unsure: bool,
+    pub(super) unsure: bool,
 }
 
 impl Made {
+    /// A removal of an item from this channel.
+    pub(super) fn removal(item: Arc<Item>, channel: &Item, place: Option<Where>) -> Self {
+        Self {
+            was: true,
+            place,
+            there: true,
+            on_server: true,
+            ..Self::new(0, item, channel)
+        }
+    }
+
+    /// This state is the one from before the change.
+    pub(super) fn goes_back(&self, there: bool) -> bool {
+        self.was == there
+    }
+
+    /// The item goes from the first place to the second one.
+    pub(super) fn movement(item: Arc<Item>, channel: &Item, places: (Where, Where)) -> Self {
+        Self {
+            moves: Some(places),
+            ..Self::new(0, item, channel)
+        }
+    }
+
+    /// The server makes the channel for this connection.
+    pub(super) fn in_new_channel(item: Arc<Item>, title: &str, visibility: Visibility) -> Self {
+        Self {
+            channel: None,
+            is_new: true,
+            title: title.into(),
+            visibility,
+            ..Self::new(0, item.clone(), &item)
+        }
+    }
+
     /// A connection that is not there yet.
-    fn new(number: u64, item: Arc<Item>, channel: &Item) -> Self {
+    pub(super) fn new(number: u64, item: Arc<Item>, channel: &Item) -> Self {
         Self {
             number,
             group: number,
+            is_many: false,
             piece: None,
             after: None,
             moves: None,
@@ -108,6 +146,8 @@ pub struct Links {
     pub(super) picker: Option<(Entity<Picker>, Arc<Item>)>,
     /// The new blocks that wait for the channels of the panel.
     pub(super) pieces: Vec<Piece>,
+    /// The selected blocks that wait for them.
+    pub(super) many: Vec<Arc<Item>>,
     /// The channels of the user with this block, as the server said.
     found: Option<(u64, Vec<u64>)>,
     /// The last used channels at the start of the app.
@@ -183,7 +223,64 @@ impl Links {
         self.recent.retain(|channel| *channel != id);
     }
 
-    fn find(&mut self, number: u64) -> Option<&mut Made> {
+    /// The next step of the user has this number.
+    pub(super) fn next_number_of_group(&self) -> u64 {
+        self.next + 1
+    }
+
+    /// Adds a change of many blocks, and gives its number.
+    pub(super) fn add_to_batch(&mut self, made: Made, group: u64) -> u64 {
+        let (key, channel) = (made.item.key(), made.channel.as_ref().map(|it| it.id));
+        let moves = made.moves.is_some();
+        self.forget(|old| {
+            let is_same = old.item.key() == key && old.moves.is_some() == moves;
+            is_same && channel.is_some() && old.channel.as_ref().map(|it| it.id) == channel
+        });
+        let number = self.next_change();
+        self.made.push(Made {
+            number,
+            group,
+            is_many: true,
+            ..made
+        });
+        number
+    }
+
+    /// The user's last change says that the item is in this channel.
+    pub(super) fn is_in(&self, item: Key, channel: u64) -> bool {
+        let made = self.connections().filter(|made| made.item.key() == item);
+        let made = made.filter(|made| made.channel.as_ref().is_some_and(|it| it.id == channel));
+        made.max_by_key(|made| made.turn)
+            .is_some_and(|made| made.there)
+    }
+
+    /// The open changes of a step, the last one first, and if they are
+    /// removals.
+    pub(super) fn to_undo(&self, group: u64) -> (Vec<u64>, bool) {
+        let made = self.made.iter();
+        let made = made.filter(|made| made.group == group && made.there != made.was);
+        let mut made: Vec<_> = made
+            .map(|made| (made.turn, made.number, made.was))
+            .collect();
+        made.sort_unstable_by(|a, b| b.cmp(a));
+        let was = made.first().is_some_and(|(_, _, was)| *was);
+        (made.into_iter().map(|(_, number, _)| number).collect(), was)
+    }
+
+    pub(super) fn is_movement(&self, numbers: &[u64]) -> bool {
+        let mut made = self.made.iter();
+        made.any(|made| numbers.contains(&made.number) && made.moves.is_some())
+    }
+
+    pub(super) fn add_failures(&mut self, numbers: &[u64]) {
+        self.failed.extend(numbers);
+    }
+
+    pub(super) fn no_failure(&mut self, numbers: &[u64]) {
+        self.failed.retain(|failed| !numbers.contains(failed));
+    }
+
+    pub(super) fn find(&mut self, number: u64) -> Option<&mut Made> {
         self.made.iter_mut().find(|made| made.number == number)
     }
 
@@ -252,16 +349,16 @@ impl Browser {
     /// Opens the panel for the block of the menu, for the open block, for the
     /// selected result, or for the block below the mouse.
     pub(super) fn connect(&mut self, _: &Connect, window: &mut Window, cx: &mut Context<Self>) {
-        let of_menu = match self.menu.take() {
-            Some(Menu::Block { item, .. }) => Some(item),
-            _ => None,
-        };
+        let of_menu = self.take_menu_item();
         cx.notify();
         if self.settings_open || self.sign_in != SignInPanel::Closed {
             return;
         }
         if self.sidebar.is_none() {
             return self.tell("Sign in first, to connect blocks", cx);
+        }
+        if self.acts_on_many(of_menu.as_ref(), cx) {
+            return self.connect_selected(window, cx);
         }
         let mouse = window.mouse_position();
         let item = of_menu.or_else(|| self.item_to_connect(Some(mouse), cx));
@@ -271,9 +368,17 @@ impl Browser {
         }
     }
 
+    /// Closes the menu, and gives its item.
+    pub(super) fn take_menu_item(&mut self) -> Option<Arc<Item>> {
+        match self.menu.take() {
+            Some(Menu::Block { item, .. }) => Some(item),
+            _ => None,
+        }
+    }
+
     /// The place of the item for a key. Without `mouse`, only a block that the
     /// user opened or selected.
-    fn target(&self, mouse: Option<Point<Pixels>>, cx: &gpui::App) -> Option<usize> {
+    pub(super) fn target(&self, mouse: Option<Point<Pixels>>, cx: &gpui::App) -> Option<usize> {
         if self.block_is_open(cx) {
             return Some(self.at);
         }
@@ -322,6 +427,10 @@ impl Browser {
         if self.settings_open || self.sign_in != SignInPanel::Closed {
             return;
         }
+        let item = of_menu.as_ref().map(|(item, _)| item);
+        if self.acts_on_many(item, cx) {
+            return self.remove_selected(cx);
+        }
         let mouse = Some(window.mouse_position());
         match of_menu.or_else(|| self.item_to_remove(mouse, cx)) {
             Some((item, home)) => self.take_out(item, home, cx),
@@ -341,9 +450,7 @@ impl Browser {
             }
             return;
         }
-        // The grid shows the order of the channel, so the place is known.
-        let is_here = channel.slug == self.slug && self.block_order() == BlockOrder::Channel;
-        let place = is_here.then(|| self.channel.place_of(key)).flatten();
+        let place = self.place_at_home(&channel, key);
         let id = channel.id;
         self.links.forget(|made| {
             made.item.key() == key && made.channel.as_ref().is_some_and(|it| it.id == id)
@@ -358,6 +465,12 @@ impl Browser {
             ..Made::new(number, item, &channel)
         });
         self.unlink(number, cx);
+    }
+
+    /// Where the item is, if the grid shows the order of its channel.
+    pub(super) fn place_at_home(&self, channel: &Item, key: Key) -> Option<Where> {
+        let is_here = channel.slug == self.slug && self.block_order() == BlockOrder::Channel;
+        is_here.then(|| self.channel.place_of(key)).flatten()
     }
 
     /// Shows the changes that the server does not have in the open channel.
@@ -425,7 +538,36 @@ impl Browser {
         })
     }
 
-    fn open_picker(&mut self, item: Arc<Item>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens the panel for the selected blocks.
+    pub(super) fn pick_for_many(
+        &mut self,
+        items: Vec<Arc<Item>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(first) = items.first() else { return };
+        // No change has the number 0, so nothing finds this item.
+        let item = Arc::new(Item {
+            id: 0,
+            ..Item::clone(first)
+        });
+        let channels = Channels {
+            all: self.my_channels(cx),
+            recent: self.links.recent.clone(),
+            there: HashSet::new(),
+        };
+        let title = format!("{} blocks", items.len()).into();
+        let picker = cx.new(|cx| Picker::new(title, channels, cx));
+        self.show_picker(picker, item, window, cx);
+        self.links.many = items;
+    }
+
+    pub(super) fn open_picker(
+        &mut self,
+        item: Arc<Item>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.palette.is_some() || self.links.picker.is_some() {
             self.close_palette(window, cx);
         }
@@ -545,10 +687,21 @@ impl Browser {
     }
 
     /// The user selected the channels in the panel.
-    fn choose(&mut self, choices: &[Choice], window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn choose(
+        &mut self,
+        choices: &[Choice],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some((_, item)) = self.links.picker.clone() else {
             return;
         };
+        let many = std::mem::take(&mut self.links.many);
+        if !many.is_empty() {
+            self.close_palette(window, cx);
+            self.select_nothing(cx);
+            return self.connect_many(&many, choices, None, cx);
+        }
         let pieces = std::mem::take(&mut self.links.pieces);
         if !pieces.is_empty() {
             let channels = choices.iter().filter_map(|choice| match choice {
@@ -561,6 +714,8 @@ impl Browser {
         }
         let group = self.links.next + 1;
         let (mut count, mut problem) = (0, None);
+        // One block of a selection goes the same way.
+        self.select_nothing(cx);
         for choice in choices {
             match self.connect_to(&item, choice.clone(), group, cx) {
                 Ok(()) => count += 1,
@@ -619,6 +774,7 @@ impl Browser {
         self.links.made.push(Made {
             number,
             group,
+            is_many: false,
             piece: None,
             after: None,
             moves: None,
@@ -689,6 +845,39 @@ impl Browser {
         }
     }
 
+    /// Sends a change of many to the server. The screen shows it already.
+    pub(super) fn dispatch(&mut self, number: u64, there: bool) {
+        if self.send_shift(number, !there) {
+            return;
+        }
+        let silent = self.links.silent;
+        let Some(made) = self.links.find(number) else {
+            return;
+        };
+        let item = made.item.key();
+        let removal = made.channel.as_ref().filter(|_| made.was && !there);
+        let removal = removal.and_then(|channel| {
+            Some(Removal {
+                number,
+                item,
+                channel: channel.id,
+                slug: channel.slug.clone()?,
+            })
+        });
+        match (removal, there) {
+            (Some(removal), _) => self.engine.remove(removal),
+            (None, false) => self.engine.disconnect(number),
+            (None, true) => self.engine.connect(Link {
+                number,
+                item,
+                to: made.target(),
+                // The block can be in the channel, and the app does not know.
+                check: !made.was || made.unsure,
+                silent: silent || made.was,
+            }),
+        }
+    }
+
     /// Moves an item in its channel, from one place to another one.
     pub(super) fn shift(
         &mut self,
@@ -737,6 +926,9 @@ impl Browser {
         result: Result<(), Refusal>,
         cx: &mut Context<Self>,
     ) {
+        if self.waits_for_limit(number, !back, result.as_ref().err(), cx) {
+            return;
+        }
         match result {
             Ok(()) => {
                 self.settle(number, !back, cx);
@@ -818,6 +1010,34 @@ impl Browser {
         }
     }
 
+    /// The answer to a change of many is here. True if the change goes to the
+    /// server again after the limit.
+    fn waits_for_limit(
+        &mut self,
+        number: u64,
+        there: bool,
+        refusal: Option<&Refusal>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.batch.land(number) {
+            return false;
+        }
+        if let Some(Refusal::Limit(wait)) = refusal {
+            self.batch.put_back(number, there);
+            self.wait_for_limit(*wait, cx);
+            return true;
+        }
+        if let Some(refusal) = refusal {
+            self.fail_batch(refusal, cx);
+        }
+        // The next changes go after the work for this answer.
+        let this = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = this.update(cx, |this, cx| this.pump(cx));
+        });
+        false
+    }
+
     /// The server did not take a change.
     pub(super) fn take_refusal(&mut self, number: u64, refusal: Refusal, cx: &mut Context<Self>) {
         if let Some(made) = self.links.find(number) {
@@ -835,10 +1055,28 @@ impl Browser {
 
     /// Changes what the user sees of a connection.
     fn show_link(&mut self, number: u64, there: bool, cx: &mut Context<Self>) {
+        self.show_links(&[number], there, cx);
+    }
+
+    /// The same for many, but the grid gets all of them at once.
+    pub(super) fn show_links(&mut self, numbers: &[u64], there: bool, cx: &mut Context<Self>) {
+        let mut is_new = false;
+        for number in numbers {
+            is_new |= self.mark_link(*number, there, cx);
+        }
+        if is_new {
+            self.find_recent();
+            self.show_edits(cx);
+            self.refresh_picker(cx);
+            cx.notify();
+        }
+    }
+
+    fn mark_link(&mut self, number: u64, there: bool, cx: &mut Context<Self>) -> bool {
         self.links.turns += 1;
         let turn = self.links.turns;
         let Some(made) = self.links.find(number).filter(|made| made.there != there) else {
-            return;
+            return false;
         };
         (made.there, made.turn) = (there, turn);
         let key = made.item.key();
@@ -853,11 +1091,8 @@ impl Browser {
                     viewer.put_channel(key.id, &channel, there, cx);
                 });
             }
-            self.find_recent();
         }
-        self.show_edits(cx);
-        self.refresh_picker(cx);
-        cx.notify();
+        true
     }
 
     /// The channels of the connections that are there, the last one first.
@@ -882,6 +1117,9 @@ impl Browser {
         let made = self.links.made.iter();
         let made = made.filter(|made| made.there != made.was);
         let last = made.clone().max_by_key(|made| made.turn);
+        if let Some(last) = last.filter(|last| last.is_many) {
+            return self.undo_many(last.group, cx);
+        }
         let group = last.map(|last| last.group);
         let group = made.filter(|made| Some(made.group) == group);
         let group: Vec<u64> = group.map(|made| made.number).collect();
@@ -906,7 +1144,7 @@ impl Browser {
     }
 
     /// What the undo of a step with many changes does, in words.
-    fn undone(&self, group: &[u64]) -> String {
+    pub(super) fn undone(&self, group: &[u64]) -> String {
         let made = self.links.made.iter();
         let made = made.filter(|made| group.contains(&made.number));
         let items: HashSet<Key> = made.clone().map(|made| made.item.key()).collect();
@@ -982,6 +1220,13 @@ impl Browser {
         result: Linking,
         cx: &mut Context<Self>,
     ) {
+        let refusal = match &result {
+            Linking::Failed(refusal) => Some(refusal),
+            _ => None,
+        };
+        if self.waits_for_limit(number, true, refusal, cx) {
+            return;
+        }
         let Some(made) = self.links.find(number) else {
             return;
         };
@@ -997,6 +1242,7 @@ impl Browser {
             if there {
                 self.show_link(number, true, cx);
             }
+            self.fill_new_channel(number, cx);
         }
         let Some(made) = self.links.find(number) else {
             return;
@@ -1009,6 +1255,7 @@ impl Browser {
             }
             Linking::WasThere => {
                 let (block, title) = (made.item.id, made.title.clone());
+                let is_many = made.is_many;
                 let channel = made.channel.clone();
                 self.show_link(number, false, cx);
                 self.links.made.retain(|made| made.number != number);
@@ -1022,7 +1269,10 @@ impl Browser {
                     });
                 }
                 self.refresh_picker(cx);
-                self.tell(format!("Already in {title}"), cx);
+                match is_many {
+                    true => self.batch.was_there(),
+                    false => self.tell(format!("Already in {title}"), cx),
+                }
             }
             Linking::Failed(refusal) => self.take_refusal(number, refusal, cx),
         }
@@ -1035,6 +1285,9 @@ impl Browser {
         result: Result<(), Refusal>,
         cx: &mut Context<Self>,
     ) {
+        if self.waits_for_limit(number, false, result.as_ref().err(), cx) {
+            return;
+        }
         let Some(made) = self.links.find(number) else {
             return;
         };
@@ -1088,12 +1341,11 @@ impl Browser {
 
     fn fail(&mut self, number: u64, refusal: Refusal, cx: &mut Context<Self>) {
         self.links.failed.push(number);
-        let (reason, act) = match refusal {
-            Refusal::NoAccess => ("Are.na refused it".into(), Act::NewToken),
-            Refusal::NoConnection => ("no connection to Are.na".into(), Act::TryAgain),
-            Refusal::Other(reason) => (reason, Act::TryAgain),
+        let act = match refusal {
+            Refusal::NoAccess => Act::NewToken,
+            _ => Act::TryAgain,
         };
-        let text = format!("{}: {reason}", self.failure());
+        let text = format!("{}: {}", self.failure(), reason(refusal));
         self.tell_with(text, Some(act), None, cx);
     }
 
@@ -1115,7 +1367,13 @@ impl Browser {
     /// Sends the changes that did not work again.
     pub(super) fn try_again(&mut self, cx: &mut Context<Self>) {
         self.note = None;
-        for number in std::mem::take(&mut self.links.failed) {
+        let (many, failed) = std::mem::take(&mut self.links.failed)
+            .into_iter()
+            .partition::<Vec<_>, _>(|number| {
+                self.links.find(*number).is_some_and(|made| made.is_many)
+            });
+        self.send_again(many, cx);
+        for number in failed {
             match self.links.find(number).map(|made| made.on_server) {
                 Some(true) => self.unlink(number, cx),
                 Some(false) => self.link(number, true, cx),
@@ -1128,6 +1386,7 @@ impl Browser {
     /// The user closed the note, so the changes are not necessary.
     pub(super) fn forget_failed(&mut self) {
         self.links.failed.clear();
+        self.batch.forget_later();
     }
 
     /// The token can possibly only read.

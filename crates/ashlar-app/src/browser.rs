@@ -13,6 +13,7 @@ mod news;
 mod order;
 mod revise;
 mod search;
+mod select;
 pub mod talk;
 
 use std::collections::HashMap;
@@ -69,6 +70,8 @@ use revise::Revisions;
 pub use revise::reason;
 use search::{BARS, Search};
 pub use search::{Down, Left, Open, Right, Up};
+use select::{Batch, Selection};
+pub use select::{SelectAll, SelectBlock};
 
 actions!(
     ashlar,
@@ -191,6 +194,8 @@ pub struct Browser {
     search: Option<Search>,
     /// The text of the search.
     field: Entity<Field>,
+    selection: Selection,
+    batch: Batch,
     /// The words of the search in all of Are.na.
     finder: Entity<Field>,
     history: Vec<Visit>,
@@ -343,6 +348,8 @@ impl Browser {
             search: None,
             field,
             finder,
+            selection: Selection::default(),
+            batch: Batch::default(),
             history: Vec::new(),
             thumbs: Thumbs::default(),
             plays,
@@ -442,6 +449,7 @@ impl Browser {
 
     fn show(&mut self, visit: Visit, cx: &mut Context<Self>) {
         (self.slug, self.search) = (visit.slug, visit.search);
+        self.selection = Selection::default();
         self.open_slug();
         self.sign_in = SignInPanel::Closed;
         self.settings_open = false;
@@ -655,6 +663,7 @@ impl Browser {
                     let old = self.sidebar.take();
                     if old.is_some_and(|old| old.read(cx).account().id != account.id) {
                         self.links.clear();
+                        self.batch = Batch::default();
                         self.revisions = Revisions::default();
                     }
                     self.show_parked_form(window, cx);
@@ -757,6 +766,7 @@ impl Browser {
                     self.close_palette(window, cx);
                 }
                 self.links.clear();
+                self.batch = Batch::default();
                 self.revisions = Revisions::default();
                 window.set_window_title("Ashlar");
             }
@@ -1584,6 +1594,8 @@ impl Browser {
         let block = self.block_is_open(cx);
         if block {
             commands.insert(0, ("Comments", Box::new(ToggleComments)));
+        } else if signed_in && !self.list().is_empty() {
+            commands.push(("Select All Blocks", Box::new(SelectAll)));
         }
         if self.item_to_like(cx).is_some() {
             commands.insert(0, ("More Like This Image", Box::new(MoreLikeThis)));
@@ -1743,6 +1755,7 @@ impl Browser {
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         (self.palette, self.links.picker, self.adder) = (None, None, None);
         self.links.pieces.clear();
+        self.links.many.clear();
         self.revisions.panel = None;
         let field = self.field.focus_handle(cx);
         let before = self.before_palette.take();
@@ -1784,6 +1797,9 @@ impl Browser {
                 return window.focus(&self.focus, cx);
             }
             return self.close_block(cx);
+        }
+        if self.is_selecting() {
+            return self.select_nothing(cx);
         }
         if self.search.is_some() {
             return self.search_back(cx);
@@ -2274,7 +2290,10 @@ impl Browser {
         let is_carried = carried.is_some_and(|carried| carried.key == item.key());
         let news = item.news.as_ref();
         let news = news.map(|news| self.news_line(index, news, sides, theme, cx));
-        let card = (self.orders && !item.key().is_draft()).then(|| image.clone());
+        let can_select = self.can_select();
+        let mark = can_select.then(|| self.select_box(index, &item, place, theme, cx));
+        let is_free = self.orders && !self.is_selecting();
+        let card = (is_free && !item.key().is_draft()).then(|| image.clone());
         cell.cursor_pointer()
             .debug_selector(|| format!("block-{index}"))
             .on_mouse_down(
@@ -2283,13 +2302,16 @@ impl Browser {
                     this.open_menu(index, event.position, cx);
                 }),
             )
-            .when(self.has_like(&item), |cell| {
+            .when(can_select || self.has_like(&item), |cell| {
                 cell.group("block")
                     .on_hover(cx.listener(move |this, over, _, cx| this.set_over(index, *over, cx)))
             })
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                let outside = event.modifiers().secondary(cx);
-                this.click(index, outside, cx);
+                let modifiers = event.modifiers();
+                if this.can_select() && (modifiers.shift || this.is_selecting()) {
+                    return this.select(index, modifiers.shift, cx);
+                }
+                this.click(index, modifiers.secondary(cx), cx);
             }))
             .when_some(card, |cell, image| {
                 cell.on_drag(item.clone(), move |item, at, _, cx| {
@@ -2301,6 +2323,7 @@ impl Browser {
             .child(cell::square(&item, image, sides, theme).hover(|style| style.border_color(line)))
             .children(self.over_result(index, place, theme, window))
             .children(like)
+            .children(mark.flatten())
             .child(
                 cell::caption(&item, self.grid.caption, sides, theme)
                     .children(self.result_channel(index, sides, theme, cx))
@@ -2572,6 +2595,7 @@ impl Render for Browser {
         });
         let main = (!covers).then(|| {
             let header = match (searches, explores) {
+                _ if self.is_selecting() => self.select_header(&theme, cx).into_any_element(),
                 (true, _) => self.search_header(&theme, cx).into_any_element(),
                 (_, true) => self.explore_header(&theme, window, cx).into_any_element(),
                 _ => self.header(&theme, cx).into_any_element(),
@@ -2628,6 +2652,9 @@ impl Render for Browser {
             .on_action(cx.listener(Self::more_like_this))
             .on_action(cx.listener(Self::copy_image))
             .on_action(cx.listener(Self::connect))
+            .on_action(cx.listener(Self::select_block))
+            .on_action(cx.listener(Self::quit))
+            .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::remove_block))
             .on_action(cx.listener(Self::edit_block))
             .on_action(cx.listener(Self::new_text))
@@ -2813,7 +2840,7 @@ mod tests {
         "ctrl-shift-p"
     };
 
-    fn channel(index: u64) -> Item {
+    pub(super) fn channel(index: u64) -> Item {
         Item {
             id: index,
             kind: Kind::Channel,
