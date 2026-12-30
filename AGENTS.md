@@ -185,6 +185,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - A guest can send 30 API requests in a minute. Do not send requests in a loop.
 
 ## Rules for the texts
+- The public name is "Ashlar for Are.na": use it in full in titles and on the homepage, because other software has the name Ashlar too. In the app and in running text, "Ashlar" is sufficient.
 - `README.md` is for people who want to use Ashlar: keep it short. `GUIDE.md` has all functions and keys: a change to one belongs there. `DEVELOPING.md` is for people who change the code.
 - `README.md` says what goes to the network. A new address in the app must be in that table.
 

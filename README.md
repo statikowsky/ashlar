@@ -1,4 +1,4 @@
-# Ashlar
+# Ashlar for Are.na
 
 A small, fast [Are.na](https://www.are.na) app for the Mac. Free, open source, and yours.
 
