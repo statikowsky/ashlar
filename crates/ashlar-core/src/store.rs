@@ -18,6 +18,7 @@ use crate::PER_PAGE;
 use crate::model::{self, Account, ChannelInfo, Item, Key};
 use crate::news::NOTICES;
 use crate::order::{BlockOrder, ChannelOrder};
+use crate::page;
 use crate::sight::Sight;
 use crate::thumbs::ThumbKey;
 
@@ -420,6 +421,35 @@ impl Store {
         step.commit()?;
         self.changes.fetch_add(1, Ordering::AcqRel);
         Ok(())
+    }
+
+    /// Keeps only the first page of these results. The next ones are from
+    /// another day, and do not fit to a new first page.
+    pub(crate) fn keep_start(&self, session: u64, results: &str) -> Result<()> {
+        let Some(db) = self.db_in(session) else {
+            return Ok(());
+        };
+        db.execute("DELETE FROM pages WHERE slug = ?1 AND page > 1", [results])?;
+        Ok(())
+    }
+
+    /// Deletes the results in a random order.
+    pub(crate) fn forget_random(&self, session: u64) -> Result<()> {
+        let Some(mut db) = self.db_in(session) else {
+            return Ok(());
+        };
+        let step = db.transaction()?;
+        for table in ["pages", "channels"] {
+            let found = format!("SELECT DISTINCT slug FROM {table} WHERE slug LIKE ?1 || '%'");
+            let slugs = step
+                .prepare(&found)?
+                .query_map([page::RESULTS], |row| row.get(0))?
+                .collect::<Result<Vec<String>>>()?;
+            for slug in slugs.iter().filter(|slug| page::is_random(slug)) {
+                step.execute(&format!("DELETE FROM {table} WHERE slug = ?1"), [slug])?;
+            }
+        }
+        step.commit()
     }
 
     /// The cached list of the user's channels.
@@ -1109,6 +1139,32 @@ mod tests {
             items: ids.iter().copied().map(item).collect(),
             total,
         }
+    }
+
+    #[test]
+    fn old_results_go_away() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let random = "@search/All,random=5/";
+        let slugs = ["a", "@search/All/", random, "@search/All/random=5"];
+        for slug in slugs {
+            store.save_info(0, &info(slug)).unwrap();
+            for number in [1, 2] {
+                let page = page(&[number], None, 60);
+                store
+                    .save_page(0, slug, number as u32, &page, b"{}")
+                    .unwrap();
+            }
+        }
+        store.forget_random(0).unwrap();
+        for slug in slugs {
+            let left = if slug == random { 0 } else { 2 };
+            assert_eq!(store.pages(slug).unwrap().len(), left, "{slug}");
+            assert_eq!(store.info(slug).unwrap().is_some(), slug != random);
+        }
+        store.keep_start(0, "@search/All/").unwrap();
+        let left = store.pages("@search/All/").unwrap();
+        assert_eq!(left.iter().map(|page| page.0).collect::<Vec<_>>(), [1]);
+        assert_eq!(store.pages("a").unwrap().len(), 2);
     }
 
     #[test]

@@ -50,7 +50,7 @@ use crate::scrollbar::Scrollbar;
 use crate::secrets;
 use crate::settings::{Mark, Settings, plural};
 use crate::sidebar::{
-    self, ChannelMenu, OpenChannel, OpenNews, ShowFollowed, Sidebar, WantFollowed,
+    self, ChannelMenu, OpenChannel, OpenPage, ShowFollowed, Sidebar, WantFollowed,
 };
 use crate::slider::{Slide, Slider};
 use crate::system;
@@ -64,7 +64,8 @@ use activity::Activity;
 pub use add::Quiet;
 pub use care::{Care, Places};
 use connect::Links;
-pub use explore::{Explore, SearchArena};
+use explore::Shuffle;
+pub use explore::{Explore, OpenExplore, SearchArena};
 use export::Exports;
 pub use export::{CopyChannelLink, CopyLink, SaveFile};
 use menu::{Act, Menu};
@@ -242,6 +243,8 @@ pub struct Browser {
     asked: Option<(Range<usize>, u32, bool)>,
     down: bool,
     message: Option<SharedString>,
+    /// Are.na says that the results need its Premium plan.
+    no_plan: bool,
     menu: Option<Menu>,
     note: Option<menu::Note>,
     /// The connections that the user made.
@@ -260,6 +263,8 @@ pub struct Browser {
     /// The buttons for the two orders.
     channel_order_spot: Spot,
     block_order_spot: Spot,
+    sort_spot: Spot,
+    scope_spot: Spot,
     settings_open: bool,
     palette: Option<Entity<Palette>>,
     /// The panel for a pasted block.
@@ -397,6 +402,7 @@ impl Browser {
             asked: None,
             down: true,
             message: None,
+            no_plan: false,
             menu: None,
             note: None,
             links,
@@ -409,6 +415,8 @@ impl Browser {
             block_orders,
             channel_order_spot: Spot::default(),
             block_order_spot: Spot::default(),
+            sort_spot: Spot::default(),
+            scope_spot: Spot::default(),
             settings_open: false,
             palette: None,
             adder: None,
@@ -467,6 +475,7 @@ impl Browser {
         self.channel = ChannelState::default();
         self.show_edits(cx);
         self.message = None;
+        self.no_plan = false;
         self.start_list(visit.scroll);
         self.show_words(cx);
         if let Some(search) = &self.search {
@@ -519,8 +528,9 @@ impl Browser {
         if self.sidebar.is_none() {
             let shows_followed = self.engine.shows_following();
             let sidebar = cx.new(|_| Sidebar::new(account, self.channel_order, shows_followed));
-            cx.subscribe(&sidebar, |this, _, OpenNews(address), cx| {
-                this.open_news(address, cx);
+            cx.subscribe(&sidebar, |this, _, OpenPage(address), cx| match *address {
+                page::EXPLORE => this.start_explore(cx),
+                news => this.open_news(news, cx),
             })
             .detach();
             cx.subscribe(&sidebar, |this, _, WantFollowed(page), _| {
@@ -658,6 +668,7 @@ impl Browser {
                 if error != Error::RateLimited {
                     self.channel.mark_failed(page, error.is_final());
                 }
+                self.no_plan |= error == Error::NoPlan;
                 if page != INFO_PAGE || !self.channel.is_loaded() {
                     self.message = Some(error.to_string().into());
                 }
@@ -878,7 +889,7 @@ impl Browser {
     fn above(&self) -> f32 {
         let bars = match self.search {
             Some(_) => BARS,
-            None if self.explores().is_some() => explore::TYPES,
+            None if self.shows_types() => explore::TYPES,
             None => 0.0,
         };
         HEADER + bars
@@ -1598,7 +1609,11 @@ impl Browser {
         if signed_in {
             commands.push(("Search in All of Are.na", Box::new(SearchArena)));
             commands.push(("Feed", Box::new(OpenFeed)));
+            commands.push(("Explore Are.na", Box::new(OpenExplore)));
             commands.push(("Notifications", Box::new(OpenNotices)));
+        }
+        if self.explores().is_some() {
+            commands.push(("Shuffle the Results", Box::new(Shuffle)));
         }
         if self.unread(cx) > 0 {
             commands.push(("Mark All Notifications as Read", Box::new(ReadNotices)));
@@ -1831,12 +1846,15 @@ impl Browser {
         }
     }
 
-    fn refresh(&mut self, _: &Refresh, _: &mut Window, cx: &mut Context<Self>) {
+    fn refresh(&mut self, _: &Refresh, window: &mut Window, cx: &mut Context<Self>) {
         if self.shows_news()
             && !self.block_is_open(cx)
             && let Some(slug) = self.slug.clone()
         {
             self.open_news(&slug, cx);
+        }
+        if self.has_random_results() && !self.block_is_open(cx) {
+            self.shuffle(&Shuffle, window, cx);
         }
         let talk = self.viewer.read(cx).talk().clone();
         talk.update(cx, |talk, cx| {
@@ -1851,6 +1869,7 @@ impl Browser {
             sidebar.update(cx, |sidebar, cx| sidebar.refresh_followed(cx));
         }
         self.message = None;
+        self.no_plan = false;
         self.asked = None;
         self.ask_search(false, cx);
         cx.notify();
@@ -2377,6 +2396,10 @@ impl Browser {
             .on_action(cx.listener(Self::repair_data))
             .on_action(cx.listener(Self::toggle_activity))
             .on_action(cx.listener(Self::open_feed))
+            .on_action(cx.listener(Self::open_explore))
+            .on_action(cx.listener(Self::sort_results))
+            .on_action(cx.listener(Self::look_in))
+            .on_action(cx.listener(Self::shuffle))
             .on_action(cx.listener(Self::open_notices))
             .on_action(cx.listener(Self::read_notices))
             .on_action(cx.listener(Self::toggle_play))
@@ -2569,6 +2592,9 @@ impl Browser {
         if self.search.is_some() && self.list().is_empty() {
             let text = self.no_results(theme, cx);
             return center().relative().children(text).into_any_element();
+        }
+        if self.list().is_empty() && self.no_plan {
+            return center().child(self.offer_plan(theme)).into_any_element();
         }
         if self.list().is_empty() {
             let text = match (&self.message, &self.slug) {

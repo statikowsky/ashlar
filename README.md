@@ -162,12 +162,16 @@ The buttons below the field select a type, a channel, a shape and a color. You c
 
 Accents and capital letters do not matter: `casa` finds `Čaša`. A block that is in more than one of your channels shows once, with the number of the other channels.
 
-### Search in all of Are.na
+### Explore and the search in all of Are.na
 
-This is another search, and it needs Are.na Premium. Click `All of Are.na` at the right of the search, or press ⌥⌘F.
+`Explore` in the sidebar shows the blocks and channels of all of Are.na, the newest first. It needs Are.na Premium, because Are.na lets apps search only with that plan.
 
-- It sends a request only when you press Enter, because Are.na limits requests. The words go to Are.na. The words of the normal search never do.
-- The results are blocks, channels and people, the best match first. The buttons below the field show only one type.
+- The buttons below the field show only one type, such as images or channels. `People` shows people and groups.
+- The button at the right changes the order: `Newest first`, `Recently changed`, `Most connected` or `Random`. In a random order, `Shuffle` or ⌘R gives other things.
+- `All of Are.na` next to it changes where Ashlar looks: everywhere, only in what you follow, or only in your own things.
+- Type words in the field and press Enter to search. The best match is first then, and the ✕ in the field goes back to Explore. ⌥⌘F puts the cursor into this field, and `All of Are.na` at the right of the normal search takes its words with it.
+- New words go to Are.na only when you press Enter, because Are.na limits requests. The words of the normal search never go there.
+- Explore loads only what you look at, and makes no offline copy.
 - A block opens as in a channel, and you can connect it with K. A click on a channel or a person opens it. Esc goes back.
 
 ### Search in images

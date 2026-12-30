@@ -40,6 +40,10 @@ pub const FEED: &str = icon!(
 pub const BELL: &str =
     icon!(r#"<path d="M2.5 11.5h11M4 11.5v-4.5a4 4 0 0 1 8 0v4.5M6.5 13.75h3"/>"#);
 pub const CHECK: &str = icon!(r#"<path d="M3 8.5l3.5 3.5 6.5-7.5"/>"#);
+pub const EXPLORE: &str =
+    icon!(r#"<circle cx="8" cy="8" r="6"/><path d="M10.8 5.2L9.2 9.2 5.2 10.8 6.8 6.8z"/>"#);
+pub const SHUFFLE: &str =
+    icon!(r#"<path d="M1.5 4.5h3l6 7h3.5M1.5 11.5h3l6-7h3.5M12 2.5l2 2-2 2M12 9.5l2 2-2 2"/>"#);
 /// A group that is open, and one that is closed.
 pub const OPENED: &str = icon!(r#"<path d="M4 6l4 4 4-4"/>"#);
 pub const CLOSED: &str = icon!(r#"<path d="M6 4l4 4-4 4"/>"#);

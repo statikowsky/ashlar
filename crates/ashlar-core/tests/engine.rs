@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ashlar_core::api::Error;
-use ashlar_core::page::{self, Wanted};
+use ashlar_core::page::{self, Look, Sort};
 use ashlar_core::store::Store;
 use ashlar_core::{
     Addition, Block, BlockJob, BlockOrder, Call, Checkup, Config, Deletion, Describer, Engine,
@@ -952,14 +952,10 @@ fn the_results_of_are_na_keep_their_order() {
     let (engine, events) = signed_in(&server, dir.path());
     let order = BlockOrder::Channel;
     let open = |text: &str, page: u32| {
-        let address = page::search(Wanted::All, text);
+        let address = page::search(Look::default(), text);
         let open = engine.open(address.clone(), order);
         engine.want_pages(open, &address, order, &[page, 0]);
     };
-    // Without words, there is no request.
-    open(" ", 1);
-    assert_eq!(next_page(&events).2, 0);
-    assert!(server.requests("/search").is_empty());
     for page in [1, 2] {
         open("a gate", page);
         let fresh = |events: &Receiver<Event>| loop {
@@ -990,6 +986,45 @@ fn the_results_of_are_na_keep_their_order() {
         _ => None,
     });
     assert_eq!(error, Error::NoPlan);
+}
+
+#[test]
+fn explore_starts_again_with_its_first_page() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = signed_in(&server, dir.path());
+    let order = BlockOrder::Channel;
+    let home = page::search(Look::default(), "");
+    let get = |address: &Arc<str>, page: u32| {
+        let open = engine.open(address.clone(), order);
+        engine.want_pages(open, address, order, &[page, 0]);
+        // The local pages, and then the one of the server.
+        let mut local = Vec::new();
+        loop {
+            let (page, _, total, fresh) = next_page(&events);
+            assert_eq!(total, 70);
+            if fresh {
+                return local;
+            }
+            local.push(page);
+        }
+    };
+    assert!(get(&home, 1).is_empty());
+    assert_eq!(get(&home, 2), [1]);
+    let path = "/v3/search?query=*&type=Block,Channel&sort=created_at_desc&per=50&page=2";
+    assert_eq!(server.requests("/search")[1].path, path);
+    // "Back" shows all that was there.
+    assert_eq!(get(&home, 1), [1, 2]);
+    // A new start does not show the old second page.
+    engine.renew_results(&home);
+    assert_eq!(get(&home, 1), [1]);
+    let random = Look {
+        sort: Sort::Random(5),
+        ..Look::default()
+    };
+    let random = page::search(random, "");
+    assert!(get(&random, 1).is_empty());
+    let last = server.requests("/search").pop().unwrap();
+    assert!(last.path.contains("sort=random&seed=5&"), "{}", last.path);
 }
 
 #[test]

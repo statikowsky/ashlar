@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use ashlar_core::news::{FEED, NOTICES};
+use ashlar_core::page::{EXPLORE, Page};
 use ashlar_core::{Account, ChannelOrder, Item, PER_PAGE, follow};
 use gpui::{
     Context, EventEmitter, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
@@ -26,8 +27,8 @@ pub struct OpenChannel(pub Arc<str>);
 /// A right click on a channel.
 pub struct ChannelMenu(pub Item, pub Point<Pixels>);
 
-/// The user wants the feed or the notifications.
-pub struct OpenNews(pub &'static str);
+/// The user wants the feed, the notifications or "Explore".
+pub struct OpenPage(pub &'static str);
 
 /// The user looks at this page of the channels that they follow.
 pub struct WantFollowed(pub u32);
@@ -98,7 +99,7 @@ pub struct Sidebar {
 
 impl EventEmitter<OpenChannel> for Sidebar {}
 impl EventEmitter<ChannelMenu> for Sidebar {}
-impl EventEmitter<OpenNews> for Sidebar {}
+impl EventEmitter<OpenPage> for Sidebar {}
 impl EventEmitter<WantFollowed> for Sidebar {}
 impl EventEmitter<ShowFollowed> for Sidebar {}
 
@@ -196,8 +197,8 @@ impl Sidebar {
         }
     }
 
-    /// A line above the channels, which opens the feed or the notifications.
-    fn news(
+    /// A line above the channels, which opens a page of Are.na.
+    fn page(
         &self,
         address: &'static str,
         shape: &'static str,
@@ -205,7 +206,11 @@ impl Sidebar {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let selected = self.selected.as_deref() == Some(address);
+        let selected = self.selected.as_deref().is_some_and(|open| match address {
+            // The search in all of Are.na is a part of it.
+            EXPLORE => matches!(Page::of(open), Some(Page::Search(..))),
+            _ => open == address,
+        });
         let count = (address == NOTICES && self.unread > 0).then_some(self.unread);
         let bright = selected || count.is_some();
         let color = if bright { theme.text } else { theme.text_muted };
@@ -221,7 +226,7 @@ impl Sidebar {
             .text_color(color)
             .when(selected, |row| row.bg(theme.selected))
             .hover(|style| style.text_color(theme.text))
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenNews(address))))
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenPage(address))))
             // The icon is in the place of the colors of the channels.
             .child(div().ml(px(-3.0)).child(icon(shape, 13.0, color)))
             .child(div().flex_1().child(name))
@@ -464,8 +469,9 @@ impl Render for Sidebar {
             .pt(px(HEADER))
             .bg(theme.sidebar)
             .text_size(px(13.0))
-            .child(self.news(FEED, tools::FEED, "Feed", &theme, cx))
-            .child(self.news(NOTICES, tools::BELL, "Notifications", &theme, cx))
+            .child(self.page(FEED, tools::FEED, "Feed", &theme, cx))
+            .child(self.page(EXPLORE, tools::EXPLORE, "Explore", &theme, cx))
+            .child(self.page(NOTICES, tools::BELL, "Notifications", &theme, cx))
             .child(div().flex_none().h_2())
             .when(empty, |this| {
                 this.child(

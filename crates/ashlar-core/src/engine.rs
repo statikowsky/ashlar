@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -323,6 +323,8 @@ pub(crate) struct Shared {
     /// The feed and the notifications.
     pub(crate) tapes: Tapes,
     pub(crate) news_requests: Mutex<()>,
+    /// The results that the user looked at since the start of the app.
+    explored: Mutex<HashSet<Arc<str>>>,
     /// The number of changes and uploads that are not complete.
     pub(crate) open_changes: AtomicUsize,
     /// The additions whose files are not in the storage.
@@ -404,6 +406,7 @@ impl Engine {
             index: Mutex::default(),
             hidden: Mutex::default(),
             tapes: Mutex::default(),
+            explored: Mutex::default(),
             news_requests: Mutex::default(),
             open_changes: AtomicUsize::new(0),
             uploads: Mutex::default(),
@@ -666,6 +669,9 @@ impl Engine {
             if Page::of(&slug) == Some(Page::News) {
                 return shared.open_news(open, &slug);
             }
+            if let Some(Page::Search(..)) = Page::of(&slug) {
+                shared.start_results(&slug);
+            }
             if let Ok(Some(info)) = shared.store.info(&slug) {
                 let mut total = info.total;
                 if let Some(Page::Search(..)) = Page::of(&slug) {
@@ -694,6 +700,12 @@ impl Engine {
             }
         });
         open
+    }
+
+    /// The next [`Engine::open`] shows only the start of these results, until
+    /// the new ones are here.
+    pub fn renew_results(&self, address: &str) {
+        self.shared.explored().remove(address);
     }
 
     /// The number for a channel that stays open after a change: the answers to
@@ -860,6 +872,7 @@ impl Shared {
         hidden.unwrap_or_else(|poison| poison.into_inner()).clear();
         self.uploads().clear();
         self.tapes().clear();
+        self.explored().clear();
         self.watches().clear();
         self.opened.wipe();
         if let Err(error) = self.disk.wipe() {
@@ -938,6 +951,26 @@ impl Shared {
                 (self.sink)(Event::Channels(channels.clone()));
             }
             page += 1;
+        }
+    }
+
+    fn explored(&self) -> MutexGuard<'_, HashSet<Arc<str>>> {
+        self.explored.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The local pages of results are correct only for a short time: after
+    /// "Back" they all show, and later only the first one.
+    fn start_results(&self, address: &Arc<str>) {
+        let session = self.store.session();
+        let (is_first, is_new) = {
+            let mut explored = self.explored();
+            (explored.is_empty(), explored.insert(address.clone()))
+        };
+        if is_first {
+            let _ = self.store.forget_random(session);
+        }
+        if is_new {
+            let _ = self.store.keep_start(session, address);
         }
     }
 

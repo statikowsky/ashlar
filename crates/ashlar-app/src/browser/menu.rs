@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use ashlar_core::page::Scope;
 use ashlar_core::{BlockJob, BlockOrder, ChannelOrder, Item, Kind};
 use gpui::prelude::*;
 use gpui::{
@@ -11,6 +12,7 @@ use gpui::{
     MouseButton, Pixels, Point, SharedString, Task, Window, anchored, div, point, px,
 };
 
+use super::explore::{LookIn, SortResults};
 use super::export::{self, SHOW};
 use super::{
     Browser, Connect, CopyImage, CopyLink, DeleteChannel, EditBlock, EditChannel, MoveToBottom,
@@ -44,6 +46,10 @@ pub enum Menu {
     Channels(Bounds<Pixels>),
     /// The order of the blocks.
     Blocks(Bounds<Pixels>),
+    /// The order of the results from Are.na.
+    Sorts(Bounds<Pixels>),
+    /// Where the search in Are.na looks.
+    Scopes(Bounds<Pixels>),
 }
 
 /// The name of an order as a command.
@@ -134,7 +140,7 @@ impl Browser {
         if let Some(menu) = &self.menu {
             return match menu {
                 Menu::Block { image, .. } => image.clone(),
-                Menu::Channel { .. } | Menu::Channels(_) | Menu::Blocks(_) => None,
+                _ => None,
             };
         }
         if self.settings_open || self.sign_in != SignInPanel::Closed {
@@ -377,6 +383,22 @@ impl Browser {
                     };
                     let on = it == self.block_order();
                     order(id, block_order(it), on, Box::new(OrderBlocks(it)))
+                });
+                (below(*button), lines.into())
+            }
+            Menu::Sorts(button) => {
+                let (now, choices) = self.sorts()?;
+                let lines = choices.iter().map(|&it| {
+                    let on = it.name() == now.name();
+                    order(it.name(), it.name(), on, Box::new(SortResults(it)))
+                });
+                (below(*button), lines.collect())
+            }
+            Menu::Scopes(button) => {
+                let (look, _) = self.explores()?;
+                let lines = Scope::ALL.map(|it| {
+                    let on = it == look.scope;
+                    order(it.name(), it.name(), on, Box::new(LookIn(it)))
                 });
                 (below(*button), lines.into())
             }

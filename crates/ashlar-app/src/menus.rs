@@ -6,11 +6,11 @@ use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, actions};
 use crate::browser::{
     Back, CheckData, Connect, CopyChannelLink, CopyImage, CopyLink, DeleteChannel, EditBlock,
     EditChannel, FilterChannel, MoreLikeThis, MoveToBottom, MoveToTop, NewChannel, NewText,
-    NextBlock, OpenFeed, OpenNotices, OpenPalette, OpenSearch, OpenSettings, OrderBlocks,
-    OrderChannels, Paste, PlayOrScroll, PreviousBlock, Quit, Refresh, RemoveBlock, SaveFile,
-    SearchArena, SelectBlock, ShowDataFolder, SignIn, SignOut, ToggleActivity, ToggleComments,
-    ToggleInfo, TogglePlay, ToggleSidebar, ToggleSound, ToggleSync, ZoomIn, ZoomOut, ZoomReset,
-    order_blocks, order_channels,
+    NextBlock, OpenExplore, OpenFeed, OpenNotices, OpenPalette, OpenSearch, OpenSettings,
+    OrderBlocks, OrderChannels, Paste, PlayOrScroll, PreviousBlock, Quit, Refresh, RemoveBlock,
+    SaveFile, SearchArena, SelectBlock, ShowDataFolder, SignIn, SignOut, ToggleActivity,
+    ToggleComments, ToggleInfo, TogglePlay, ToggleSidebar, ToggleSound, ToggleSync, ZoomIn,
+    ZoomOut, ZoomReset, order_blocks, order_channels,
 };
 use crate::{field, system};
 
@@ -131,6 +131,7 @@ fn menus() -> Vec<Menu> {
         ]),
         Menu::new("View").items([
             MenuItem::action("Feed", OpenFeed),
+            MenuItem::action("Explore", OpenExplore),
             MenuItem::action("Notifications", OpenNotices),
             MenuItem::action("Show or Hide the Sidebar", ToggleSidebar),
             MenuItem::submenu(Menu::new("Order of the Blocks").items(blocks)),

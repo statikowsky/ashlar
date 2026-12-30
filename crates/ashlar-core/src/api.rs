@@ -72,7 +72,7 @@ impl std::fmt::Display for Error {
         match self {
             Error::NotFound => f.write_str("This channel does not exist, or it is private."),
             Error::NoPage => f.write_str("This page does not exist, or it is private."),
-            Error::NoPlan => f.write_str("Only Are.na Premium has the search in all of Are.na."),
+            Error::NoPlan => f.write_str("Only Are.na Premium lets apps search in all of Are.na."),
             Error::NoAccess => f.write_str("You do not have access to this channel."),
             Error::BadToken => f.write_str("Are.na does not accept this token."),
             Error::RateLimited => f.write_str("Are.na received too many requests. Ashlar waits."),
@@ -282,9 +282,10 @@ impl Client {
     pub fn channel(&self, slug: &str) -> Result<ChannelInfo, Error> {
         if let Some(page) = Page::of(slug) {
             if let Page::Search(_, text) = page {
+                let title = if text.is_empty() { "Explore" } else { text };
                 return Ok(ChannelInfo {
                     slug: slug.into(),
-                    title: text.into(),
+                    title: title.into(),
                     ..ChannelInfo::default()
                 });
             }
@@ -304,14 +305,6 @@ impl Client {
         page: u32,
         etag: Option<&str>,
     ) -> Result<Contents, Error> {
-        if let Some(Page::Search(_, "")) = Page::of(slug) {
-            return Ok(Contents::New {
-                items: Vec::new(),
-                total: 0,
-                etag: None,
-                raw: br#"{"data":[],"meta":{"total_count":0}}"#.into(),
-            });
-        }
         if let Some(of @ Page::Search(..)) = Page::of(slug) {
             return self
                 .page(&of.path(), page, etag)

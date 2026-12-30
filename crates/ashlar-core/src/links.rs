@@ -69,6 +69,9 @@ fn profile(text: &str) -> Option<&str> {
     (is_start.contains(&start) && is_name && !OTHERS.contains(&path)).then_some(path)
 }
 
+/// "Explore" on the website.
+pub const EXPLORE_URL: &str = "https://www.are.na/explore";
+
 /// The page where the user creates a token.
 pub const TOKENS_URL: &str = "https://www.are.na/settings/personal-access-tokens";
 
