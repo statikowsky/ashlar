@@ -277,6 +277,23 @@ impl Thumbs {
         self.failed.clear();
     }
 
+    /// Removes the images that are not `near` and not on the screen, for an
+    /// app that rests. Gives the number of bytes.
+    pub fn keep(&mut self, near: &HashSet<ThumbKey>, window: &mut Window) -> usize {
+        let bytes = self.bytes;
+        let frame = self.frame;
+        let far = |key: &ThumbKey, entry: &mut Entry| entry.used < frame && !near.contains(key);
+        let far: Vec<Entry> = self
+            .entries
+            .extract_if(|key, entry| far(key, entry))
+            .map(|(_, entry)| entry)
+            .collect();
+        for entry in far {
+            self.release(entry, window);
+        }
+        bytes - self.bytes
+    }
+
     /// Removes the oldest images until `max` bytes stay. The images of the
     /// current frame stay in all cases.
     fn evict(&mut self, max: usize, window: &mut Window) {

@@ -31,4 +31,4 @@ Load these pages only while the user looks at them. The API forbids bulk downloa
 
 - **`By name` for the channels in `Following`.** The last followed one is first now. Are.na sorts this list only by date, so another order needs all its pages first.
 - **The memory of the word reader.** After Ashlar reads the words in new images, macOS keeps its recognition data in the app: about 95 MB in a test, until the app ends. A small helper program that quits after the work gives it back, and a crash there does not stop Ashlar. But it is more code, and the data loads again each time. Wait until the memory is a problem.
-- **The memory of the grid.** It keeps up to 256 MB of decoded images (`MAX_BYTES` in `thumbs.rs` of the app). A smaller limit needs less memory, but a scroll back must decode more images again.
+- **The memory of the grid.** While the user moves, it keeps up to 256 MB of decoded images (`MAX_BYTES` in `thumbs.rs` of the app). After 30 seconds at one place, only the near ones stay. A smaller limit needs less memory, but a scroll back must decode more images again.

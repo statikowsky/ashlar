@@ -218,6 +218,13 @@ pub fn load_order(visible: Range<usize>, total: usize, down: bool) -> impl Itera
     visible.chain(first).chain(second)
 }
 
+/// The items whose images stay in the memory while the app rests: two screens
+/// above and below, so also all items of [`load_order`].
+pub fn near(visible: Range<usize>, total: usize) -> Range<usize> {
+    let far = visible.len().max(1) * 2;
+    visible.start.saturating_sub(far).min(total)..(visible.end + far).min(total)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,6 +236,17 @@ mod tests {
         gap: 16.0,
         bands: Bands::NONE,
     };
+
+    #[test]
+    fn the_near_items_have_all_items_to_load() {
+        assert_eq!(near(20..30, 100), 0..50);
+        assert_eq!(near(90..100, 95), 70..95);
+        assert_eq!(near(0..0, 0), 0..0);
+        for (visible, down) in [(20..30, true), (20..30, false), (0..10, true)] {
+            let near = near(visible.clone(), 60);
+            assert!(load_order(visible, 60, down).all(|item| near.contains(&item)));
+        }
+    }
 
     #[test]
     fn rows_and_items() {

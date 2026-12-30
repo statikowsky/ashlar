@@ -24,7 +24,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ashlar_core::api::Error;
 use ashlar_core::channel::INFO_PAGE;
-use ashlar_core::grid::{Bands, Grid, load_order};
+use ashlar_core::grid::{self, Bands, Grid, load_order};
 use ashlar_core::{
     Account, Block, BlockJob, BlockOrder, ChannelOrder, ChannelState, ConnectionOrder, Engine,
     Event, FileState, Item, Kind, Original, Originals, Sight, Sights, SyncState, ThumbJob,
@@ -179,6 +179,9 @@ const EVENTS_PER_FRAME: usize = 256;
 /// After this time without news, the app gives its free memory back.
 const REST: Duration = Duration::from_secs(3);
 
+/// After this time at the same place, the images far from the screen go away.
+const LONG_REST: Duration = Duration::from_secs(30);
+
 /// The panel for the token, in place of the grid.
 #[derive(PartialEq)]
 enum SignInPanel {
@@ -226,6 +229,12 @@ pub struct Browser {
     place_timer: Option<Task<()>>,
     /// Gives free memory back to the system when the app has a rest.
     rest_timer: Option<Task<()>>,
+    /// What the grid shows: the page, the items and the size of the images.
+    place: (u64, Range<usize>, u32),
+    /// The last change of `place`.
+    moved: Instant,
+    /// Something waits until the user stays at a place.
+    waits: bool,
     scroll: UniformListScrollHandle,
     scrollbar: Scrollbar,
     /// The visible items in a drag of the scrollbar, and since when.
@@ -381,6 +390,9 @@ impl Browser {
             clock: None,
             place_timer: None,
             rest_timer: None,
+            place: Default::default(),
+            moved: Instant::now(),
+            waits: false,
             scroll: UniformListScrollHandle::new(),
             scrollbar: Scrollbar::default(),
             drag: (0..0, Instant::now()),
@@ -1196,6 +1208,47 @@ impl Browser {
             timer.await;
             system::give_memory_back();
         }));
+    }
+
+    /// While the user moves, the grid keeps many images for the way back. When
+    /// the user stays at one place, the far ones go away.
+    fn watch_place_in_grid(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let place = (self.open, self.visible.clone(), self.px);
+        if self.place == place {
+            return;
+        }
+        self.place = place;
+        self.moved = cx.background_executor().now();
+        if std::mem::replace(&mut self.waits, true) {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let mut wait = LONG_REST;
+            while !wait.is_zero() {
+                cx.background_executor().timer(wait).await;
+                let rest = this.update_in(cx, |this, window, cx| {
+                    let rest = cx.background_executor().now() - this.moved;
+                    let wait = LONG_REST.saturating_sub(rest);
+                    if wait.is_zero() {
+                        this.waits = false;
+                        this.free_far_images(window, cx);
+                    }
+                    wait
+                });
+                wait = rest.unwrap_or_default();
+            }
+        })
+        .detach();
+    }
+
+    fn free_far_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let list = self.list();
+        let near = grid::near(self.visible.clone(), list.len());
+        let near = near.filter_map(|index| list.item(index)?.thumb.as_ref());
+        let near = near.map(|thumb| ThumbKey::new(&thumb.url)).collect();
+        if self.thumbs.keep(&near, window) > 0 {
+            self.rest_later(cx);
+        }
     }
 
     fn start_clock(&mut self, cx: &mut Context<Self>) {
@@ -2703,6 +2756,7 @@ impl Render for Browser {
         self.layout(window, cx);
         self.warm_search();
         self.ask(window.scale_factor(), cx);
+        self.watch_place_in_grid(window, cx);
         self.prepare_block(window, cx);
         self.prepare_picker(cx);
         self.play(cx);
@@ -3816,6 +3870,64 @@ mod tests {
         };
         give(browser, thumb, cx);
         (key, folder)
+    }
+
+    #[gpui::test]
+    fn the_far_images_go_away_when_the_app_rests(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        sign_in(&browser, cx);
+        paste("some-channel", cx);
+        fill_kinds(&browser, &[Kind::Image; 50], 1000, 1, cx);
+        let px = browser.read_with(cx, |browser, _| browser.px);
+        let key = |id: u64| ThumbKey::new(&format!("small-{id}"));
+        let thumb = |id: u64| Event::Thumb {
+            key: key(id),
+            px,
+            pixels: empty(60, 20),
+            shape: ashlar_core::thumbs::Shape {
+                width: 60,
+                height: 20,
+                moves: false,
+            },
+        };
+        // The last one is from a place that the user left.
+        let near = browser.read_with(cx, |browser, _| browser.visible.end as u64 + 100);
+        for id in [100, near, 900] {
+            give(&browser, thumb(id), cx);
+        }
+        let here = |cx: &VisualTestContext| {
+            browser.read_with(cx, |browser, _| {
+                [100, near, 900].map(|id| !browser.thumbs.needs(key(id)))
+            })
+        };
+        let wait = |seconds, cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_secs(seconds));
+            cx.run_until_parked();
+        };
+        wait(20, cx);
+        // A movement starts the time again, and an event of the engine does
+        // not.
+        browser.update(cx, |browser, cx| {
+            browser.set_scroll_top(400.0);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        wait(20, cx);
+        give(&browser, thumb(100), cx);
+        assert_eq!(here(cx), [true, true, true]);
+        wait(11, cx);
+        assert_eq!(here(cx), [true, true, false]);
+        assert!(!browser.read_with(cx, |browser, _| browser.waits));
+
+        // It works again after the next movement.
+        give(&browser, thumb(900), cx);
+        browser.update(cx, |browser, cx| {
+            browser.set_scroll_top(0.0);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        wait(31, cx);
+        assert_eq!(here(cx), [true, true, false]);
     }
 
     fn empty(width: u32, height: u32) -> ashlar_core::Pixels {

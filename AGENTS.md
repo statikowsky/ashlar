@@ -24,6 +24,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - Scale each image with `thumbs::scale`. A `Resizer` keeps a copy of the largest image that it ever had, and each thread has one: with photos that was 300 MB.
 - Do not keep the file of an image in the memory. `moving.rs` reads a GIF from the disk while it plays.
 - The decoded images of the grid have a limit (`MAX_BYTES` in `thumbs.rs` of the app). Each new place that keeps images needs one too.
+- When the grid stays at one place for `LONG_REST`, `Browser::free_far_images` removes the images that are more than two screens away (`grid::near`). This must have all items of `load_order`, or the app loads the same images again at rest.
 - macOS keeps free memory for the app. `Browser::rest_later` gives it back when no news comes for some seconds. Call it after an action that frees much.
 - `footprint <pid>` shows the same number as the Activity Monitor, and `heap -s -H <pid>` shows the size of the pieces. For the owner of a piece, start a test copy with `MallocStackLogging=lite` and use `malloc_history <pid> -allBySize`.
 
