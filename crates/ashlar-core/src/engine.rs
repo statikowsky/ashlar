@@ -33,6 +33,7 @@ use crate::sync::{self, Switch, SyncState};
 use crate::thumbs::{
     Decoded, DiskCache, MAX_DISK_BYTES, Pixels, Shape, ThumbJob, ThumbKey, decode, shape,
 };
+use crate::traffic::Limits;
 use crate::view::{BlockJob, FileState, Opened, PictureJob};
 
 const PAGE_WORKERS: usize = 3;
@@ -514,6 +515,11 @@ impl Engine {
     /// The folder with all local data.
     pub fn data(&self) -> &Path {
         &self.data
+    }
+
+    /// What the last answers of Are.na say about its limits.
+    pub fn limits(&self) -> Limits {
+        self.shared.client.traffic.limits()
     }
 
     /// Finds the size of the local data; [`Event::Storage`] has it.

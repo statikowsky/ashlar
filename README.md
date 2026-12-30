@@ -154,6 +154,10 @@ The settings show if all of the offline copy is here: the channels, the blocks, 
 
 `Repair` gets only what is missing. It does not touch a file that you changed. A block that Are.na could not make stays without an image: add it again.
 
+### Limits of Are.na
+
+Are.na limits the requests of each account. The settings show your plan, how many requests and changes are left, when all of them are there again, and the last error. These numbers come with the normal answers, so they need no request.
+
 ## Keys
 
 | Key | Action |

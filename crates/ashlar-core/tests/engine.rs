@@ -13,9 +13,9 @@ use ashlar_core::api::Error;
 use ashlar_core::store::Store;
 use ashlar_core::{
     Addition, Block, BlockJob, BlockOrder, Checkup, Config, Deletion, Describer, Engine, Event,
-    Eyes, Fields, FileState, Groups, Item, Key, Kind, Link, Linking, Missing, Model, ModelFile,
-    NewChannel, Part, PictureJob, Piece, Progress, Query, Refusal, Removal, Report, Revision,
-    Shift, Sight, Sights, Step, SyncState, Target, ThumbJob, ThumbKey, Visibility, Where,
+    Eyes, Fields, FileState, Groups, Item, Key, Kind, Limits, Link, Linking, Missing, Model,
+    ModelFile, NewChannel, Part, PictureJob, Piece, Progress, Query, Refusal, Removal, Report,
+    Revision, Shift, Sight, Sights, Step, SyncState, Target, ThumbJob, ThumbKey, Visibility, Where,
 };
 
 const TOKEN: &str = "good-token";
@@ -263,8 +263,9 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<Request>>, world: &Mutex<World>
         status = 206;
     }
     let head = format!(
-        "HTTP/1.1 {status} X\r\nETag: \"1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
+        "HTTP/1.1 {status} X\r\nETag: \"1\"\r\nContent-Length: {}\r\nConnection: close\r\n{}\r\n",
+        body.len(),
+        limits(&request),
     );
     let _ = stream.write_all(head.as_bytes());
     if request.path.starts_with("/slow") {
@@ -281,6 +282,25 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<Request>>, world: &Mutex<World>
         body.truncate(WEIGHT.len() / 2 * usize::from(range.is_none()));
     }
     let _ = stream.write_all(&body);
+}
+
+/// The limits of the API are so high that no test reaches them.
+fn limits(request: &Request) -> String {
+    let bucket = match request.method.as_str() {
+        _ if !request.path.starts_with("/v3/") => return String::new(),
+        "GET" => "read-minute",
+        _ => "write-hour",
+    };
+    let limits = [
+        ("Tier", "free"),
+        ("Bucket", bucket),
+        ("Limit", "9000"),
+        ("Remaining", "8000"),
+        // This time is over, so the budget is always full.
+        ("Reset", "1000"),
+    ];
+    let lines = limits.map(|(name, value)| format!("X-RateLimit-{name}: {value}\r\n"));
+    lines.concat()
 }
 
 /// The changes, and the requests that show them. The number of the block says
@@ -671,6 +691,32 @@ fn a_sign_in_gives_the_account_and_all_channels() {
     assert_eq!((&*name, token.as_deref()), ("Ana", Some(TOKEN)));
     wait_for_channels(&events, 120);
     assert_eq!(server.requests("/users/7/").len(), 3);
+}
+
+#[test]
+fn the_answers_tell_the_limits() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = signed_in(&server, dir.path());
+    let limits = engine.limits();
+    assert_eq!(limits.plan.as_deref(), Some("free"));
+    assert_eq!(
+        limits.reads.map(|it| (it.all, it.left(0))),
+        Some((9000, 8000))
+    );
+    assert_eq!((limits.changes, limits.changes_in_hour), (None, None));
+    assert_eq!(limits.problem, None);
+
+    engine.connect(link(1, 403, Target::Channel(1)));
+    linked(&events, 1);
+    let limits = engine.limits();
+    assert!(limits.changes.is_none() && limits.changes_in_hour.is_some());
+    assert_eq!(limits.problem.and_then(|it| it.status), Some(403));
+
+    engine.sign_out();
+    wait(&events, |event| {
+        matches!(event, Event::SignedOut).then_some(())
+    });
+    assert_eq!(engine.limits(), Limits::default());
 }
 
 #[test]

@@ -22,6 +22,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 
 ## Rules for the token
 - The token goes only to the API host, never to the image hosts, and never into a log, an error text or an argument of a process.
+- `traffic.rs` in the core keeps what the answers say about the limits. It never gets the token or the body of a request, it is only in memory, and `Client::set_token` clears it. Do not send a request to get these numbers.
 - API requests wait until the app knows if there is a token (`Client::set_token`).
 - All local data can be private: a sign-out deletes all of it. A write needs the `session` from before its request, so that a late answer does not come back after a sign-out.
 

@@ -14,7 +14,7 @@ mod search;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ashlar_core::api::Error;
 use ashlar_core::channel::INFO_PAGE;
@@ -183,6 +183,8 @@ pub struct Browser {
     moving: Vec<ThumbJob>,
     /// Draws the window again for the next frame of an image.
     play_timer: Option<Task<()>>,
+    /// Draws the window each second, while it shows how old something is.
+    clock: Option<Task<()>>,
     scroll: UniformListScrollHandle,
     scrollbar: Scrollbar,
     /// The visible items in a drag of the scrollbar, and since when.
@@ -321,6 +323,7 @@ impl Browser {
             plays,
             moving: Vec::new(),
             play_timer: None,
+            clock: None,
             scroll: UniformListScrollHandle::new(),
             scrollbar: Scrollbar::default(),
             drag: (0..0, Instant::now()),
@@ -1014,6 +1017,13 @@ impl Browser {
                 let _ = this.update(cx, |_, cx| cx.notify());
             })
         });
+    }
+
+    fn start_clock(&mut self, cx: &mut Context<Self>) {
+        self.clock = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        }));
     }
 
     pub fn toggle_play(&mut self, _: &TogglePlay, _: &mut Window, cx: &mut Context<Self>) {
@@ -2119,8 +2129,10 @@ impl Browser {
         if self.sign_in != SignInPanel::Closed {
             return self.sign_in_panel(theme, cx);
         }
+        self.clock = None;
         if self.settings_open {
             self.go_to_check(window, cx);
+            self.start_clock(cx);
             let sidebar = self.sidebar.as_ref();
             let page = Settings {
                 account: sidebar.map(|sidebar| sidebar.read(cx).account().name.clone().into()),
@@ -2135,6 +2147,8 @@ impl Browser {
                 deleted: self.deleted,
                 care: &self.care,
                 places: &self.places,
+                limits: self.engine.limits(),
+                now: unix_time(),
                 storage: self.storage,
                 folder: self.engine.data(),
             };
@@ -2467,6 +2481,11 @@ impl Render for Browser {
                     }))
             })
     }
+}
+
+fn unix_time() -> u64 {
+    let time = SystemTime::now().duration_since(UNIX_EPOCH);
+    time.map_or(0, |time| time.as_secs())
 }
 
 /// False when the user wants less movement on the screen.

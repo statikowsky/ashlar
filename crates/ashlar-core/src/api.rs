@@ -16,6 +16,7 @@ use crate::model::{self, Account, ChannelInfo, Item, Key, Linked, Visibility};
 use crate::order::BlockOrder;
 use crate::revise::{Fields, Texts};
 use crate::shift::Movement;
+use crate::traffic::{Sent, Traffic, Way};
 
 pub const BASE: &str = "https://api.are.na/v3";
 const USER_AGENT: &str = concat!("Ashlar/", env!("CARGO_PKG_VERSION"));
@@ -159,6 +160,7 @@ pub struct Client {
     budget: Mutex<Budget>,
     /// Changes have their own limits.
     writes: Mutex<Budget>,
+    pub(crate) traffic: Traffic,
 }
 
 impl Client {
@@ -190,6 +192,7 @@ impl Client {
             auth_known: Condvar::new(),
             budget: Mutex::default(),
             writes: Mutex::default(),
+            traffic: Traffic::default(),
         }
     }
 
@@ -198,6 +201,7 @@ impl Client {
         // Another account has another budget.
         *lock(&self.budget) = Budget::default();
         *lock(&self.writes) = Budget::default();
+        self.traffic.clear();
         self.auth_known.notify_all();
     }
 
@@ -458,10 +462,11 @@ impl Client {
     fn delete(&self, path: &str, token: &str) -> Result<(), Error> {
         self.take_write()?;
         let request = self.agent.delete(format!("{}{path}", self.base));
+        let sent = self.traffic.send(Way::Change);
         let answer = request
             .header("Authorization", format!("Bearer {token}"))
-            .call()?;
-        self.written(answer).map(|_| ())
+            .call();
+        self.written(self.heard(sent, answer)?).map(|_| ())
     }
 
     fn write(&self, path: &str, body: &Value, token: &str) -> Result<Vec<u8>, Error> {
@@ -475,11 +480,24 @@ impl Client {
         token: &str,
     ) -> Result<Vec<u8>, Error> {
         self.take_write()?;
+        let sent = self.traffic.send(Way::Change);
         let answer = request
             .header("Authorization", format!("Bearer {token}"))
             .content_type("application/json")
-            .send(body.to_string())?;
-        self.written(answer)
+            .send(body.to_string());
+        self.written(self.heard(sent, answer)?)
+    }
+
+    /// Notes what the answer says about the limits.
+    fn heard(
+        &self,
+        sent: Sent,
+        answer: Result<Response<Body>, ureq::Error>,
+    ) -> Result<Response<Body>, Error> {
+        let about = answer.as_ref().ok();
+        let about = about.map(|answer| (answer.status().as_u16(), answer.headers()));
+        self.traffic.end(sent, about, now());
+        Ok(answer?)
     }
 
     fn take_write(&self) -> Result<(), Error> {
@@ -542,7 +560,8 @@ impl Client {
         if let Some(etag) = etag {
             request = request.header("If-None-Match", etag);
         }
-        let mut response = request.call()?;
+        let sent = self.traffic.send(Way::Read);
+        let mut response = self.heard(sent, request.call())?;
         let headers = response.headers();
         let remaining = number(headers, "x-ratelimit-remaining").map(|n| n as u32);
         lock(&self.budget).update(remaining, number(headers, "x-ratelimit-reset"));

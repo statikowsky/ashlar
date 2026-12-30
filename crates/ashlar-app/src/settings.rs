@@ -3,7 +3,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use ashlar_core::{Missing, Model, Originals, Part, Progress, Sights, Step, SyncState};
+use ashlar_core::{
+    Limit, Limits, Missing, Model, Originals, Part, Problem, Progress, Sights, Step, SyncState,
+};
 use gpui::{
     Action, AnyElement, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px,
     relative,
@@ -38,6 +40,9 @@ pub struct Settings<'a> {
     /// The check of the offline copy.
     pub care: &'a Care,
     pub places: &'a Places,
+    pub limits: Limits,
+    /// The Unix time.
+    pub now: u64,
     /// The size of the local data, in bytes.
     pub storage: Option<u64>,
     pub folder: &'a Path,
@@ -190,6 +195,7 @@ impl Settings<'_> {
             .gap_8()
             .child(div().text_size(px(20.0)).child("Settings"))
             .child(section("Account", theme).child(account))
+            .child(server(&self.limits, self.now, theme))
             .child(
                 section("Grid", theme)
                     .child(switch(
@@ -288,6 +294,86 @@ fn switch(
         .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
         .child(square)
         .child(label)
+}
+
+/// The plan and the limits of Are.na.
+fn server(limits: &Limits, now: u64, theme: &Theme) -> gpui::Div {
+    let row = |name: &'static str, value: String| line(name, value).text_color(theme.text_muted);
+    let part = |name, limit: Option<Limit>| {
+        let limit = limit?;
+        let color = match limit.left(now) {
+            0 => theme.text,
+            _ => theme.text_muted,
+        };
+        Some(line(name, left(limit, now)).text_color(color))
+    };
+    let knows_changes = limits.changes.is_some() || limits.changes_in_hour.is_some();
+    let changes = (limits.reads.is_some() && !knows_changes)
+        .then(|| row("Changes", "known after your next change".into()));
+    let plan = limits.plan.as_deref().map(plan);
+    let rows = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .children(plan.map(|plan| row("Plan", plan)))
+        .children(part("Requests in a minute", limits.reads))
+        .children(part("Changes in a minute", limits.changes))
+        .children(part("Changes in an hour", limits.changes_in_hour))
+        .children(changes)
+        .children(
+            limits
+                .problem
+                .as_ref()
+                .map(|problem| row("Last error", trouble(problem, now))),
+        );
+    section("Are.na", theme).child(rows).child(note(
+        "Are.na limits the requests of each account, and other apps with your account use the \
+         same limits. The numbers are from its last answer.",
+        theme,
+    ))
+}
+
+/// "118 of 120 left, all again in 42 s"
+fn left(limit: Limit, now: u64) -> String {
+    let left = format!("{} of {} left", limit.left(now), limit.all);
+    match limit.wait(now) {
+        Some(wait) => format!("{left}, all again in {}", short(wait)),
+        None => left,
+    }
+}
+
+fn plan(name: &str) -> String {
+    let mut letters = name.chars();
+    match name {
+        // Are.na gave it another name.
+        "supporter" => "Plus Plus".into(),
+        _ => letters
+            .next()
+            .map(|first| first.to_uppercase().chain(letters).collect())
+            .unwrap_or_default(),
+    }
+}
+
+/// A time such as "42 s" or "3 min".
+pub fn short(seconds: u64) -> String {
+    match seconds {
+        0..60 => format!("{seconds} s"),
+        60..3600 => format!("{} min", seconds / 60),
+        3600..86400 => format!("{} h", seconds / 3600),
+        _ => plural(seconds as usize / 86400, "day"),
+    }
+}
+
+fn trouble(problem: &Problem, now: u64) -> String {
+    let text = match problem.status {
+        None => "no answer".into(),
+        Some(401) => "it did not accept the token".into(),
+        Some(403) => "no access".into(),
+        Some(404) => "not found".into(),
+        Some(429) => "too many requests".into(),
+        Some(status) => format!("error {status}"),
+    };
+    format!("{text}, {} ago", short(now.saturating_sub(problem.at)))
 }
 
 fn connections(silent: bool, theme: &Theme) -> gpui::Div {
@@ -628,6 +714,20 @@ mod tests {
         assert_eq!(looks(0, 0), "No images are on this computer yet.");
         assert_eq!(looks(412, 1200), "412 of 1200 images");
         assert_eq!(looks(1, 1), "Ready for 1 image");
+    }
+
+    #[test]
+    fn the_limits_and_the_last_error_in_words() {
+        assert_eq!(
+            (plan("free"), plan("supporter")),
+            ("Free".into(), "Plus Plus".into())
+        );
+        let times = [9, 150, 7300, 90_000].map(short);
+        assert_eq!(times, ["9 s", "2 min", "2 h", "1 day"]);
+        let problem = |status| trouble(&Problem { at: 100, status }, 130);
+        assert_eq!(problem(None), "no answer, 30 s ago");
+        assert_eq!(problem(Some(502)), "error 502, 30 s ago");
+        assert_eq!(left(Limit::default(), 0), "0 of 0 left");
     }
 
     #[test]
