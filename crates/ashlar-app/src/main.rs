@@ -70,7 +70,7 @@ macro_rules! main_key {
 /// app does not show the option.
 const MODELS: &str = "https://github.com/statikowsky/ashlar-model/releases/download/v1";
 
-const USAGE: &str = "usage: ashlar [channel link or slug] [--show grid|sign-in|settings|commands|connect] \
+const USAGE: &str = "usage: ashlar [channel link or slug] [--show grid|sign-in|settings|check|commands|connect] \
      [--search text] [--block number] [--play] [--like] [--click x,y] [--menu x,y] [--hover x,y] [--press key] \
      [--paste text] [--hold file] [--drop file] \
      [--ghost] [--measure] [--shot file.png]";
@@ -82,6 +82,8 @@ enum Page {
     Grid,
     SignIn,
     Settings,
+    /// The settings, at the check of the local data.
+    Check,
     Commands,
     /// The channels for the open block, only for a picture.
     Connect,
@@ -118,6 +120,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
                     Some("grid") => Page::Grid,
                     Some("sign-in") => Page::SignIn,
                     Some("settings") => Page::Settings,
+                    Some("check") => Page::Check,
                     Some("commands") => Page::Commands,
                     Some("connect") => Page::Connect,
                     _ => return Err(USAGE.into()),
@@ -592,6 +595,7 @@ fn open_window(
                 Some(Page::Grid) => browser.toggle_sidebar(&ToggleSidebar, window, cx),
                 Some(Page::SignIn) => browser.open_sign_in(&SignIn, window, cx),
                 Some(Page::Settings) => browser.open_settings(&OpenSettings, window, cx),
+                Some(Page::Check) => browser.check_data(&browser::CheckData, window, cx),
                 Some(Page::Commands) => browser.open_palette(&OpenPalette, window, cx),
                 Some(Page::Connect) | None => {}
             }

@@ -10,8 +10,8 @@ use gpui::{
 };
 
 use crate::browser::{
-    FetchModel, PauseSights, ShowDataFolder, SignIn, SignOut, ToggleAlike, ToggleOriginals,
-    TogglePlay, ToggleScenes, ToggleSilent, ToggleSync, ToggleWords, button,
+    Care, FetchModel, PauseSights, Places, ShowDataFolder, SignIn, SignOut, ToggleAlike,
+    ToggleOriginals, TogglePlay, ToggleScenes, ToggleSilent, ToggleSync, ToggleWords, button,
 };
 use crate::theme::Theme;
 
@@ -35,6 +35,9 @@ pub struct Settings<'a> {
     pub model: Option<u64>,
     /// The model was here, and the user turned it off.
     pub deleted: bool,
+    /// The check of the offline copy.
+    pub care: &'a Care,
+    pub places: &'a Places,
     /// The size of the local data, in bytes.
     pub storage: Option<u64>,
     pub folder: &'a Path,
@@ -164,6 +167,13 @@ impl Settings<'_> {
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(SignIn), cx)),
             ),
         };
+        let has_copy = *self.sync != SyncState::Off;
+        let care = has_copy.then(|| {
+            div()
+                .id("check")
+                .anchor_scroll(Some(self.places.check.clone()))
+                .child(self.care.show(self.sync, self.sights.paused, theme))
+        });
         let folder = self.folder.display().to_string();
         let storage = self.storage.map_or_else(|| "…".into(), size);
         let data = line(
@@ -202,6 +212,7 @@ impl Settings<'_> {
             .when(signed_in, |page| {
                 page.child(connections(self.silent, theme))
                     .child(offline(self.sync, self.originals, theme))
+                    .children(care)
                     .children(in_images)
             })
             .child(
@@ -215,6 +226,7 @@ impl Settings<'_> {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.places.page)
             .flex()
             // The page keeps its full height. If not, there is nothing to scroll.
             .items_start()
@@ -227,7 +239,7 @@ impl Settings<'_> {
     }
 }
 
-fn section(title: &'static str, theme: &Theme) -> gpui::Div {
+pub fn section(title: &'static str, theme: &Theme) -> gpui::Div {
     div()
         .flex()
         .flex_col()
@@ -236,7 +248,7 @@ fn section(title: &'static str, theme: &Theme) -> gpui::Div {
         .child(div().h(px(1.0)).bg(theme.line))
 }
 
-fn line(text: impl Into<SharedString>, control: impl IntoElement) -> gpui::Div {
+pub fn line(text: impl Into<SharedString>, control: impl IntoElement) -> gpui::Div {
     div()
         .flex()
         .items_center()
@@ -245,7 +257,7 @@ fn line(text: impl Into<SharedString>, control: impl IntoElement) -> gpui::Div {
         .child(control)
 }
 
-fn note(text: impl Into<SharedString>, theme: &Theme) -> gpui::Div {
+pub fn note(text: impl Into<SharedString>, theme: &Theme) -> gpui::Div {
     div().text_color(theme.text_muted).child(text.into())
 }
 
@@ -350,7 +362,7 @@ fn offline(sync: &SyncState, originals: Option<Originals>, theme: &Theme) -> gpu
         .when(on, |section| section.child(files))
 }
 
-fn bar(part: f32, theme: &Theme) -> gpui::Div {
+pub fn bar(part: f32, theme: &Theme) -> gpui::Div {
     div()
         .h(px(3.0))
         .bg(theme.line)

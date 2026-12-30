@@ -4,6 +4,7 @@
 //! visible rows, and it tells the engine which pages and images it wants.
 
 mod add;
+mod care;
 mod connect;
 mod menu;
 mod order;
@@ -49,6 +50,7 @@ use crate::tools::{self, Spot, TOOL, key_for, tip, tip_for, tool};
 use crate::viewer::{Go, Scene, Viewer};
 use crate::zoom::{At, GAP, Layout, Space, Zoom};
 
+pub use care::{Care, Places};
 use connect::Links;
 use menu::{Act, Menu};
 pub use menu::{order_blocks, order_channels};
@@ -99,6 +101,8 @@ actions!(
         PauseSights,
         FetchModel,
         ShowDataFolder,
+        CheckData,
+        RepairData,
         NextBlock,
         PreviousBlock,
         ToggleInfo,
@@ -251,6 +255,8 @@ pub struct Browser {
     storage: Option<u64>,
     /// The original images and files, for the settings page.
     originals: Option<Originals>,
+    care: Care,
+    places: Places,
     /// One block in the full window.
     viewer: Entity<Viewer>,
     /// The position of the block in `viewer`, and the last step to it.
@@ -371,6 +377,8 @@ impl Browser {
             over: None,
             storage: None,
             originals: None,
+            care: Care::default(),
+            places: Places::default(),
             viewer,
             at: 0,
             step: 1,
@@ -491,6 +499,7 @@ impl Browser {
         if self.originals.is_none() && sync == SyncState::On {
             self.engine.measure_originals();
         }
+        self.care_for_sync(&sync, cx);
         // The copy can have more blocks for the search now.
         let is_new = self.sync != sync && matches!(sync, SyncState::Done(_));
         self.sync = sync;
@@ -646,12 +655,18 @@ impl Browser {
             Event::Texts { item, texts } => self.take_texts(item, texts, cx),
             Event::Results { number, results } => self.take_results(number, results, cx),
             Event::Sync(sync) => self.set_sync(sync, cx),
-            Event::Sights(sights) => self.set_sights(sights, cx),
+            Event::Sights(sights) => {
+                let old = self.sights;
+                self.set_sights(sights, cx);
+                self.care_for_sights(old, cx);
+            }
+            Event::Checkup(checkup) => self.take_checkup(checkup),
             Event::Storage(bytes) => self.storage = Some(bytes),
             Event::Originals(originals) => self.originals = Some(originals),
             Event::SignedOut => {
                 self.storage = Some(0);
                 self.originals = None;
+                self.care = Care::default();
                 self.sidebar = None;
                 self.guest = true;
                 self.slug = None;
@@ -719,8 +734,10 @@ impl Browser {
         if search.is_some_and(|search| search.answered && search.results.places.is_empty()) {
             return true;
         }
+        if self.settings_open {
+            return self.has_numbers() && self.sync != SyncState::On;
+        }
         self.sign_in != SignInPanel::Closed
-            || self.settings_open && self.storage.is_some() && self.sync != SyncState::On
             || self.list().is_loaded() && self.missing == 0 && !self.visible.is_empty()
     }
 
@@ -1351,7 +1368,7 @@ impl Browser {
         self.settings_open = true;
         self.engine.measure_storage();
         self.engine.measure_originals();
-        cx.notify();
+        self.begin_care(cx);
     }
 
     /// The commands that make sense now, for the palette.
@@ -1461,6 +1478,7 @@ impl Browser {
                 Box::new(ToggleSync),
             ));
             if sync {
+                commands.push(("Check the Local Data", Box::new(CheckData)));
                 let on = self.originals.is_some_and(|originals| originals.on);
                 commands.push((
                     if on {
@@ -2102,6 +2120,7 @@ impl Browser {
             return self.sign_in_panel(theme, cx);
         }
         if self.settings_open {
+            self.go_to_check(window, cx);
             let sidebar = self.sidebar.as_ref();
             let page = Settings {
                 account: sidebar.map(|sidebar| sidebar.read(cx).account().name.clone().into()),
@@ -2114,6 +2133,8 @@ impl Browser {
                 has_eyes: self.engine.has_eyes(),
                 model: (self.engine.has_describer()).then(|| self.engine.model_bytes()),
                 deleted: self.deleted,
+                care: &self.care,
+                places: &self.places,
                 storage: self.storage,
                 folder: self.engine.data(),
             };
@@ -2333,6 +2354,8 @@ impl Render for Browser {
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::toggle_sync))
             .on_action(cx.listener(Self::toggle_originals))
+            .on_action(cx.listener(Self::check_data))
+            .on_action(cx.listener(Self::repair_data))
             .on_action(cx.listener(Self::toggle_play))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::open_palette))

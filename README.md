@@ -148,6 +148,12 @@ The data is in `~/Library/Application Support/Ashlar`, or in `%LOCALAPPDATA%\Ash
 
 The terms of Are.na restrict automated downloads, so do not make this faster or wider without their permission.
 
+### Check of the local data
+
+The settings show if all of the offline copy is here: the channels, the blocks, the images, the original files, and what the search in images knows about them. The check starts when you open the settings, or with `Check the Local Data` in the command palette. It reads only your disk.
+
+`Repair` gets only what is missing. It does not touch a file that you changed. A block that Are.na could not make stays without an image: add it again.
+
 ## Keys
 
 | Key | Action |

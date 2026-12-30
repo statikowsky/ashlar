@@ -602,10 +602,14 @@ fn shoot_after(
             let pause = Instant::now() + step.run(&browser, window, cx);
             shoot_after(browser, path, steps, start, pause, window);
         } else {
-            if let Err(error) = save(window, &path) {
-                eprintln!("ashlar: no picture: {error}");
-            }
-            cx.quit();
+            // This frame draws the last event.
+            window.on_next_frame(move |window, cx| {
+                if let Err(error) = save(window, &path) {
+                    eprintln!("ashlar: no picture: {error}");
+                }
+                cx.quit();
+            });
+            window.refresh();
         }
     });
     window.refresh();

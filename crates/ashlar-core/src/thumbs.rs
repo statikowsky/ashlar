@@ -217,7 +217,7 @@ impl DiskCache {
         Ok(Self { dir })
     }
 
-    fn path(&self, key: ThumbKey) -> PathBuf {
+    pub(crate) fn path(&self, key: ThumbKey) -> PathBuf {
         let name = key.to_string();
         self.dir.join(&name[..2]).join(name)
     }

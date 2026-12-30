@@ -12,10 +12,10 @@ use std::time::{Duration, Instant};
 use ashlar_core::api::Error;
 use ashlar_core::store::Store;
 use ashlar_core::{
-    Addition, Block, BlockJob, BlockOrder, Config, Deletion, Describer, Engine, Event, Eyes,
-    Fields, FileState, Groups, Item, Key, Kind, Link, Linking, Missing, Model, ModelFile,
-    NewChannel, Part, PictureJob, Piece, Progress, Query, Refusal, Removal, Revision, Shift, Sight,
-    Sights, Step, SyncState, Target, ThumbJob, ThumbKey, Visibility, Where,
+    Addition, Block, BlockJob, BlockOrder, Checkup, Config, Deletion, Describer, Engine, Event,
+    Eyes, Fields, FileState, Groups, Item, Key, Kind, Link, Linking, Missing, Model, ModelFile,
+    NewChannel, Part, PictureJob, Piece, Progress, Query, Refusal, Removal, Report, Revision,
+    Shift, Sight, Sights, Step, SyncState, Target, ThumbJob, ThumbKey, Visibility, Where,
 };
 
 const TOKEN: &str = "good-token";
@@ -577,7 +577,8 @@ fn route(request: &Request) -> (u16, Vec<u8>) {
     {
         let host = &request.host;
         let file = if id == "3" { "2" } else { id };
-        return (200, format!(r#"{{"data":[{{"id":{id},"type":"Image","description":{{"plain":"all words"}},"image":{{"src":"http://{host}/original/{file}","filename":"p{id}.png","small":{{"src":"http://{host}/image/{id}","width":4,"height":4}}}}}}],"meta":{{"total_count":1}}}}"#).into());
+        let size = format!("file {file}").len();
+        return (200, format!(r#"{{"data":[{{"id":{id},"type":"Image","description":{{"plain":"all words"}},"image":{{"src":"http://{host}/original/{file}","filename":"p{id}.png","file_size":{size},"small":{{"src":"http://{host}/image/{id}","width":4,"height":4}}}}}}],"meta":{{"total_count":1}}}}"#).into());
     }
     if path == "/v3/channels/c1" {
         return (
@@ -1053,6 +1054,85 @@ fn the_original_images_are_normal_files() {
 }
 
 /// An engine that has the page [`VIEW`].
+fn checkup(engine: &Engine, events: &Receiver<Event>) -> Report {
+    engine.check_data();
+    wait(events, |event| match event {
+        Event::Checkup(Checkup::Done(report)) => Some(report),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_repair_gets_what_is_missing() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let eyes = MadeUpEyes {
+        version: 1,
+        looks: Arc::default(),
+    };
+    let (engine, events) = server.engine_with(dir.path(), Duration::ZERO, Some(Box::new(eyes)));
+    engine.sign_in(TOKEN.into());
+    wait_for_channels(&events, 120);
+    engine.set_sight(Sight::Words, true);
+    engine.set_originals(true);
+    engine.set_sync(true);
+    wait_for_sync(&events, |state| matches!(state, SyncState::Done(_)));
+    wait_for_sights(&events, |sights| {
+        sights.words.is_some_and(|words| words.done == 117)
+    });
+    let part = |done, total| Progress { done, total };
+    // The server does not have the channel 9, the image 7 and the file 8.
+    let good = Report {
+        channels: part(119, 120),
+        blocks: part(119, 120),
+        images: part(117, 118),
+        files: Some(part(117, 118)),
+        words: Some(part(117, 118)),
+        ..Report::default()
+    };
+    assert_eq!(checkup(&engine, &events), good);
+
+    let image = |id: u64| {
+        let name = ThumbKey::new(&format!("{}/image/{id}", server.address)).to_string();
+        dir.path().join("images").join(&name[..2]).join(&name)
+    };
+    let file = |id: u64| dir.path().join(format!("Originals/C {id}/p{id}.png"));
+    std::fs::remove_file(image(5)).unwrap();
+    let half = std::fs::read(image(6)).unwrap();
+    std::fs::write(image(6), &half[..half.len() / 2]).unwrap();
+    std::fs::remove_file(file(12)).unwrap();
+    std::fs::write(file(13), "").unwrap();
+    std::fs::write(file(14), "The user wrote this.").unwrap();
+    let damaged = Report {
+        images: part(115, 118),
+        files: Some(part(115, 118)),
+        changed: 1,
+        ..good.clone()
+    };
+    // The check itself sends nothing.
+    let count = || server.requests("").len();
+    let before = count();
+    assert_eq!(checkup(&engine, &events), damaged);
+    assert_eq!(count(), before);
+
+    engine.repair_data();
+    wait_for_sync(&events, |state| matches!(state, SyncState::Done(_)));
+    let repaired = Report { changed: 1, ..good };
+    assert_eq!(checkup(&engine, &events), repaired);
+    assert_eq!(std::fs::read_to_string(file(12)).unwrap(), "file 12");
+    assert_eq!(std::fs::read_to_string(file(13)).unwrap(), "file 13");
+    let mine = std::fs::read_to_string(file(14)).unwrap();
+    assert_eq!(mine, "The user wrote this.");
+    // Only the missing images and files came again.
+    assert_eq!(server.requests("/image/20").len(), 1);
+    assert_eq!(server.requests("/original/20").len(), 1);
+
+    engine.sign_out();
+    wait(&events, |event| {
+        matches!(event, Event::SignedOut).then_some(())
+    });
+    assert_eq!(checkup(&engine, &events), Report::default());
+}
+
 fn open_view(server: &Server, dir: &Path) -> (Engine, Receiver<Event>) {
     let (engine, events) = server.engine(dir);
     engine.set_token(Some(TOKEN.into()));

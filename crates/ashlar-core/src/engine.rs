@@ -17,6 +17,7 @@ use crate::add;
 use crate::api::{self, Client, Contents, Error};
 use crate::block::Block;
 use crate::channel::INFO_PAGE;
+use crate::checkup::Checkup;
 use crate::connect::{self, Linking, Refusal};
 use crate::describe::{Describer, Home, Reader};
 use crate::model::{self, Account, ChannelInfo, Item, Key};
@@ -122,6 +123,8 @@ pub enum Event {
     Storage(u64),
     /// The original images and files, after [`Engine::measure_originals`].
     Originals(Originals),
+    /// The state of the local data, after [`Engine::check_data`].
+    Checkup(Checkup),
     /// The API budget is empty for this time.
     Waiting(Duration),
     Thumb {
@@ -278,6 +281,8 @@ pub(crate) struct Shared {
     pub(crate) file: AtomicU64,
     /// The number of the last image to copy.
     pub(crate) copy: AtomicU64,
+    /// The number of the last check of the local data. An older one stops.
+    pub(crate) checkup: AtomicU64,
     pub(crate) sink: Sink,
 }
 
@@ -344,6 +349,7 @@ impl Engine {
             gaze,
             file: AtomicU64::new(0),
             copy: AtomicU64::new(0),
+            checkup: AtomicU64::new(0),
             sink: Box::new(sink),
         });
         spawn(&shared, "pages", PAGE_WORKERS, Shared::work_on_pages);

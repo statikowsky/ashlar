@@ -83,7 +83,7 @@ pub(crate) struct WireFile {
 
 /// The originals of a page. The picture of a link or a video is not an
 /// original: the server made it.
-fn parse(raw: &[u8]) -> Vec<Original> {
+pub(crate) fn parse(raw: &[u8]) -> Vec<Original> {
     let page: Option<WirePage> = serde_json::from_slice(raw).ok();
     let blocks = page.iter().flat_map(|page| &page.data);
     blocks.filter_map(original).collect()

@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
-use rusqlite::{Connection, OptionalExtension, Result, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Result, params};
 
 use crate::PER_PAGE;
 use crate::model::{self, Account, ChannelInfo, Item, Key};
@@ -877,6 +877,29 @@ impl Store {
         Ok(())
     }
 
+    /// The next pass copies this channel again. With `pages`, the server must
+    /// send its blocks again too.
+    pub fn forget_copy(&self, session: u64, slug: &str, pages: bool) -> Result<()> {
+        if let Some(db) = self.db_in(session) {
+            db.prepare_cached("DELETE FROM copied WHERE slug = ?1")?
+                .execute([slug])?;
+            if pages {
+                db.prepare_cached("UPDATE pages SET etag = NULL WHERE slug = ?1")?
+                    .execute([slug])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The next pass looks at the original files of this channel again.
+    pub fn forget_originals(&self, session: u64, slug: &str) -> Result<()> {
+        if let Some(db) = self.db_in(session) {
+            db.prepare_cached("UPDATE copied SET originals = 0 WHERE slug = ?1")?
+                .execute([slug])?;
+        }
+        Ok(())
+    }
+
     /// The images of the user's channels, if there is an offline copy.
     pub fn images_to_keep(&self) -> Result<HashSet<ThumbKey>> {
         let mut keys = HashSet::new();
@@ -934,6 +957,14 @@ impl Store {
         }
         Ok(())
     }
+}
+
+/// Lets SQLite look for damage. This has its own connection, so that the
+/// others do not wait.
+pub(crate) fn is_sound(path: &Path) -> Result<bool> {
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let answer: String = db.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+    Ok(answer == "ok")
 }
 
 fn pages(db: &Connection, slug: &str) -> Result<Vec<(u32, Vec<Item>)>> {
