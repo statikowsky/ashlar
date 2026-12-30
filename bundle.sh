@@ -32,6 +32,7 @@ rm -rf "$app"
 mkdir -p "$contents/MacOS" "$contents/Resources"
 cp "$program" "$contents/MacOS/ashlar"
 cp assets/icon/Ashlar.icns "$contents/Resources/"
+python3 -I licenses.py >"$contents/Resources/Licenses.txt"
 
 # The icon with layers. Only Xcode 26 or later can compile it. Apple's tool also
 # puts normal pictures of it in Assets.car, and older systems show these: macOS

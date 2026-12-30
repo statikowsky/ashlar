@@ -8,7 +8,7 @@ version=0.7.10 # must be the version of `subsecond` in Cargo.lock
 dx=.tools/dx
 if [ ! -x "$dx" ] && command -v dx >/dev/null; then dx=dx; fi
 if ! "$dx" --version 2>/dev/null | grep -q " $version "; then
-    echo "No dx $version: no hot reload. See README.md, 'Hot reload'." >&2
+    echo "No dx $version: no hot reload. See DEVELOPING.md, 'Hot reload'." >&2
     exec cargo run -p ashlar-app -- "$@"
 fi
 args="$*"

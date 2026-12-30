@@ -4,6 +4,7 @@ description = "The Are.na client without a UI: API, cache, image pipeline, grid 
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]

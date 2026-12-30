@@ -184,6 +184,10 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - `--show check` opens the settings at the check of the local data, and `--show activity` opens the list of the requests. `--block 3` opens the third block, for a picture of the block view. `--search "text"` opens the search; it needs a token and local pages. `--block 3 --like` finds the images like the third block, and `--block 3 --show connect` opens the channels for it. `--play` also plays its file, without sound. `--click 168,24` and `--hover 224,24` use the mouse before the picture, for a menu or the note of a button. `--scroll 1140,600 300` turns the wheel at this place. `--menu 400,300` is a right click, and `--press cmd-z` is a key. The steps run in their order. `--paste text`, `--paste a.png` and `--drop a.png` add a block, `--hold a.png` holds a file over the grid. `--move 400,150 900,480` moves a block with the mouse, and `--carry` does the same without the end. All of these except `--hover`, `--scroll` and `--click` can change channels, so they need `ASHLAR_API`. Do not use the real clipboard in a test: the owner needs it.
 - A guest can send 30 API requests in a minute. Do not send requests in a loop.
 
+## Rules for the texts
+- `README.md` is for people who want to use Ashlar: keep it short. `GUIDE.md` has all functions and keys: a change to one belongs there. `DEVELOPING.md` is for people who change the code.
+- `README.md` says what goes to the network. A new address in the app must be in that table.
+
 ## Rules for commits
 - Commit and push all finished work to `origin` when `./check.sh` passes. Do not ask before each push.
 - Ask the owner before a force push, a new remote, or a change that makes the repository public.
@@ -195,4 +199,5 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 
 ## Dependencies
 - `gpui` and `gpui_platform` have an exact version, because GPUI is not at 1.0.
+- Ashlar has the MIT license. `licenses.py` puts the licenses of the libraries into the app. When it stops at a new library, ask the owner: do not only add the name to `FREE`.
 - The Rust version is in `rust-toolchain.toml`.
