@@ -4,7 +4,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use ashlar_core::{Account, ChannelOrder, Item};
+use ashlar_core::{Account, ChannelOrder, Item, PER_PAGE, follow};
 use gpui::{
     Context, EventEmitter, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
     Render, ScrollStrategy, SharedString, Styled, UniformListScrollHandle, Window, div, prelude::*,
@@ -15,6 +15,7 @@ use crate::browser::{HEADER, OpenSettings};
 use crate::scrollbar::Scrollbar;
 use crate::settings::Mark;
 use crate::theme::Theme;
+use crate::tools::{self, icon};
 
 pub const WIDTH: f32 = 248.0;
 const ROW: f32 = 28.0;
@@ -24,8 +25,55 @@ pub struct OpenChannel(pub Arc<str>);
 /// A right click on a channel.
 pub struct ChannelMenu(pub Item, pub Point<Pixels>);
 
+/// The user looks at this page of the channels that they follow.
+pub struct WantFollowed(pub u32);
+
+/// The user opened or closed the group of the channels that they follow.
+pub struct ShowFollowed(pub bool);
+
 /// The height of the line with the account name.
 const FOOTER: f32 = 42.0;
+
+/// The channels that the user follows, below their own ones. Each page comes
+/// only when its place is on the screen.
+struct Followed {
+    open: bool,
+    /// Nothing before the first page.
+    channels: Option<Vec<Option<Item>>>,
+    /// The pages that the engine got a request for.
+    asked: Vec<u32>,
+    failed: bool,
+}
+
+impl Followed {
+    /// The number of rows below the title.
+    fn rows(&self) -> usize {
+        match &self.channels {
+            _ if !self.open => 0,
+            // A line of text.
+            None => 1,
+            Some(channels) => channels.len().max(1),
+        }
+    }
+
+    fn text(&self) -> &'static str {
+        match self.channels {
+            Some(_) => "You follow no channels",
+            None if self.failed => "Not available now",
+            None => "…",
+        }
+    }
+
+    fn put(&mut self, page: u32, items: Vec<Item>, total: usize) {
+        let channels = self.channels.get_or_insert_default();
+        channels.resize(total, None);
+        let start = (page as usize - 1) * PER_PAGE;
+        for (place, item) in channels.iter_mut().skip(start).zip(items) {
+            *place = Some(item);
+        }
+        self.failed = false;
+    }
+}
 
 pub struct Sidebar {
     account: Account,
@@ -34,6 +82,7 @@ pub struct Sidebar {
     order: ChannelOrder,
     /// The positions of the channels, in the order on the screen.
     places: Vec<usize>,
+    followed: Followed,
     selected: Option<Arc<str>>,
     /// The state of the offline copy.
     sync: Mark,
@@ -43,14 +92,22 @@ pub struct Sidebar {
 
 impl EventEmitter<OpenChannel> for Sidebar {}
 impl EventEmitter<ChannelMenu> for Sidebar {}
+impl EventEmitter<WantFollowed> for Sidebar {}
+impl EventEmitter<ShowFollowed> for Sidebar {}
 
 impl Sidebar {
-    pub fn new(account: Account, order: ChannelOrder) -> Self {
+    pub fn new(account: Account, order: ChannelOrder, shows_followed: bool) -> Self {
         Self {
             account,
             channels: None,
             order,
             places: Vec::new(),
+            followed: Followed {
+                open: shows_followed,
+                channels: None,
+                asked: Vec::new(),
+                failed: false,
+            },
             selected: None,
             sync: Mark::default(),
             scroll: UniformListScrollHandle::new(),
@@ -120,6 +177,39 @@ impl Sidebar {
         self.channels.as_deref().unwrap_or_default()
     }
 
+    /// The channels that the user follows, as far as they are here.
+    pub fn followed(&self) -> impl Iterator<Item = &Item> {
+        self.followed.channels.iter().flatten().flatten()
+    }
+
+    pub fn put_followed(
+        &mut self,
+        page: u32,
+        channels: Vec<Item>,
+        total: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.followed.put(page, channels, total);
+        cx.notify();
+    }
+
+    pub fn followed_failed(&mut self, cx: &mut Context<Self>) {
+        self.followed.failed = true;
+        cx.notify();
+    }
+
+    /// Asks for the visible pages again.
+    pub fn refresh_followed(&mut self, cx: &mut Context<Self>) {
+        self.followed.asked.clear();
+        cx.notify();
+    }
+
+    fn toggle_followed(&mut self, cx: &mut Context<Self>) {
+        self.followed.open = !self.followed.open;
+        cx.emit(ShowFollowed(self.followed.open));
+        cx.notify();
+    }
+
     pub fn account(&self) -> &Account {
         &self.account
     }
@@ -157,15 +247,87 @@ impl Sidebar {
             )
     }
 
-    fn row(&self, index: usize, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let item = self.channels().get(*self.places.get(index)?)?;
+    /// A row of the list: a channel of the user, the title of the second
+    /// group, or a channel of that group.
+    fn row(&mut self, row: usize, theme: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let content = if let Some(place) = self.places.get(row) {
+            let item = self.channels().get(*place).cloned();
+            item.and_then(|item| self.channel(row, &item, true, theme, cx))
+        } else if row == self.places.len() {
+            Some(self.title(theme, cx).into_any_element())
+        } else {
+            let index = row - self.places.len() - 1;
+            self.want(follow::page_at(index), cx);
+            let channels = self.followed.channels.as_ref();
+            match channels.and_then(|channels| channels.get(index)) {
+                Some(item) => {
+                    let item = item.clone();
+                    item.and_then(|item| self.channel(index, &item, false, theme, cx))
+                }
+                None => {
+                    let text = div().px_2().text_color(theme.text_muted);
+                    Some(text.child(self.followed.text()).into_any_element())
+                }
+            }
+        };
+        // The list gives a row the width of its contents, if the row has none.
+        let place = div().w_full().h(px(ROW)).px_2().children(content);
+        place.into_any_element()
+    }
+
+    fn want(&mut self, page: u32, cx: &mut Context<Self>) {
+        if !self.followed.asked.contains(&page) {
+            self.followed.asked.push(page);
+            cx.emit(WantFollowed(page));
+        }
+    }
+
+    /// The title of the channels that the user follows.
+    fn title(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let shape = match self.followed.open {
+            true => tools::OPENED,
+            false => tools::CLOSED,
+        };
+        let count = self.followed.channels.as_ref().map(Vec::len);
+        div()
+            .id("followed")
+            .debug_selector(|| "followed".into())
+            .size_full()
+            .px_2()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .cursor_pointer()
+            .text_size(px(11.0))
+            .text_color(theme.text_muted)
+            .hover(|style| style.text_color(theme.text))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_followed(cx)))
+            // The icon is in the place of the colors of the channels.
+            .child(
+                div()
+                    .ml(px(-3.0))
+                    .child(icon(shape, 12.0, theme.text_muted)),
+            )
+            .child(div().flex_1().child("Following"))
+            .children(count.map(|count| div().child(count.to_string())))
+    }
+
+    fn channel(
+        &self,
+        index: usize,
+        item: &Item,
+        own: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
         let slug = item.slug.clone()?;
+        let group = if own { "channel" } else { "followed" };
         let selected = self.selected.as_ref() == Some(&slug);
         let copies = self.sync.slug.as_ref() == Some(&slug);
         let title = SharedString::from(item.title.clone().unwrap_or_default());
         let channel = item.clone();
         let row = div()
-            .id(index)
+            .id((group, index))
             .size_full()
             .px_2()
             .flex()
@@ -180,13 +342,15 @@ impl Sidebar {
             .when(selected, |row| row.bg(theme.selected))
             .hover(|style| style.text_color(theme.text))
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenChannel(slug.clone()))))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |_, event: &MouseDownEvent, _, cx| {
-                    cx.emit(ChannelMenu(channel.clone(), event.position));
-                }),
-            )
-            .debug_selector(|| format!("channel-{index}"))
+            .when(own, |row| {
+                row.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |_, event: &MouseDownEvent, _, cx| {
+                        cx.emit(ChannelMenu(channel.clone(), event.position));
+                    }),
+                )
+            })
+            .debug_selector(|| format!("{group}-{index}"))
             .child(
                 div()
                     .flex_none()
@@ -207,25 +371,28 @@ impl Sidebar {
                     .flex_none()
                     .text_size(px(11.0))
                     .text_color(theme.text_muted)
-                    .debug_selector(|| format!("count-{index}"))
+                    .when(own, |count| {
+                        count.debug_selector(|| format!("count-{index}"))
+                    })
                     .child(item.count.to_string()),
             );
-        // The list gives a row the width of its contents, if the row has none.
-        let place = div().w_full().h(px(ROW)).px_2().child(row);
-        Some(place.into_any_element())
+        Some(row.into_any_element())
     }
 }
 
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(window);
-        let count = self.places.len();
+        let count = match self.channels {
+            Some(_) => self.places.len() + 1 + self.followed.rows(),
+            None => 0,
+        };
         let empty = self.channels.as_ref().is_some_and(Vec::is_empty);
         let list = uniform_list(
             "channels",
             count,
             cx.processor(move |this, rows: Range<usize>, _, cx| {
-                rows.filter_map(|row| this.row(row, &theme, cx))
+                rows.map(|row| this.row(row, &theme, cx))
                     .collect::<Vec<_>>()
             }),
         )

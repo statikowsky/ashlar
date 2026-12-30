@@ -4,11 +4,11 @@ Ideas for Ashlar, the most useful ones first. Nothing here is decided: ask the o
 
 ## 1. More of Are.na
 
-Ashlar shows the user's own channels, and other channels only from a link. This is what the API permits (version 3.0.0, read on 2026-12-30 from `https://api.are.na/v3/openapi`):
+Ashlar shows the user's own channels and the ones that they follow, and other channels only from a link. This is what the API permits (version 3.0.0, read on 2026-12-30 from `https://api.are.na/v3/openapi`):
 
 | Feature | API | Condition |
 | --- | --- | --- |
-| Channels, people and groups that the user follows | `GET /v3/users/{id}/following` | |
+| People and groups that the user follows | `GET /v3/users/{id}/following` | |
 | Follow or unfollow | Not in the API | Only on the website |
 | Feed | `GET /v3/me/feed` | Sign-in |
 | Notifications, and "mark as read" | `/v3/me/notifications` | Sign-in |
@@ -19,11 +19,10 @@ Ashlar shows the user's own channels, and other channels only from a link. This 
 
 A good order:
 
-1. The followed channels in the sidebar: the grid can already show them.
-2. The feed.
-3. Profiles: a click on a name shows the channels of that person.
-4. Comments, in the information of a block.
-5. The search in all of Are.na, only for a plan that has it. It must be separate from the local search, which sends no request.
+1. The feed.
+2. Profiles: a click on a name shows the channels of that person.
+3. Comments, in the information of a block.
+4. The search in all of Are.na, only for a plan that has it. It must be separate from the local search, which sends no request.
 
 Load these pages only while the user looks at them. The API forbids bulk downloads, so the offline copy stays only for the user's own channels.
 

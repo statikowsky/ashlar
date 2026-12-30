@@ -116,6 +116,14 @@ pub enum Event {
     /// The user's channels, the last changed one first.
     Channels(Vec<Item>),
     ChannelsFailed(Error),
+    /// A page of the channels that the user follows.
+    Following {
+        page: u32,
+        channels: Vec<Item>,
+        total: usize,
+    },
+    /// The page did not come.
+    FollowingFailed(u32),
     /// The offline copy.
     Sync(SyncState),
     /// The search in images: its options and its progress.

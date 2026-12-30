@@ -275,6 +275,15 @@ impl Client {
         self.page(&path, page, etag)
     }
 
+    /// The channels that a user follows, the last followed one first.
+    pub fn followed_by(&self, user: u64, page: u32, etag: Option<&str>) -> Result<Contents, Error> {
+        self.page(
+            &format!("/users/{user}/following?type=Channel&"),
+            page,
+            etag,
+        )
+    }
+
     pub fn block(&self, id: u64) -> Result<Block, Error> {
         let answer = self.get(&format!("/blocks/{id}"), None, self.token().as_deref())?;
         let json = serde_json::from_slice(&answer.body).map_err(bad_json)?;

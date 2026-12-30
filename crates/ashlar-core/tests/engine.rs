@@ -568,6 +568,15 @@ fn route(request: &Request) -> (u16, Vec<u8>) {
             .into(),
         );
     }
+    if let Some(query) = path.strip_prefix("/v3/users/7/following?type=Channel&per=50&page=") {
+        let page: usize = query.parse().unwrap();
+        let items: Vec<String> = ((page - 1) * 50..(page * 50).min(60))
+            .map(|id| format!(r#"{{"id":{id},"type":"Channel","slug":"f{id}","title":"F {id}"}}"#))
+            .collect();
+        let items = items.join(",");
+        let answer = format!(r#"{{"data":[{items}],"meta":{{"total_count":60}}}}"#);
+        return (200, answer.into());
+    }
     if let Some(query) = path.strip_prefix("/v3/channels/dates/contents?") {
         return (200, dated_page(query).into());
     }
@@ -692,6 +701,40 @@ fn a_sign_in_gives_the_account_and_all_channels() {
     assert_eq!((&*name, token.as_deref()), ("Ana", Some(TOKEN)));
     wait_for_channels(&events, 120);
     assert_eq!(server.requests("/users/7/").len(), 3);
+}
+
+#[test]
+fn the_followed_channels_come_only_page_by_page() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = signed_in(&server, dir.path());
+    let page = |events: &Receiver<Event>| {
+        wait(events, |event| match event {
+            Event::Following {
+                page,
+                channels,
+                total,
+            } => Some((page, channels.len(), channels[0].id, total)),
+            _ => None,
+        })
+    };
+    // The app did not ask for them, so there is no request.
+    assert_eq!(server.requests("/following").len(), 0);
+    engine.find_following(1);
+    assert_eq!(page(&events), (1, 50, 0, 60));
+    engine.find_following(2);
+    assert_eq!(page(&events), (2, 10, 50, 60));
+    // The next time, the local page is here at once, and it is still correct.
+    engine.find_following(1);
+    assert_eq!(page(&events), (1, 50, 0, 60));
+    assert!(engine.shows_following());
+    engine.sign_out();
+    wait(&events, |event| {
+        matches!(event, Event::SignedOut).then_some(())
+    });
+    engine.find_following(1);
+    let failed = |event| matches!(event, Event::FollowingFailed(1)).then_some(());
+    wait(&events, failed);
+    assert_eq!(server.requests("/following").len(), 3);
 }
 
 #[test]

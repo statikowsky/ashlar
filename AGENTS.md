@@ -77,6 +77,11 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - `updated_at` in the API is the time when a connection changed, and not its block. Do not show it as "last changed".
 - The filter button is the search with one channel selected (`FilterChannel`). It shows only for the user's own channels, because the search has no others.
 
+## Rules for the other parts of Are.na
+- These pages come only while the user looks at them: no list in the background, and no offline copy. The terms of Are.na forbid bulk downloads.
+- `follow.rs` in the core has the channels that the user follows. The sidebar asks for a page when its rows are on the screen (`WantFollowed`), one time until a refresh. `Sidebar::channels` has only the user's own channels, because many parts use it to find out what the user can change.
+- The API cannot follow or unfollow.
+
 ## Rules for the block view
 - `browser.rs` says in each frame which block is open (`prepare_block`), and `viewer.rs` loads and draws it. The grid follows the open block, so its pages and small images load as usual.
 - `look.rs` is only math: the place of the image, its size and its movement.

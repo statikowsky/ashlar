@@ -12,6 +12,7 @@ pub mod connect;
 pub mod describe;
 pub mod engine;
 pub mod film;
+pub mod follow;
 pub mod grid;
 pub mod links;
 pub mod model;

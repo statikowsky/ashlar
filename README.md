@@ -30,6 +30,8 @@ The buttons are above the sidebar: hide the sidebar, a new channel, the order of
 
 The channels have three orders: last changed first, by name, or most blocks first. Ashlar keeps your choice.
 
+Below your channels are the channels that you follow, the last followed one first. A click on `Following` hides or shows them. Ashlar gets their list only when it is on the screen, and it makes no offline copy of these channels. Are.na does not permit apps to follow or unfollow: do that on the website.
+
 The button above the grid changes the order of the blocks: the order of the channel, newest first, or oldest first. The time is when somebody connected the block to this channel. Each channel keeps its own order, and nothing changes on Are.na. A new order needs the network, except for a channel that is complete on your computer.
 
 ## Blocks

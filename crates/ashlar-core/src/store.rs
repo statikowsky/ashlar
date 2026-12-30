@@ -80,6 +80,8 @@ const FULL_CHECK: u64 = 7 * 24 * 60 * 60;
 /// The list of the user's channels has pages like a channel. A slug cannot
 /// contain "@".
 pub const MY_CHANNELS: &str = "@channels";
+/// The list of the channels that the user follows.
+pub const FOLLOWING: &str = "@following";
 
 /// The name of the setting for the blocks of a channel, before its slug.
 const BLOCK_ORDER: &str = "block order ";
@@ -749,6 +751,22 @@ impl Store {
             "REPLACE INTO settings (name) VALUES ('silent')"
         } else {
             "DELETE FROM settings WHERE name = 'silent'"
+        })
+    }
+
+    /// True when the sidebar shows the channels that the user follows.
+    pub fn shows_following(&self) -> Result<bool> {
+        self.setting("no following").map(|hidden| !hidden)
+    }
+
+    pub fn set_following(&self, session: u64, on: bool) -> Result<()> {
+        let Some(db) = self.db_in(session) else {
+            return Ok(());
+        };
+        db.execute_batch(if on {
+            "DELETE FROM settings WHERE name = 'no following'"
+        } else {
+            "REPLACE INTO settings (name) VALUES ('no following')"
         })
     }
 

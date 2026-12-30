@@ -43,7 +43,7 @@ use crate::place;
 use crate::scrollbar::Scrollbar;
 use crate::secrets;
 use crate::settings::{Mark, Settings};
-use crate::sidebar::{self, ChannelMenu, OpenChannel, Sidebar};
+use crate::sidebar::{self, ChannelMenu, OpenChannel, ShowFollowed, Sidebar, WantFollowed};
 use crate::slider::{Slide, Slider};
 use crate::system;
 use crate::theme::Theme;
@@ -486,7 +486,16 @@ impl Browser {
     fn signed_in(&mut self, account: Account, cx: &mut Context<Self>) {
         self.guest = false;
         if self.sidebar.is_none() {
-            let sidebar = cx.new(|_| Sidebar::new(account, self.channel_order));
+            let shows_followed = self.engine.shows_following();
+            let sidebar = cx.new(|_| Sidebar::new(account, self.channel_order, shows_followed));
+            cx.subscribe(&sidebar, |this, _, WantFollowed(page), _| {
+                this.engine.find_following(*page);
+            })
+            .detach();
+            cx.subscribe(&sidebar, |this, _, ShowFollowed(on), _| {
+                this.engine.show_following(*on);
+            })
+            .detach();
             cx.subscribe(&sidebar, |this, _, OpenChannel(slug), cx| {
                 this.open(slug.clone(), cx);
             })
@@ -657,6 +666,22 @@ impl Browser {
             Event::Channels(channels) => {
                 self.set_channels(channels, cx);
                 self.ask_search(false, cx);
+            }
+            Event::Following {
+                page,
+                channels,
+                total,
+            } => {
+                if let Some(sidebar) = &self.sidebar {
+                    sidebar.update(cx, |sidebar, cx| {
+                        sidebar.put_followed(page, channels, total, cx);
+                    });
+                }
+            }
+            Event::FollowingFailed(_) => {
+                if let Some(sidebar) = &self.sidebar {
+                    sidebar.update(cx, |sidebar, cx| sidebar.followed_failed(cx));
+                }
             }
             Event::Refreshed(slug) => {
                 if self.slug.as_ref() == Some(&slug) {
@@ -1571,7 +1596,12 @@ impl Browser {
             self.close_palette(window, cx);
         }
         let commands = self.commands(cx);
-        let channels = self.my_channels(cx);
+        let mut channels = self.my_channels(cx);
+        if let Some(sidebar) = &self.sidebar {
+            let own: Vec<u64> = channels.iter().map(|channel| channel.id).collect();
+            let followed = sidebar.read(cx).followed();
+            channels.extend(followed.filter(|it| !own.contains(&it.id)).cloned());
+        }
         let palette = cx.new(|cx| Palette::new(commands, &channels, cx));
         self.show_palette(palette, false, window, cx);
     }
@@ -1681,6 +1711,9 @@ impl Browser {
         self.channel.mark_stale();
         self.thumbs.retry();
         self.engine.refresh_channels();
+        if let Some(sidebar) = &self.sidebar {
+            sidebar.update(cx, |sidebar, cx| sidebar.refresh_followed(cx));
+        }
         self.message = None;
         self.asked = None;
         self.ask_search(false, cx);
@@ -2824,6 +2857,48 @@ mod tests {
             assert!(tools.right() < total.left(), "{width}");
             assert!(last.right() <= px(width as f32), "{width}");
         }
+    }
+
+    #[gpui::test]
+    fn the_sidebar_has_the_followed_channels(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        sign_in(&browser, cx);
+        // The followed channels are below the user's own ones.
+        assert!(cx.debug_bounds("followed").is_none());
+        give(&browser, Event::Channels((0..3).map(channel).collect()), cx);
+        let own = browser.read_with(cx, |b, cx| b.my_channels(cx).len());
+        let give_followed = |cx: &mut VisualTestContext| {
+            let channels = (500..503).map(channel).collect();
+            let event = Event::Following {
+                page: 1,
+                channels,
+                total: 3,
+            };
+            give(&browser, event, cx);
+        };
+        give_followed(cx);
+        assert!(cx.debug_bounds("followed-2").is_some());
+        assert!(cx.debug_bounds("followed-3").is_none());
+        press("followed-1", cx);
+        assert_eq!(slug(&browser, cx).as_deref(), Some("c501"));
+        // It is not a channel of the user, so nothing can change in it.
+        browser.read_with(cx, |b, cx| {
+            assert_eq!(b.my_channels(cx).len(), own);
+            assert!(b.own_channel(cx).is_none());
+        });
+        cx.simulate_keystrokes("secondary-shift-p");
+        cx.run_until_parked();
+        cx.simulate_input("channel 502");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(slug(&browser, cx).as_deref(), Some("c502"));
+        // The group closes, and stays closed.
+        press("followed", cx);
+        assert!(cx.debug_bounds("followed-0").is_none());
+        give_followed(cx);
+        assert!(cx.debug_bounds("followed-0").is_none());
+        press("followed", cx);
+        assert!(cx.debug_bounds("followed-0").is_some());
     }
 
     #[gpui::test]

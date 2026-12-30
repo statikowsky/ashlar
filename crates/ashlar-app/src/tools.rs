@@ -34,6 +34,9 @@ pub const FILTER: &str = icon!(r#"<path d="M1.5 4h13M4 8h8M6.5 12h3"/>"#);
 pub const CLOSE: &str = icon!(r#"<path d="M4 4l8 8M12 4l-8 8"/>"#);
 pub const PICTURE: &str =
     icon!(r#"<rect x="2" y="3" width="12" height="10"/><path d="M2 11l4-4 3 3 2-2 3 3"/>"#);
+/// A group that is open, and one that is closed.
+pub const OPENED: &str = icon!(r#"<path d="M4 6l4 4 4-4"/>"#);
+pub const CLOSED: &str = icon!(r#"<path d="M6 4l4 4-4 4"/>"#);
 pub const ADD: &str = icon!(r#"<path d="M8 2.5v11M2.5 8h11"/>"#);
 pub const ORDER: &str = icon!(r#"<path d="M5 13.5v-11M2 5.5l3-3 3 3M11 2.5v11M8 10.5l3 3 3-3"/>"#);
 /// The commands. Only a Mac has the key ⌘.
