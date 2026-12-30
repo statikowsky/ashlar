@@ -722,6 +722,8 @@ impl Browser {
 mod tests {
     use super::super::tests::*;
     use super::*;
+    use crate::browser::OpenSearch;
+    use crate::field;
     use ashlar_core::{Event, Kind, Linking, Visibility};
     use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 
@@ -917,6 +919,43 @@ mod tests {
         link(&browser, Linking::Done, cx);
         assert_eq!(way(&browser, cx), (vec![], 0));
         assert!(cx.debug_bounds("batch").is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn a_key_closes_the_window(cx: &mut TestAppContext) {
+        let (browser, cx) = grid(cx);
+        click_with_shift("block-0", cx);
+        click_with_shift("block-3", cx);
+        connect(&browser, Choice::Channel(channel(5)), cx);
+        // The first time, the app only says what is not on Are.na.
+        cx.simulate_keystrokes("cmd-w");
+        assert!(note(&browser, cx).starts_with("4 changes did not go"));
+        assert_eq!(cx.windows().len(), 1);
+        cx.simulate_keystrokes("cmd-w");
+        assert_eq!(cx.windows().len(), 0);
+    }
+
+    #[gpui::test]
+    fn the_menu_edit_works_in_the_grid_and_in_a_field(cx: &mut TestAppContext) {
+        let (browser, cx) = grid(cx);
+        cx.dispatch_action(field::SelectAll);
+        assert_eq!(selected(&browser, cx).len(), 7);
+        connect(&browser, Choice::Channel(channel(5)), cx);
+        let before = count(&browser, 5, cx);
+        cx.dispatch_action(field::Undo);
+        assert_eq!(count(&browser, 5, cx), before - 7);
+        // Now the text gets them, and not the blocks.
+        cx.dispatch_action(OpenSearch);
+        cx.simulate_input("red gate");
+        cx.dispatch_action(field::SelectAll);
+        cx.dispatch_action(field::Cut);
+        assert!(selected(&browser, cx).is_empty());
+        let text = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(text.as_deref(), Some("red gate"));
+        cx.dispatch_action(field::Undo);
+        let text = browser.read_with(cx, |b, cx| b.field.read(cx).text().to_string());
+        assert_eq!(text, "red gate");
     }
 
     #[gpui::test]

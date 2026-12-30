@@ -17,6 +17,7 @@ use crate::browser::{
     button,
 };
 use crate::theme::Theme;
+use crate::version;
 
 /// What the page shows.
 pub struct Settings<'a> {
@@ -227,6 +228,11 @@ impl Settings<'_> {
                     .child(data)
                     .child(note(folder, theme))
                     .child(note("A sign-out deletes all local data.", theme)),
+            )
+            .child(
+                section("Version", theme)
+                    .child(format!("Ashlar {}", version::NUMBER))
+                    .child(note(version::details(), theme)),
             );
         div()
             .id("settings")

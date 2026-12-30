@@ -40,8 +40,9 @@ use gpui::{
 
 use crate::adder::Adder;
 use crate::cell::{self, Sides};
-use crate::field::{Changed, Field};
+use crate::field::{self, Changed, Field};
 use crate::look::Rect;
+use crate::menus::{CloseWindow, Minimize, ToggleFullScreen, ZoomWindow};
 use crate::palette::{self, Choice, Palette};
 use crate::place;
 use crate::scrollbar::Scrollbar;
@@ -2681,6 +2682,24 @@ impl Render for Browser {
             .on_action(cx.listener(Self::select_block))
             .on_action(cx.listener(Self::quit))
             .on_action(cx.listener(Self::select_all))
+            // The lines of the menu "Edit". A field takes them first.
+            .on_action(cx.listener(|this, _: &field::Undo, window, cx| {
+                this.undo(&Undo, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &field::Copy, window, cx| {
+                this.copy_image(&CopyImage, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &field::SelectAll, window, cx| {
+                this.select_all(&SelectAll, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
+                if this.can_quit(cx) {
+                    window.remove_window();
+                }
+            }))
+            .on_action(|_: &Minimize, window, _| window.minimize_window())
+            .on_action(|_: &ZoomWindow, window, _| window.zoom_window())
+            .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
             .on_action(cx.listener(Self::remove_block))
             .on_action(cx.listener(Self::edit_block))
             .on_action(cx.listener(Self::new_text))

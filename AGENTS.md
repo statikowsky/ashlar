@@ -7,7 +7,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - `crates/ashlar-media`: the player for videos and sound files. It uses AVFoundation on macOS and Media Foundation on Windows, and has no UI code. On macOS, `web.rs` plays WebM files and the pages of YouTube and Vimeo in the web view of the system.
 - `crates/ashlar-vision`: finds similar images and the words in images, with the Vision framework of macOS, and runs an AI model with Core ML. On Windows it does nothing.
 - `model/make.py`: makes the files of the AI model from the model of Google. The app does not need it.
-- `crates/ashlar-app`: the GPUI interface. `browser.rs` is the main view, `browser/search.rs` is the search in it, `browser/connect.rs` connects blocks to channels, `picker.rs` is the panel for that, `browser/add.rs` adds new blocks, `adder.rs` is the panel for that, `browser/order.rs` moves blocks in their channel, `browser/revise.rs` makes, changes and deletes channels, and changes blocks, `form.rs` is the panel with the fields for that, `browser/care.rs` shows the check of the local data in the settings, `browser/news.rs` shows the feed and the notifications, `browser/talk.rs` is the part with the comments, `browser/explore.rs` is the search in all of Are.na, `browser/select.rs` changes many blocks in one step, `browser/activity.rs` is the panel with the last requests, `browser/menu.rs` has the menus, the copy of an image and the notes, `tools.rs` has the buttons with an icon and the notes with their keys, `place.rs` puts the window at its last place, `viewer.rs` is one block in the full window, and `player.rs` is its player.
+- `crates/ashlar-app`: the GPUI interface. `browser.rs` is the main view, `browser/search.rs` is the search in it, `browser/connect.rs` connects blocks to channels, `picker.rs` is the panel for that, `browser/add.rs` adds new blocks, `adder.rs` is the panel for that, `browser/order.rs` moves blocks in their channel, `browser/revise.rs` makes, changes and deletes channels, and changes blocks, `form.rs` is the panel with the fields for that, `browser/care.rs` shows the check of the local data in the settings, `browser/news.rs` shows the feed and the notifications, `browser/talk.rs` is the part with the comments, `browser/explore.rs` is the search in all of Are.na, `browser/select.rs` changes many blocks in one step, `browser/activity.rs` is the panel with the last requests, `browser/menu.rs` has the menus, the copy of an image and the notes, `menus.rs` has the menus of the system and the keys for the window, `version.rs` says which build this is, `tools.rs` has the buttons with an icon and the notes with their keys, `place.rs` puts the window at its last place, `viewer.rs` is one block in the full window, and `player.rs` is its player.
 
 ## How data moves
 1. Each frame, `Browser` tells the `Engine` which pages and images it wants, the most important ones first. The new list replaces the old one, so work that scrolled away stops.
@@ -154,6 +154,8 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 
 ## Rules for keys
 - The scroll keys have the context `Grid`, the keys of an open block have `Block`, the keys of the palette have `Palette`, the panel for the channels has `Palette` and `Picker`, a panel with fields has `Palette` and `Form`, and the keys between the results have `Results`. While the field of the search has the keys, the context is `Search`, and not `Grid`. A key without a modifier must have a context, or the palette cannot receive it as text. While a note offers `Undo`, the root has the context `Undo`: then ⌘Z also works in a field.
+- The lines of the menu `Edit` are actions of `field.rs`. A field takes them first; in the grid, the browser does the same for blocks. Give a new line of this type to both.
+- macOS adds lines to the menus with the names `Edit` and `Window`. Do not change these names.
 - `tools::key_for` reads the name of a key from `shortcuts` in `main.rs`. Do not write a key into a text by hand.
 - The icons are our own drawings in `tools.rs`. Do not copy the symbols of Apple: their license does not permit them on Windows.
 
@@ -175,6 +177,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - The Windows checks run on the owner's Windows PC, not on GitHub. The GitHub workflow starts only by hand: ask the owner before you start it.
 - On the Mac, `cargo clippy -p ashlar-media --all-targets --target x86_64-pc-windows-msvc -- -D warnings` checks the Windows code of the player, but does not run it.
 - Say it in the report if Windows did not check a change.
+- `bundle.sh` gives the app its build number, which is the number of commits. `cargo` alone makes "a build for development".
 
 ## Dependencies
 - `gpui` and `gpui_platform` have an exact version, because GPUI is not at 1.0.

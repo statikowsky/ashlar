@@ -1,4 +1,5 @@
-//! What gpui does not give: a setting of the system, and its memory.
+//! What gpui does not give: a setting of the system, its memory, and its
+//! window with the version of an app.
 
 /// The memory of old images is free, but macOS keeps it for the app: after a
 /// long scroll that is 150 MB and more. This gives it back. It needs some
@@ -52,3 +53,67 @@ pub fn reduces_motion() -> bool {
 pub fn reduces_motion() -> bool {
     false
 }
+
+/// macOS puts a line for the full screen into the menu "View" when it finds
+/// none with its own action. Ashlar has its own line, so this stops that. Call
+/// it before the app starts.
+#[cfg(target_os = "macos")]
+pub fn keep_menus() {
+    use objc2::rc::autoreleasepool;
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2::{class, msg_send};
+    // SAFETY: these are plain calls of Foundation with the types given here.
+    // The registered values are only in memory, and only for this app.
+    autoreleasepool(|_| unsafe {
+        let name: *mut AnyObject = msg_send![
+            class!(NSString),
+            stringWithUTF8String: c"NSFullScreenMenuItemEverywhere".as_ptr()
+        ];
+        let off: *mut AnyObject = msg_send![class!(NSNumber), numberWithBool: Bool::NO];
+        let values: *mut AnyObject =
+            msg_send![class!(NSDictionary), dictionaryWithObject: off, forKey: name];
+        let defaults: *mut AnyObject = msg_send![class!(NSUserDefaults), standardUserDefaults];
+        let () = msg_send![defaults, registerDefaults: values];
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn keep_menus() {}
+
+/// The window that each app on a Mac has for its version. The name and the
+/// icon come from the app.
+#[cfg(target_os = "macos")]
+pub fn show_about() {
+    use std::ffi::CString;
+
+    use objc2::rc::autoreleasepool;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+
+    use crate::version;
+
+    let texts = [
+        ("ApplicationName", "Ashlar".to_owned()),
+        ("ApplicationVersion", version::NUMBER.to_owned()),
+        ("Version", version::details()),
+    ];
+    // SAFETY: gpui made the shared application, and this runs on its thread.
+    // Each text lives until the end of the call that reads it, and the three
+    // names are what the panel accepts, all with a string.
+    autoreleasepool(|_| unsafe {
+        let options: *mut AnyObject = msg_send![class!(NSMutableDictionary), dictionary];
+        let string = |text: &str| -> *mut AnyObject {
+            let text = CString::new(text).unwrap_or_default();
+            msg_send![class!(NSString), stringWithUTF8String: text.as_ptr()]
+        };
+        for (name, text) in &texts {
+            let () = msg_send![options, setObject: string(text), forKey: string(name)];
+        }
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let () = msg_send![app, orderFrontStandardAboutPanelWithOptions: options];
+    });
+}
+
+/// The settings show the version on all systems.
+#[cfg(not(target_os = "macos"))]
+pub fn show_about() {}

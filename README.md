@@ -17,6 +17,10 @@ The argument is a channel link or a slug. Without one, Ashlar opens the last cha
 
 The window opens at its last place and with its last size. If its screen is not there now, it opens in the middle of the main screen. After full screen, it opens as a normal window.
 
+On a Mac, Ashlar has the usual menus and keys: ⌘W closes the window and quits, ⌘M puts it into the Dock, ⌘H hides it, and ⌃⌘F fills the screen. `Help > Commands and Keys…` shows all keys.
+
+`Ashlar > About Ashlar`, and the end of the settings, show the version with the number of the build and its day. A plus there means that the build has changes without a commit.
+
 ## Sign in
 
 Click `Sign in`, create a [personal access token](https://www.are.na/settings/personal-access-tokens) with the permission `write`, copy it, and press ⌘V. The permission `read` is sufficient if you do not want to change your channels. Ashlar keeps the token in the macOS Keychain or in the Windows Credential Manager. Without a sign-in, you can open public channels.

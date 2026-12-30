@@ -16,6 +16,12 @@ if [ "$profile" = install ]; then
     app=$target/install/Ashlar.app
     installed=/Applications/Ashlar.app
 fi
+# A plus says that the build has changes without a commit.
+number=$(git rev-list --count HEAD)
+changed=$(git status --porcelain -- crates Cargo.lock | grep -q . && echo + || true)
+export ASHLAR_BUILD="$number ($(git rev-parse --short HEAD)$changed)"
+ASHLAR_DAY=$(LC_ALL=C date '+%-d %b %Y')
+export ASHLAR_DAY
 cargo build --profile "$profile" -p ashlar-app
 program=$target/$profile/ashlar
 version=$(cargo pkgid -p ashlar-app | sed 's/.*[#@]//')
@@ -54,7 +60,7 @@ cat >"$contents/Info.plist" <<PLIST
     <key>CFBundleExecutable</key><string>ashlar</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$version</string>
-    <key>CFBundleVersion</key><string>$version</string>
+    <key>CFBundleVersion</key><string>$number</string>
     <key>CFBundleIconFile</key><string>Ashlar</string>
     <key>CFBundleIconName</key><string>Ashlar</string>
     <key>LSMinimumSystemVersion</key><string>$oldest</string>

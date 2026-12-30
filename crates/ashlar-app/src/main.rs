@@ -13,6 +13,7 @@ mod form;
 mod ghost;
 mod look;
 mod measure;
+mod menus;
 mod palette;
 mod picker;
 mod place;
@@ -27,6 +28,7 @@ mod system;
 mod theme;
 mod thumbs;
 mod tools;
+mod version;
 mod viewer;
 mod zoom;
 
@@ -35,21 +37,19 @@ use std::process;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ashlar_core::{BlockOrder, ChannelOrder, Config, Engine, Event, links, page};
+use ashlar_core::{Config, Engine, Event, links, page};
 use gpui::{
     Action, App, AppContext as _, ClipboardItem, ExternalPaths, Focusable as _, Image, ImageFormat,
-    KeyBinding, Keystroke, Menu, MenuItem, MouseButton, Pixels, Point, TitlebarOptions,
-    WindowOptions, point, px, size,
+    KeyBinding, Keystroke, MouseButton, Pixels, Point, TitlebarOptions, WindowOptions, point, px,
+    size,
 };
 
 use crate::browser::{
-    Back, Bottom, Browser, Connect, CopyImage, DeleteChannel, EditBlock, EditChannel,
-    FilterChannel, JumpBack, JumpForward, MoreLikeThis, MoveToBottom, MoveToTop, NewChannel,
-    NewText, NextBlock, OpenFeed, OpenNotices, OpenPalette, OpenSearch, OpenSettings, OrderBlocks,
-    OrderChannels, PageDown, PageUp, Paste, PlayOrScroll, PreviousBlock, Quit, Refresh,
-    RemoveBlock, SearchArena, SelectAll, SelectBlock, ShowDataFolder, SignIn, SignOut,
-    ToggleComments, ToggleInfo, TogglePlay, ToggleSidebar, ToggleSound, ToggleSync, Top, Undo,
-    ZoomIn, ZoomOut, ZoomReset, order_blocks, order_channels,
+    Back, Bottom, Browser, Connect, CopyImage, EditBlock, FilterChannel, JumpBack, JumpForward,
+    MoreLikeThis, NewChannel, NewText, NextBlock, OpenPalette, OpenSearch, OpenSettings, PageDown,
+    PageUp, Paste, PlayOrScroll, PreviousBlock, Quit, Refresh, RemoveBlock, SearchArena, SelectAll,
+    SelectBlock, SignIn, ToggleComments, ToggleInfo, ToggleSidebar, ToggleSound, Top, Undo, ZoomIn,
+    ZoomOut, ZoomReset,
 };
 
 use measure::Step;
@@ -286,6 +286,7 @@ fn main() {
         eprintln!("ashlar: {error}");
         process::exit(1);
     });
+    system::keep_menus();
     gpui_platform::application().run(move |cx: &mut App| {
         commands(cx);
         if options.ghost {
@@ -326,71 +327,8 @@ fn commands(cx: &mut App) {
     })
     .detach();
     cx.bind_keys(shortcuts());
-    cx.set_menus([
-        Menu::new("Ashlar").items([
-            MenuItem::action("Settings…", OpenSettings),
-            MenuItem::action("Turn the Offline Copy On or Off", ToggleSync),
-            MenuItem::action("Show the Data Folder", ShowDataFolder),
-            MenuItem::separator(),
-            MenuItem::action("Sign In…", SignIn),
-            MenuItem::action("Sign Out", SignOut),
-            MenuItem::separator(),
-            MenuItem::action("Quit Ashlar", Quit),
-        ]),
-        Menu::new("Channel").items([
-            MenuItem::action("New Channel…", NewChannel),
-            MenuItem::action("Edit This Channel…", EditChannel),
-            MenuItem::action("Delete This Channel…", DeleteChannel),
-            MenuItem::separator(),
-            MenuItem::action("New Text…", NewText),
-            MenuItem::action("Paste a Block, or Open the Copied Link", Paste),
-            MenuItem::action("Back", Back),
-            MenuItem::action("Refresh", Refresh),
-            MenuItem::separator(),
-            MenuItem::action("Search in Your Channels…", OpenSearch),
-            MenuItem::action("Filter This Channel…", FilterChannel),
-            MenuItem::action("Search in All of Are.na…", SearchArena),
-            MenuItem::action("More Like This Image", MoreLikeThis),
-            MenuItem::action("Select the Block", SelectBlock),
-            MenuItem::action("Select All Blocks", SelectAll),
-            MenuItem::action("Connect to a Channel…", Connect),
-            MenuItem::action("Edit the Block…", EditBlock),
-            MenuItem::action("Remove the Block from the Channel", RemoveBlock),
-            MenuItem::action("Move the Block to the Top", MoveToTop),
-            MenuItem::action("Move the Block to the Bottom", MoveToBottom),
-            MenuItem::action("Undo the Last Change", Undo),
-            MenuItem::action("Copy the Image", CopyImage),
-        ]),
-        Menu::new("View").items([
-            MenuItem::action("Commands…", OpenPalette),
-            MenuItem::action("Feed", OpenFeed),
-            MenuItem::action("Notifications", OpenNotices),
-            MenuItem::action("Show or Hide the Sidebar", ToggleSidebar),
-            MenuItem::submenu(
-                Menu::new("Order of the Blocks").items(
-                    BlockOrder::ALL
-                        .map(|order| MenuItem::action(order_blocks(order), OrderBlocks(order))),
-                ),
-            ),
-            MenuItem::submenu(
-                Menu::new("Order of the Channels")
-                    .items(ChannelOrder::ALL.map(|order| {
-                        MenuItem::action(order_channels(order), OrderChannels(order))
-                    })),
-            ),
-            MenuItem::separator(),
-            MenuItem::action("Larger Blocks", ZoomIn),
-            MenuItem::action("Smaller Blocks", ZoomOut),
-            MenuItem::action("Default Block Size", ZoomReset),
-            MenuItem::action("Play or Stop the Images in the Grid", TogglePlay),
-            MenuItem::separator(),
-            MenuItem::action("Next Block", NextBlock),
-            MenuItem::action("Previous Block", PreviousBlock),
-            MenuItem::action("Show or Hide the Information", ToggleInfo),
-            MenuItem::action("Play or Pause", PlayOrScroll),
-            MenuItem::action("Sound On or Off", ToggleSound),
-        ]),
-    ]);
+    cx.bind_keys(menus::keys());
+    menus::listen(cx);
 }
 
 /// The system shortcuts for text.
