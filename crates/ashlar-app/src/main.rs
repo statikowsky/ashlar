@@ -602,6 +602,11 @@ fn open_window(
         window
             .observe_window_appearance(|window, _| window.refresh())
             .detach();
+        let of_window = browser.downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
+            let can_quit = of_window.update(cx, |browser, cx| browser.can_quit(cx));
+            can_quit.unwrap_or(true)
+        });
         browser.update(cx, |browser, cx| {
             if !is_fixed {
                 browser.watch_place(window, cx);

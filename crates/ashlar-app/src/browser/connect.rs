@@ -926,7 +926,7 @@ impl Browser {
         result: Result<(), Refusal>,
         cx: &mut Context<Self>,
     ) {
-        if self.waits_for_limit(number, !back, result.as_ref().err(), cx) {
+        if self.waits_for_limit(number, result.as_ref().err(), cx) {
             return;
         }
         match result {
@@ -1015,15 +1015,14 @@ impl Browser {
     fn waits_for_limit(
         &mut self,
         number: u64,
-        there: bool,
         refusal: Option<&Refusal>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.batch.land(number) {
+        let Some(job) = self.batch.land(number) else {
             return false;
-        }
+        };
         if let Some(Refusal::Limit(wait)) = refusal {
-            self.batch.put_back(number, there);
+            self.batch.put_back(job);
             self.wait_for_limit(*wait, cx);
             return true;
         }
@@ -1224,7 +1223,7 @@ impl Browser {
             Linking::Failed(refusal) => Some(refusal),
             _ => None,
         };
-        if self.waits_for_limit(number, true, refusal, cx) {
+        if self.waits_for_limit(number, refusal, cx) {
             return;
         }
         let Some(made) = self.links.find(number) else {
@@ -1285,7 +1284,7 @@ impl Browser {
         result: Result<(), Refusal>,
         cx: &mut Context<Self>,
     ) {
-        if self.waits_for_limit(number, false, result.as_ref().err(), cx) {
+        if self.waits_for_limit(number, result.as_ref().err(), cx) {
             return;
         }
         let Some(made) = self.links.find(number) else {

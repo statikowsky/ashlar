@@ -69,7 +69,8 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - `Revisions::correct` keeps new names and hides deleted channels, because the list of the server is late.
 - Never send a change that the user did not make in this moment: no retry in the background, and no change from before a sign-out.
 - A change of many blocks (`browser/select.rs`) has its own queue in the UI, `Batch`, with two changes on their way at the same time. The engine must not have all of them: "Stop", an undo and a sign-out take back the ones that did not go. `Made::is_many` says that a change belongs there.
-- `Refusal::Limit` puts a change back into the queue. It is no failure, and the user sees the wait. Without a connection or a permission, the full queue fails, and only the user can send it again.
+- `Refusal::Limit` puts a change back into the queue, at its old place (`Job::turn`): the order of the changes is the order of the blocks in the channel. It is no failure, and the user sees the wait. Without a connection or a permission, the full queue fails, and only the user can send it again.
+- The app asks one time before it quits with a full queue (`Browser::can_quit`), also for the close button of the window.
 - An undo of many changes starts with the last one. Then each block finds the ones above it, in the grid and on the server.
 - `Links` in `browser/connect.rs` has what the user sees (`there`) and what the server said (`on_server`). The number of blocks of a channel in the sidebar is the number of the server plus this difference.
 - Writes have their own limit, separate from the reads (`Budget`).

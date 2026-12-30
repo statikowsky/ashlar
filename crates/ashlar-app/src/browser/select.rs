@@ -44,9 +44,11 @@ pub(super) struct Selection {
 
 /// A change in the queue: its number, and if the item is there after it.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Job {
+pub(super) struct Job {
     number: u64,
     there: bool,
+    /// The place in the order of the changes.
+    turn: u64,
 }
 
 /// The changes of many blocks that the server does not have now.
@@ -54,7 +56,8 @@ struct Job {
 pub(super) struct Batch {
     queue: VecDeque<Job>,
     /// These wait for their answer.
-    flight: Vec<u64>,
+    flight: Vec<Job>,
+    turns: u64,
     /// The blocks for a new channel, which comes with the answer to the change
     /// with this number.
     later: HashMap<u64, Vec<Arc<Item>>>,
@@ -73,15 +76,17 @@ impl Batch {
         self.queue.len() + self.flight.len() + self.later.values().map(Vec::len).sum::<usize>()
     }
 
-    /// The answer to a change is here. False if it is not one of these.
-    pub(super) fn land(&mut self, number: u64) -> bool {
-        let place = self.flight.iter().position(|it| *it == number);
-        place.map(|place| self.flight.remove(place)).is_some()
+    /// The answer to a change is here. Nothing if it is not one of these.
+    pub(super) fn land(&mut self, number: u64) -> Option<Job> {
+        let place = self.flight.iter().position(|job| job.number == number)?;
+        Some(self.flight.remove(place))
     }
 
-    /// The change goes to the server again, before the other ones.
-    pub(super) fn put_back(&mut self, number: u64, there: bool) {
-        self.queue.push_front(Job { number, there });
+    /// The change goes to the server again, at its old place in the order: the
+    /// blocks must not change places in the channel.
+    pub(super) fn put_back(&mut self, job: Job) {
+        let place = self.queue.partition_point(|other| other.turn < job.turn);
+        self.queue.insert(place, job);
     }
 
     pub(super) fn was_there(&mut self) {
@@ -383,8 +388,16 @@ impl Browser {
     fn start(&mut self, numbers: &[u64], there: bool, cx: &mut Context<Self>) {
         self.links.no_failure(numbers);
         self.show_links(numbers, there, cx);
-        let jobs = numbers.iter().map(|&number| Job { number, there });
-        self.batch.queue.extend(jobs);
+        for &number in numbers {
+            self.batch.turns += 1;
+            let turn = self.batch.turns;
+            let job = Job {
+                number,
+                there,
+                turn,
+            };
+            self.batch.queue.push_back(job);
+        }
         self.pump(cx);
     }
 
@@ -393,7 +406,8 @@ impl Browser {
         while self.batch.flight.len() < AT_ONCE
             && let Some(&job) = self.batch.queue.front()
         {
-            let is_sent = self.batch.flight.contains(&job.number);
+            let mut flight = self.batch.flight.iter();
+            let is_sent = flight.any(|sent| sent.number == job.number);
             let made = self.links.find(job.number);
             let is_done = made.is_none_or(|made| {
                 // The user wants the opposite now, or the server has it.
@@ -403,7 +417,7 @@ impl Browser {
                 if let Some(wait) = self.engine.wait_to_write() {
                     return self.wait_for_limit(wait, cx);
                 }
-                self.batch.flight.push(job.number);
+                self.batch.flight.push(job);
                 self.dispatch(job.number, job.there);
             }
             self.batch.queue.pop_front();
@@ -441,12 +455,18 @@ impl Browser {
         .detach();
     }
 
+    pub(super) fn quit(&mut self, _: &Quit, _: &mut Window, cx: &mut Context<Self>) {
+        if self.can_quit(cx) {
+            cx.propagate();
+        }
+    }
+
     /// The changes in the queue are only here, so the app asks before it
     /// loses them.
-    pub(super) fn quit(&mut self, _: &Quit, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn can_quit(&mut self, cx: &mut Context<Self>) -> bool {
         let left = self.batch.left();
         if left == 0 || self.batch.warned {
-            return cx.propagate();
+            return true;
         }
         self.batch.warned = true;
         let key = key_for(&Quit, cx).unwrap_or_default();
@@ -457,6 +477,7 @@ impl Browser {
             Some(WARNING),
             cx,
         );
+        false
     }
 
     /// Takes back what did not go to the server.
@@ -742,15 +763,18 @@ mod tests {
     /// The blocks of the changes on their way, and the number of the others.
     fn way(browser: &Entity<Browser>, cx: &mut VisualTestContext) -> (Vec<u64>, usize) {
         browser.update(cx, |b, _| {
-            let flight = b.batch.flight.clone();
-            let id = |number: u64| b.links.find(number).unwrap().item.id;
-            (flight.into_iter().map(id).collect(), b.batch.queue.len())
+            let flight = b.batch.flight.clone().into_iter();
+            let mut id = |number: u64| b.links.find(number).unwrap().item.id;
+            (
+                flight.map(|job| id(job.number)).collect(),
+                b.batch.queue.len(),
+            )
         })
     }
 
     /// The server answers the oldest change on its way.
     fn link(browser: &Entity<Browser>, result: Linking, cx: &mut VisualTestContext) {
-        let number = browser.read_with(cx, |b, _| b.batch.flight[0]);
+        let number = browser.read_with(cx, |b, _| b.batch.flight[0].number);
         let channel = None;
         let event = Event::Linked {
             number,
@@ -830,9 +854,9 @@ mod tests {
         // The undo stops the ones that wait, and takes the other ones back.
         cx.simulate_keystrokes(&format!("{MAIN_KEY}-z"));
         assert_eq!(count(&browser, 5, cx), before);
-        let numbers = browser.read_with(cx, |b, _| b.batch.flight.clone());
+        let jobs = browser.read_with(cx, |b, _| b.batch.flight.clone());
         assert_eq!(way(&browser, cx).0, [103, 102]);
-        for number in numbers {
+        for Job { number, .. } in jobs {
             let (channel, result) = (None, Linking::Done);
             give(
                 &browser,
@@ -848,7 +872,7 @@ mod tests {
         let mut gone = Vec::new();
         while let Some(id) = way(&browser, cx).0.first().copied() {
             gone.push(id);
-            let number = browser.read_with(cx, |b, _| b.batch.flight[0]);
+            let number = browser.read_with(cx, |b, _| b.batch.flight[0].number);
             give(
                 &browser,
                 Event::Unlinked {
@@ -878,12 +902,12 @@ mod tests {
         assert!(cx.debug_bounds("batch").is_some());
         cx.executor().advance_clock(LOOK);
         cx.run_until_parked();
-        let (mut flight, left) = way(&browser, cx);
-        flight.sort_unstable();
-        assert_eq!((flight, left), (vec![102, 103], 2));
+        // The order of the blocks is the same one.
+        assert_eq!(way(&browser, cx), (vec![103, 102], 2));
         // They are only here, so the app does not quit at once.
         cx.dispatch_action(Quit);
         assert!(note(&browser, cx).starts_with("4 changes did not go"));
+        assert!(browser.update(cx, |b, cx| b.can_quit(cx)));
         // "Stop" takes the others back.
         press("stop-batch", cx);
         assert_eq!(way(&browser, cx).1, 0);
@@ -929,7 +953,7 @@ mod tests {
         // One block makes the channel, and the other ones wait for it.
         assert_eq!(way(&browser, cx), (vec![102], 0));
         assert_eq!(browser.read_with(cx, |b, _| b.batch.left()), 3);
-        let number = browser.read_with(cx, |b, _| b.batch.flight[0]);
+        let number = browser.read_with(cx, |b, _| b.batch.flight[0].number);
         let event = Event::Linked {
             number,
             channel: Some(channel(90)),
@@ -959,7 +983,7 @@ mod tests {
             press("select-remove", cx);
             assert_eq!(ids(&browser, cx), [100, 103, 105, 106]);
             for _ in 0..if answers { 3 } else { 0 } {
-                let number = browser.read_with(cx, |b, _| b.batch.flight[0]);
+                let number = browser.read_with(cx, |b, _| b.batch.flight[0].number);
                 give(
                     &browser,
                     Event::Unlinked {
@@ -974,7 +998,7 @@ mod tests {
             assert_eq!(ids(&browser, cx), all);
             assert_eq!(note(&browser, cx), "Put back 3 blocks");
             while !way(&browser, cx).0.is_empty() {
-                let number = browser.read_with(cx, |b, _| b.batch.flight[0]);
+                let number = browser.read_with(cx, |b, _| b.batch.flight[0].number);
                 let made = browser.update(cx, |b, _| b.links.find(number).unwrap().there);
                 match answers || made {
                     true => link(&browser, Linking::Done, cx),
@@ -1007,7 +1031,7 @@ mod tests {
             assert_eq!(ids(&browser, cx), order);
             for back in [false, true] {
                 while !way(&browser, cx).0.is_empty() {
-                    let number = browser.read_with(cx, |b, _| b.batch.flight[0]);
+                    let number = browser.read_with(cx, |b, _| b.batch.flight[0].number);
                     let result = Ok(());
                     give(
                         &browser,
