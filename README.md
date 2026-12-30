@@ -2,7 +2,7 @@
 
 A fast native [Are.na](https://www.are.na) client for macOS and Windows, in Rust with [GPUI](https://gpui.rs).
 
-Status: it shows your channels in a sidebar, each channel as a grid of blocks, and each block in the full window. It plays uploaded videos and sound files, and on macOS also videos from YouTube and Vimeo. It searches in all your channels, connects blocks to them, adds new blocks and removes blocks. It makes, changes and deletes channels, and changes the order of their blocks.
+Status: it shows your channels in a sidebar, each channel as a grid of blocks, and each block in the full window. It plays uploaded videos and sound files, and on macOS also videos from YouTube and Vimeo. It searches in all your channels, connects blocks to them, adds new blocks and removes blocks. It makes, changes and deletes channels, and changes blocks and their order.
 
 ## Run
 
@@ -62,6 +62,12 @@ Open one of your channels, and press ⌘V. Ashlar shows the text, the link, the 
 - A link to an Are.na channel opens this channel, as before.
 - Are.na needs some seconds for a link or a file. Until then, the block shows `In process…`.
 - ⌘Z takes the new block out of the channel. But the block stays on Are.na without a channel, because Ashlar cannot delete it there.
+
+⇧⌘N opens a panel to write a new text.
+
+### Change blocks
+
+E, or `Edit…` in the menu of a right click, changes the title, the text and the description of a block. It works only for the blocks that you added: Are.na does not permit it for the others. The change shows in all your channels that have the block.
 
 ### Connect
 
@@ -149,6 +155,7 @@ The terms of Are.na restrict automated downloads, so do not make this faster or 
 | ⌘V | Add the clipboard to your open channel, or open the channel link in it |
 | ⌘←, ⌘[ or Esc | Back |
 | ⌘N | New channel |
+| ⇧⌘N | New text in the open channel |
 | ⌘B | Show or hide the sidebar |
 | ⇧⌘P | Command palette: commands, your channels, and links |
 | ⌘F | Search in your channels |
@@ -156,6 +163,7 @@ The terms of Are.na restrict automated downloads, so do not make this faster or 
 | ⌘L | More images like the open block or the selected result (macOS) |
 | ⌘C | Copy the image of the open block or of the selected result |
 | K | Connect the block below the mouse, the selected result or the open block to a channel |
+| E | Edit the block below the mouse, the selected result or the open block |
 | ⌘⌫ (Windows: `Del`) | Remove the block below the mouse, the selected result or the open block from your channel |
 | ⌘Z | Take back the last connection, removal, new block or move |
 | ↓ or Enter | In the search field: go to the first block |

@@ -12,8 +12,8 @@ use gpui::{
 };
 
 use super::{
-    Browser, Connect, CopyImage, DeleteChannel, EditChannel, MoveToBottom, MoveToTop, OrderBlocks,
-    OrderChannels, RemoveBlock, SignInPanel, Undo,
+    Browser, Connect, CopyImage, DeleteChannel, EditBlock, EditChannel, MoveToBottom, MoveToTop,
+    OrderBlocks, OrderChannels, RemoveBlock, SignInPanel, Undo,
 };
 use crate::theme::Theme;
 use crate::tools::key_for;
@@ -282,7 +282,15 @@ impl Browser {
                         }))
                         .into_any_element()
                 });
-                let lines = connect.into_iter().chain(copy).chain(top);
+                let edit = self.can_edit(item, cx).then(|| {
+                    line("edit-block", "Edit…".into())
+                        .children(key(&EditBlock))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.edit_block(&EditBlock, window, cx);
+                        }))
+                        .into_any_element()
+                });
+                let lines = connect.into_iter().chain(edit).chain(copy).chain(top);
                 let lines = lines.chain(bottom).chain(remove);
                 (anchored().position(*at), lines.collect())
             }

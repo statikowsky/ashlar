@@ -2170,6 +2170,29 @@ fn a_new_block_is_not_there_two_times() {
 }
 
 #[test]
+fn the_end_of_the_app_waits_for_the_changes() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, _events) = with_shelf(&server, dir.path(), &[1500, 1501]);
+    let wait = |limit| {
+        let start = Instant::now();
+        engine.finish_changes(limit);
+        start.elapsed()
+    };
+    assert!(wait(WAIT) < Duration::from_millis(5));
+    let path = dir.path().join("a.txt");
+    std::fs::write(&path, "words").unwrap();
+    engine.add(addition(1, Piece::File(path.as_path().into())));
+    engine.remove(removal(2, 1501));
+    assert!(wait(WAIT) < WAIT);
+    assert_eq!(server.world.lock().unwrap().items(), [9000, 1500]);
+    // An undo of an upload, and a refused change, are complete too.
+    engine.add(addition(3, Piece::File(path.as_path().into())));
+    engine.remove(removal(3, 9001));
+    engine.connect(link(4, 403, Target::Channel(1)));
+    assert!(wait(WAIT) < WAIT);
+}
+
+#[test]
 fn an_undo_stops_an_upload() {
     let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
     let (engine, events) = with_shelf(&server, dir.path(), &[1001]);

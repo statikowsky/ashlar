@@ -994,6 +994,7 @@ mod tests {
             count: 0,
             visibility: Visibility::Private,
             updated: None,
+            author: None,
         }
     }
 

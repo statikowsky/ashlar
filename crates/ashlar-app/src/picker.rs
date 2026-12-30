@@ -541,6 +541,7 @@ mod tests {
             count: 1,
             visibility: Visibility::Private,
             updated: None,
+            author: None,
         };
         Channels {
             all: (0..).zip(titles).map(channel).collect(),

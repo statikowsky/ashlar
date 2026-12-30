@@ -85,6 +85,8 @@ actions!(
         RemoveBlock,
         MoveToTop,
         MoveToBottom,
+        EditBlock,
+        NewText,
         NewChannel,
         EditChannel,
         DeleteChannel,
@@ -1270,6 +1272,9 @@ impl Browser {
             image,
             can_like: self.can_like() && key.is_some(),
             can_connect: self.item_to_connect(None, cx).is_some(),
+            can_edit: self
+                .item_to_connect(None, cx)
+                .is_some_and(|item| self.can_edit(&item, cx)),
         };
         viewer.update(cx, |viewer, cx| viewer.frame(scene, window, cx));
     }
@@ -1384,6 +1389,9 @@ impl Browser {
         }
         if signed_in {
             commands.insert(0, ("New Channel…", Box::new(NewChannel)));
+            if self.channel_to_fill(cx).is_some() {
+                commands.insert(0, ("New Text…", Box::new(NewText)));
+            }
             commands.insert(0, ("Search in Your Channels", Box::new(OpenSearch)));
         }
         let block = self.block_is_open(cx);
@@ -1392,6 +1400,10 @@ impl Browser {
         }
         if self.item_to_connect(None, cx).is_some() {
             commands.insert(0, ("Connect to a Channel…", Box::new(Connect)));
+        }
+        let block_to_edit = self.item_to_connect(None, cx);
+        if block_to_edit.is_some_and(|item| self.can_edit(&item, cx)) {
+            commands.insert(0, ("Edit the Block…", Box::new(EditBlock)));
         }
         if self.item_to_remove(None, cx).is_some() {
             commands.insert(0, ("Remove from the Channel", Box::new(RemoveBlock)));
@@ -2330,6 +2342,8 @@ impl Render for Browser {
             .on_action(cx.listener(Self::copy_image))
             .on_action(cx.listener(Self::connect))
             .on_action(cx.listener(Self::remove_block))
+            .on_action(cx.listener(Self::edit_block))
+            .on_action(cx.listener(Self::new_text))
             .on_action(cx.listener(Self::move_to_top))
             .on_action(cx.listener(Self::move_to_bottom))
             .on_action(cx.listener(Self::new_channel))
@@ -2513,6 +2527,7 @@ mod tests {
             count: 1,
             visibility: Visibility::Private,
             updated: None,
+            author: None,
         }
     }
 

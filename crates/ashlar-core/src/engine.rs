@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
@@ -262,6 +262,8 @@ pub(crate) struct Shared {
     index: Mutex<Index>,
     /// The blocks that the user removes in this moment, with their channels.
     hidden: Mutex<Vec<(Arc<str>, u64)>>,
+    /// The number of changes and uploads that are not complete.
+    pub(crate) open_changes: AtomicUsize,
     /// The additions whose files are not in the storage.
     uploads: Mutex<HashSet<u64>>,
     /// The number of the last watch of a channel: see [`Shared::watch`].
@@ -332,6 +334,7 @@ impl Engine {
             searches: Queue::default(),
             index: Mutex::default(),
             hidden: Mutex::default(),
+            open_changes: AtomicUsize::new(0),
             uploads: Mutex::default(),
             watches: Mutex::default(),
             eyes: config.eyes,

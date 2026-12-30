@@ -23,6 +23,8 @@ actions!(form, [Save, NextField, PreviousField]);
 
 /// The height of a line of text.
 const LINE: f32 = 19.0;
+/// The height of the panel without its largest field, and the space around it.
+const OTHERS: f32 = 450.0;
 
 pub enum Answer {
     Save,
@@ -46,6 +48,8 @@ struct Part {
     /// The text on the server. Nothing while Ashlar does not know it: then the
     /// user cannot change it.
     old: Option<String>,
+    /// The server did not give the text.
+    lost: bool,
 }
 
 impl Part {
@@ -154,6 +158,7 @@ impl Form {
             field,
             rows,
             old,
+            lost: false,
         });
         self
     }
@@ -175,9 +180,9 @@ impl Form {
     pub fn fill(&mut self, texts: Texts, cx: &mut Context<Self>) {
         for part in &mut self.parts {
             let text = match part.what {
-                What::Title => &texts.title,
-                What::Description => &texts.description,
-                What::Text => texts.text.as_ref().unwrap_or(&texts.title),
+                What::Title => texts.title.as_str(),
+                What::Description => texts.description.as_str(),
+                What::Text => texts.text.as_deref().unwrap_or_default(),
                 What::Name => continue,
             };
             let typed = part.change(cx);
@@ -196,6 +201,15 @@ impl Form {
             self.state = State::Locked;
             self.note = Some("Only its owner can change this".into());
         }
+        cx.notify();
+    }
+
+    /// The server did not give the texts. The user can change the others.
+    pub fn lose(&mut self, reason: &str, cx: &mut Context<Self>) {
+        for part in &mut self.parts {
+            part.lost = part.old.is_none();
+        }
+        self.note = Some(format!("Not all texts are here: {reason}").into());
         cx.notify();
     }
 
@@ -299,11 +313,17 @@ impl Form {
             What::Text => "form-text",
             What::Name => "form-name",
         };
-        let height = px(LINE * part.rows as f32);
+        // A large field is smaller in a small window.
+        let space = (window.viewport_size().height.as_f32() - OTHERS) / LINE;
+        let rows = part.rows.min((space as usize).max(4));
+        let height = px(LINE * rows as f32);
         let body = div().h(height).w_full();
         let body = match part.old {
             Some(_) => body.child(part.field.clone()),
-            None => body.text_color(theme.text_muted).child("Loading…"),
+            None => body.text_color(theme.text_muted).child(match part.lost {
+                true => "Not here",
+                false => "Loading…",
+            }),
         };
         div()
             .flex()

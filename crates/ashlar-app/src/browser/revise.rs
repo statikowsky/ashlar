@@ -4,13 +4,13 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use ashlar_core::{Deletion, Item, Key, NewChannel, Refusal, Revision, Texts};
+use ashlar_core::{Deletion, Item, Key, Kind, NewChannel, Piece, Refusal, Revision, Texts};
 use gpui::prelude::*;
-use gpui::{Context, Entity, Focusable, Window};
+use gpui::{App, Context, Entity, Focusable, Window};
 
 use super::connect::LATE;
 use super::menu::{Act, Menu};
-use super::{Browser, DeleteChannel, EditChannel, SignInPanel, Visit};
+use super::{Browser, DeleteChannel, EditBlock, EditChannel, NewText, SignInPanel, Visit};
 use crate::form::{Answer, Form, What};
 
 /// What the panel is for.
@@ -19,6 +19,9 @@ enum Task {
     NewChannel,
     Channel(Item),
     Delete(Item),
+    Block(Arc<Item>),
+    /// A text for this channel.
+    Text(Item),
 }
 
 impl Task {
@@ -26,7 +29,8 @@ impl Task {
     fn key(&self) -> Option<Key> {
         match self {
             Task::Channel(channel) => Some(channel.key()),
-            Task::NewChannel | Task::Delete(_) => None,
+            Task::Block(block) => Some(block.key()),
+            Task::NewChannel | Task::Delete(_) | Task::Text(_) => None,
         }
     }
 }
@@ -160,6 +164,69 @@ impl Browser {
         self.open_form(form, Task::Delete(channel), window, cx);
     }
 
+    /// The block, if the user can change it. Without its author, the server
+    /// says it later.
+    pub(super) fn can_edit(&self, item: &Arc<Item>, cx: &App) -> bool {
+        let account = self.sidebar.as_ref().map(|it| it.read(cx).account().id);
+        let is_own = account.is_some() && item.author.is_none_or(|it| account == Some(it));
+        is_own && self.can_connect(item).is_some()
+    }
+
+    pub(super) fn edit_block(
+        &mut self,
+        _: &EditBlock,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let of_menu = match self.menu.take() {
+            Some(Menu::Block { item, .. }) => Some(item),
+            _ => None,
+        };
+        cx.notify();
+        if self.settings_open || self.sign_in != SignInPanel::Closed {
+            return;
+        }
+        let mouse = window.mouse_position();
+        let item = of_menu.or_else(|| self.item_to_connect(Some(mouse), cx));
+        let Some(item) = item else {
+            return self.tell("Put the mouse on a block first", cx);
+        };
+        if !self.can_edit(&item, cx) {
+            return self.tell("Only the person who added a block can change it", cx);
+        }
+        let title = item.title.as_deref().unwrap_or_default();
+        let name = match (title, item.kind) {
+            ("", Kind::Text) => "Edit the text".into(),
+            ("", _) => "Edit the block".into(),
+            _ => format!("Edit {title}"),
+        };
+        let form = cx.new(|cx| {
+            let form = Form::new(name, "Save", cx).with(What::Title, 1, Some(title), cx);
+            // The item has only the start of its text.
+            match item.kind {
+                Kind::Text => {
+                    form.with(What::Text, 12, None, cx)
+                        .with(What::Description, 3, None, cx)
+                }
+                _ => form.with(What::Description, 6, None, cx),
+            }
+        });
+        self.engine.find_texts(item.key());
+        self.open_form(form, Task::Block(item), window, cx);
+    }
+
+    /// The user writes a new block.
+    pub(super) fn new_text(&mut self, _: &NewText, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(channel) = self.channel_to_fill(cx) else {
+            return self.tell("Open one of your channels first", cx);
+        };
+        let title = channel.title.clone().unwrap_or_default();
+        let form = cx.new(|cx| {
+            Form::new(format!("New text in {title}"), "Add", cx).with(What::Text, 12, Some(""), cx)
+        });
+        self.open_form(form, Task::Text(channel), window, cx);
+    }
+
     fn open_form(
         &mut self,
         form: Entity<Form>,
@@ -219,10 +286,24 @@ impl Browser {
                 visibility,
                 check: panel.unsure,
             }),
-            Task::Channel(_) if fields.is_empty() => return self.close_palette(window, cx),
+            Task::Text(channel) => {
+                // The grid shows it at once, and keeps it after an error.
+                let channel = channel.clone();
+                let text = fields.text.unwrap_or_default();
+                self.close_palette(window, cx);
+                return self.add(vec![Piece::Text(text.trim().into())], &channel, cx);
+            }
+            Task::Channel(_) | Task::Block(_) if fields.is_empty() => {
+                return self.close_palette(window, cx);
+            }
             Task::Channel(channel) => self.engine.revise(Revision {
                 number,
                 item: channel.key(),
+                fields,
+            }),
+            Task::Block(block) => self.engine.revise(Revision {
+                number,
+                item: block.key(),
                 fields,
             }),
             Task::Delete(channel) => {
@@ -253,9 +334,7 @@ impl Browser {
         if let Some(panel) = panel.filter(|panel| panel.task.key() == Some(item)) {
             panel.form.update(cx, |form, cx| match texts {
                 Ok(texts) => form.fill(texts, cx),
-                Err(refusal) => {
-                    form.fail(format!("The texts are not here: {}", reason(refusal)), cx);
-                }
+                Err(refusal) => form.lose(&reason(refusal), cx),
             });
         }
     }
@@ -285,7 +364,7 @@ impl Browser {
         };
         let what = match task {
             Task::NewChannel => "The channel is not made",
-            Task::Channel(_) => "Not saved",
+            Task::Channel(_) | Task::Block(_) | Task::Text(_) => "Not saved",
             Task::Delete(_) => "Not deleted",
         };
         let needs_token = refusal == Refusal::NoAccess;
@@ -328,6 +407,9 @@ impl Browser {
                 sidebar.update(cx, |sidebar, cx| sidebar.revise(&new, cx));
             }
         }
+        self.links.revise(&new);
+        self.viewer
+            .update(cx, |viewer, cx| viewer.revise(new.id, cx));
         self.channel.revise(&new);
         if let Some(info) = self.channel.info.as_ref().filter(|_| self.search.is_none()) {
             window.set_window_title(&info.title);
@@ -490,7 +572,7 @@ mod tests {
             title: Some(title.into()),
             slug: Some(format!("c{id}").into()),
             visibility,
-            ..item(id, ashlar_core::Kind::Channel)
+            ..item(id, Kind::Channel)
         }
     }
 
@@ -637,6 +719,99 @@ mod tests {
         assert_eq!(slug(&browser, cx).as_deref(), Some("c2"));
         give(&browser, Event::Channels(old), cx);
         assert_eq!(titles(&browser, cx)[1], "Channel 2");
+    }
+
+    #[gpui::test]
+    fn a_block_gets_other_texts(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        sign_in(&browser, cx);
+        paste("c1", cx);
+        fill_kinds(&browser, &[Kind::Text, Kind::Image], 2, 1, cx);
+        let at = cx.debug_bounds("block-0").unwrap().center();
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        cx.simulate_keystrokes("e");
+        let key = Key::block(100);
+        let texts = Texts {
+            title: String::new(),
+            description: "why".into(),
+            text: Some("one\n\n*two*".into()),
+            is_own: true,
+        };
+        let texts = Ok(texts);
+        give(&browser, Event::Texts { item: key, texts }, cx);
+        // Title, text, description.
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("New ");
+        let new = fields(&browser, cx).0;
+        assert_eq!(new.text.as_deref(), Some("New one\n\n*two*"));
+        assert_eq!((new.title, new.description), (None, None));
+        cx.simulate_keystrokes(SAVE);
+        let number = sent(&browser, cx).unwrap();
+        let new = Item {
+            text: Some("New one two".into()),
+            author: Some(1),
+            ..item(100, Kind::Text)
+        };
+        let result = Ok(new);
+        give(&browser, Event::Revised { number, result }, cx);
+        assert!(!is_open(&browser, cx));
+        let text = |cx: &mut VisualTestContext| {
+            browser.read_with(cx, |b, _| b.channel.item(0).unwrap().text.clone())
+        };
+        assert_eq!(text(cx).as_deref(), Some("New one two"));
+
+        // A text must have something in it, and the texts can be late.
+        choose("block-0", "edit-block", cx);
+        let texts = Err(Refusal::NoConnection);
+        give(&browser, Event::Texts { item: key, texts }, cx);
+        cx.simulate_input("Name");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("!");
+        let new = fields(&browser, cx).0;
+        assert_eq!(new.title.as_deref(), Some("Channel 100Name!"));
+        assert_eq!(new.text, None);
+        cx.simulate_keystrokes("escape");
+        assert!(!is_open(&browser, cx));
+
+        // Another person added this one.
+        let foreign = Item {
+            author: Some(2),
+            ..item(100, Kind::Text)
+        };
+        browser.update(cx, |b, cx| {
+            b.channel.revise(&Arc::new(foreign));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        cx.simulate_keystrokes("e");
+        assert!(!is_open(&browser, cx));
+    }
+
+    #[gpui::test]
+    fn the_user_writes_a_new_text(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        sign_in(&browser, cx);
+        cx.dispatch_action(NewText);
+        assert!(!is_open(&browser, cx));
+        paste("c1", cx);
+        fill_kinds(&browser, &[Kind::Image], 1, 1, cx);
+        cx.dispatch_action(NewText);
+        cx.simulate_keystrokes("space enter");
+        cx.simulate_keystrokes(SAVE);
+        assert!(is_open(&browser, cx));
+        cx.simulate_input("A line");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("and more");
+        cx.simulate_keystrokes(SAVE);
+        assert!(!is_open(&browser, cx));
+        let piece = browser.read_with(cx, |b, _| b.links.last_piece());
+        assert_eq!(piece, Some(Piece::Text("A line\nand more".into())));
+        // The block shows at once, and the undo takes it out.
+        let count = |cx: &mut VisualTestContext| browser.read_with(cx, |b, _| b.channel.len());
+        assert_eq!(count(cx), 2);
+        cx.simulate_keystrokes(UNDO);
+        assert_eq!(count(cx), 1);
     }
 
     #[gpui::test]

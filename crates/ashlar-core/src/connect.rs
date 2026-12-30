@@ -4,9 +4,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::PER_PAGE;
 use crate::add::{self, Addition};
@@ -165,7 +166,17 @@ impl Engine {
 
     pub(crate) fn send(&self, change: Change) {
         let session = self.shared.store.session();
+        self.shared.open_changes.fetch_add(1, Ordering::AcqRel);
         let _ = self.changes.send(Job { session, change });
+    }
+
+    /// Waits until the server has all changes, but not longer than `limit`:
+    /// the app quits.
+    pub fn finish_changes(&self, limit: Duration) {
+        let start = Instant::now();
+        while self.shared.open_changes.load(Ordering::Acquire) > 0 && start.elapsed() < limit {
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// Asks in which channels the user has the block: one API request.
@@ -225,6 +236,7 @@ pub(crate) fn work(shared: &Arc<Shared>, jobs: &Receiver<Job>) {
                 if shared.change(job, &mut made) {
                     lists = 2;
                 }
+                shared.open_changes.fetch_sub(1, Ordering::AcqRel);
             }
             Err(RecvTimeoutError::Timeout) => {
                 lists -= 1;

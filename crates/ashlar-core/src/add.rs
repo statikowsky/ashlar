@@ -6,6 +6,7 @@ use std::fs::File;
 use std::io::{self, Cursor, Read};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender};
 use std::thread;
 use std::time::Duration;
@@ -187,6 +188,7 @@ impl Engine {
         }
         let session = self.shared.store.session();
         self.shared.uploads().insert(addition.number);
+        self.shared.open_changes.fetch_add(1, Ordering::AcqRel);
         let _ = self.uploads.send((session, addition));
     }
 }
@@ -197,18 +199,24 @@ pub(crate) fn work(shared: &Shared, jobs: &Receiver<Upload>, changes: &Sender<Jo
     for (session, addition) in jobs {
         let result = shared.upload(session, &addition);
         // The user can take it back before the end.
-        if !shared.uploads().remove(&addition.number) || shared.store.session() != session {
-            continue;
-        }
-        match result {
+        let is_wanted = shared.uploads().remove(&addition.number);
+        let is_open = match result {
+            _ if !is_wanted || shared.store.session() != session => false,
             Ok(value) => {
                 let change = Change::Add(addition, value);
-                let _ = changes.send(Job { session, change });
+                changes.send(Job { session, change }).is_ok()
             }
-            Err(error) => (shared.sink)(Event::Added {
-                number: addition.number,
-                result: Err(shared.refusal(error)),
-            }),
+            Err(error) => {
+                (shared.sink)(Event::Added {
+                    number: addition.number,
+                    result: Err(shared.refusal(error)),
+                });
+                false
+            }
+        };
+        // The other thread ends an open one.
+        if !is_open {
+            shared.open_changes.fetch_sub(1, Ordering::AcqRel);
         }
     }
 }

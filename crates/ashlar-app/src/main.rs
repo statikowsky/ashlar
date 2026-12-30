@@ -32,7 +32,7 @@ mod zoom;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ashlar_core::{BlockOrder, ChannelOrder, Config, Engine, Event, links};
 use gpui::{
@@ -42,12 +42,12 @@ use gpui::{
 };
 
 use crate::browser::{
-    Back, Bottom, Browser, Connect, CopyImage, DeleteChannel, EditChannel, FilterChannel, JumpBack,
-    JumpForward, MoreLikeThis, MoveToBottom, MoveToTop, NewChannel, NextBlock, OpenPalette,
-    OpenSearch, OpenSettings, OrderBlocks, OrderChannels, PageDown, PageUp, Paste, PlayOrScroll,
-    PreviousBlock, Quit, Refresh, RemoveBlock, ShowDataFolder, SignIn, SignOut, ToggleInfo,
-    TogglePlay, ToggleSidebar, ToggleSound, ToggleSync, Top, Undo, ZoomIn, ZoomOut, ZoomReset,
-    order_blocks, order_channels,
+    Back, Bottom, Browser, Connect, CopyImage, DeleteChannel, EditBlock, EditChannel,
+    FilterChannel, JumpBack, JumpForward, MoreLikeThis, MoveToBottom, MoveToTop, NewChannel,
+    NewText, NextBlock, OpenPalette, OpenSearch, OpenSettings, OrderBlocks, OrderChannels,
+    PageDown, PageUp, Paste, PlayOrScroll, PreviousBlock, Quit, Refresh, RemoveBlock,
+    ShowDataFolder, SignIn, SignOut, ToggleInfo, TogglePlay, ToggleSidebar, ToggleSound,
+    ToggleSync, Top, Undo, ZoomIn, ZoomOut, ZoomReset, order_blocks, order_channels,
 };
 
 use measure::Step;
@@ -280,6 +280,12 @@ fn main() {
     gpui_platform::application().run(move |cx: &mut App| {
         commands(cx);
         let engine = Arc::new(engine);
+        let changes = engine.clone();
+        cx.on_app_quit(move |_| {
+            changes.finish_changes(QUIT_TIME);
+            async {}
+        })
+        .detach();
         give_token(&engine, options.ghost, cx);
         open_window(engine, events, options, start, cx);
     });
@@ -323,6 +329,7 @@ fn commands(cx: &mut App) {
             MenuItem::action("Edit This Channel…", EditChannel),
             MenuItem::action("Delete This Channel…", DeleteChannel),
             MenuItem::separator(),
+            MenuItem::action("New Text…", NewText),
             MenuItem::action("Paste a Block, or Open the Copied Link", Paste),
             MenuItem::action("Back", Back),
             MenuItem::action("Refresh", Refresh),
@@ -331,6 +338,7 @@ fn commands(cx: &mut App) {
             MenuItem::action("Filter This Channel…", FilterChannel),
             MenuItem::action("More Like This Image", MoreLikeThis),
             MenuItem::action("Connect to a Channel…", Connect),
+            MenuItem::action("Edit the Block…", EditBlock),
             MenuItem::action("Remove the Block from the Channel", RemoveBlock),
             MenuItem::action("Move the Block to the Top", MoveToTop),
             MenuItem::action("Move the Block to the Bottom", MoveToBottom),
@@ -399,6 +407,9 @@ const TEXT_KEYS: [&str; 4] = ["cmd-up", "cmd-down", "cmd-shift-up", "cmd-shift-d
 #[cfg(not(target_os = "macos"))]
 const TEXT_KEYS: [&str; 4] = ["ctrl-home", "ctrl-end", "ctrl-shift-home", "ctrl-shift-end"];
 
+/// The app waits this long at its end, if Are.na does not have all changes.
+const QUIT_TIME: Duration = Duration::from_secs(4);
+
 const FIELD: Option<&str> = Some("Field");
 const LINES: Option<&str> = Some("Lines");
 /// The grid has the keys, and not the field of the search.
@@ -408,6 +419,7 @@ fn shortcuts() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new(main_key!("q"), Quit, None),
         KeyBinding::new(main_key!("n"), NewChannel, None),
+        KeyBinding::new(main_key!("shift-n"), NewText, None),
         KeyBinding::new(main_key!("v"), Paste, None),
         KeyBinding::new(main_key!("["), Back, None),
         KeyBinding::new(main_key!("left"), Back, None),
@@ -460,6 +472,8 @@ fn shortcuts() -> Vec<KeyBinding> {
         KeyBinding::new("shift-tab", picker::PreviousVisibility, Some("Picker")),
         KeyBinding::new("k", Connect, Some("Grid")),
         KeyBinding::new("k", Connect, Some("Block")),
+        KeyBinding::new("e", EditBlock, Some("Grid")),
+        KeyBinding::new("e", EditBlock, Some("Block")),
         KeyBinding::new(REMOVE, RemoveBlock, Some("Grid")),
         KeyBinding::new(REMOVE, RemoveBlock, Some("Block")),
         KeyBinding::new(main_key!("z"), Undo, Some("Grid")),

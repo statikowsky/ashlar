@@ -353,6 +353,7 @@ mod tests {
             count: 0,
             visibility: Default::default(),
             updated: None,
+            author: None,
         })
         .collect()
     }

@@ -78,6 +78,7 @@ pub fn channel(dir: &Path) -> std::io::Result<ChannelState> {
             count: 0,
             visibility: Visibility::Public,
             updated: None,
+            author: None,
         })
         .collect();
     let mut channel = ChannelState::default();
@@ -124,6 +125,7 @@ fn moving_channel(dir: &Path) -> std::io::Result<ChannelState> {
         count: 0,
         visibility: Visibility::Public,
         updated: None,
+        author: None,
     };
     let mut channel = ChannelState::default();
     let items: Vec<Item> = (0..MOVING).map(item).collect();
@@ -200,6 +202,7 @@ pub fn account() -> (Account, Vec<Item>) {
         count: index as u32,
         visibility: kinds[index % 3],
         updated: None,
+        author: None,
     };
     let account = Account {
         id: 0,

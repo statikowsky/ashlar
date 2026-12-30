@@ -21,8 +21,8 @@ use gpui::{
 };
 
 use crate::browser::{
-    Back, Connect, HEADER, MoreLikeThis, NextBlock, PreviousBlock, ToggleInfo, WHEEL_SPEED,
-    WINDOW_BUTTONS, button, control,
+    Back, Connect, EditBlock, HEADER, MoreLikeThis, NextBlock, PreviousBlock, ToggleInfo,
+    WHEEL_SPEED, WINDOW_BUTTONS, button, control,
 };
 use crate::look::{Look, Rect, ease, mix};
 use crate::player::{Open, Player, clock, detach, sign};
@@ -100,6 +100,8 @@ pub struct Scene {
     pub can_like: bool,
     /// The user can connect this block to a channel.
     pub can_connect: bool,
+    /// The user can change the texts of this block.
+    pub can_edit: bool,
 }
 
 /// A movement from one value to another one.
@@ -678,6 +680,13 @@ impl Viewer {
         }
     }
 
+    /// The block has other texts now: the local page has them.
+    pub fn revise(&mut self, block: u64, cx: &mut Context<Self>) {
+        self.blocks.remove(&block);
+        self.asked.0.clear();
+        cx.notify();
+    }
+
     /// The user connected a block to a channel, or took it back.
     pub fn put_channel(&mut self, block: u64, channel: &Item, there: bool, cx: &mut Context<Self>) {
         let same = |(id, old, _): &(u64, Item, bool)| *id == block && old.id == channel.id;
@@ -1108,6 +1117,16 @@ impl Viewer {
                             .child(div().text_color(muted).child("K"))
                             .on_click(|_, window, cx| {
                                 window.dispatch_action(Box::new(Connect), cx);
+                            })
+                    }))
+                    .children(self.scene.can_edit.then(|| {
+                        button("block-edit", "Edit…", theme)
+                            .debug_selector(|| "block-edit".into())
+                            .flex()
+                            .gap_2()
+                            .child(div().text_color(muted).child("E"))
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(EditBlock), cx);
                             })
                     }))
                     .child(

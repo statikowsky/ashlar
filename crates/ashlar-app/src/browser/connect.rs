@@ -149,6 +149,15 @@ impl Links {
         }
     }
 
+    /// An undo puts back the new state of a block.
+    pub(super) fn revise(&mut self, new: &Arc<Item>) {
+        for made in &mut self.made {
+            if made.item.key() == new.key() {
+                made.item = new.clone();
+            }
+        }
+    }
+
     /// The channel does not exist now, so its changes are not important.
     pub(super) fn forget_channel(&mut self, id: u64) {
         let is_other = |made: &Made| made.channel.as_ref().is_none_or(|channel| channel.id != id);

@@ -198,6 +198,7 @@ mod tests {
             count,
             visibility: Visibility::Public,
             updated: None,
+            author: None,
         }
     }
 

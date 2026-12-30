@@ -98,6 +98,10 @@ pub struct Item {
     /// When a channel changed last, as the server writes it.
     #[serde(default)]
     pub updated: Option<Arc<str>>,
+    /// The number of the person who added a block. The older local pages do
+    /// not have it.
+    #[serde(default)]
+    pub author: Option<u64>,
 }
 
 /// Which item this is. A block and a channel can have the same number.
@@ -151,6 +155,7 @@ impl Item {
             count: 0,
             visibility: Visibility::default(),
             updated: None,
+            author: None,
         }
     }
 
@@ -498,6 +503,7 @@ pub(crate) fn kind_of(name: &str) -> Kind {
 
 fn parse_item(value: serde_json::Value) -> Item {
     let id = value.get("id").and_then(|id| id.as_u64()).unwrap_or(0);
+    let author = value.pointer("/user/id").and_then(|id| id.as_u64());
     let Ok(wire) = serde_json::from_value::<WireItem>(value) else {
         return Item::empty(id, Kind::Other);
     };
@@ -540,6 +546,7 @@ fn parse_item(value: serde_json::Value) -> Item {
             .then_some(wire.updated_at)
             .flatten()
             .map(Into::into),
+        author,
     }
 }
 
