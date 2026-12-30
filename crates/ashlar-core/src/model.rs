@@ -10,6 +10,8 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 
 use crate::color;
+use crate::links;
+use crate::news::News;
 use crate::page;
 use crate::revise::Texts;
 
@@ -26,6 +28,8 @@ pub enum Kind {
     Attachment,
     Embed,
     Channel,
+    /// A person or a group.
+    Person,
     /// A type that this version does not know.
     Other,
     /// The server makes the block now.
@@ -89,11 +93,11 @@ pub struct Item {
     /// The text of a text block, cut to the length that a cell can show.
     pub text: Option<Arc<str>>,
     pub thumb: Option<Thumb>,
-    /// The slug of a channel.
+    /// The slug of a channel, or the address of the page of a person.
     pub slug: Option<Arc<str>>,
     /// The owner of a channel.
     pub owner: Option<Arc<str>>,
-    /// The number of items in a channel.
+    /// The number of items in a channel, or of the channels of a person.
     pub count: u32,
     pub visibility: Visibility,
     /// When a channel changed last, as the server writes it.
@@ -103,6 +107,9 @@ pub struct Item {
     /// not have it.
     #[serde(default)]
     pub author: Option<u64>,
+    /// What somebody did with it, in the feed and in the notifications.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub news: Option<Arc<News>>,
 }
 
 /// Which item this is. A block and a channel can have the same number.
@@ -157,7 +164,19 @@ impl Item {
             visibility: Visibility::default(),
             updated: None,
             author: None,
+            news: None,
         }
+    }
+
+    /// The page that a click opens. A block has none.
+    pub fn page(&self) -> Option<&Arc<str>> {
+        let has_page = matches!(self.kind, Kind::Channel | Kind::Person);
+        self.slug.as_ref().filter(|_| has_page)
+    }
+
+    /// True for something that the block view can show.
+    pub fn is_block(&self) -> bool {
+        !matches!(self.kind, Kind::Channel | Kind::Person) && !self.key().is_draft()
     }
 
     pub fn key(&self) -> Key {
@@ -204,16 +223,24 @@ struct WireContent {
 }
 
 #[derive(Deserialize)]
-struct WireOwner {
-    name: Option<String>,
+pub(crate) struct WireOwner {
+    pub name: Option<String>,
     id: Option<u64>,
     #[serde(rename = "type")]
     kind: Option<String>,
+    avatar: Option<String>,
+    counts: Option<WirePersonCounts>,
+}
+
+#[derive(Deserialize)]
+struct WirePersonCounts {
+    #[serde(default)]
+    channels: u32,
 }
 
 impl WireOwner {
     /// The address of the page of this person or group.
-    fn home(&self) -> Option<Arc<str>> {
+    pub fn home(&self) -> Option<Arc<str>> {
         Some(page::person(
             self.id?,
             self.kind.as_deref() == Some("Group"),
@@ -252,6 +279,12 @@ struct WireItem {
 struct WireMe {
     id: u64,
     name: Option<String>,
+    counts: Option<WireUnread>,
+}
+
+#[derive(Deserialize)]
+struct WireUnread {
+    notifications: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -356,12 +389,15 @@ pub(crate) fn parse_person(address: &str, json: &[u8]) -> Result<ChannelInfo, se
     })
 }
 
-pub fn parse_me(json: &[u8]) -> Result<Account, serde_json::Error> {
+/// The user, and the number of notifications that they did not read.
+pub fn parse_me(json: &[u8]) -> Result<(Account, u32), serde_json::Error> {
     let wire: WireMe = serde_json::from_slice(json)?;
-    Ok(Account {
+    let account = Account {
         id: wire.id,
         name: wire.name.unwrap_or_default().into(),
-    })
+    };
+    let unread = wire.counts.and_then(|counts| counts.notifications);
+    Ok((account, unread.unwrap_or(0)))
 }
 
 /// The channels that have a block.
@@ -475,7 +511,9 @@ struct WireKey<'a> {
 
 impl WireKey<'_> {
     fn is(&self, item: Key) -> bool {
-        self.id == item.id && (self.kind == "Channel") == item.is_channel
+        // A person can have the same number as a block.
+        let is_person = is_person(&self.kind);
+        self.id == item.id && (self.kind == "Channel") == item.is_channel && !is_person
     }
 }
 
@@ -540,6 +578,33 @@ pub fn parse_reason(json: &[u8]) -> Option<String> {
     (!text.is_empty()).then(|| cut(&text, MAX_REASON).to_owned())
 }
 
+pub(crate) fn is_person(kind: &str) -> bool {
+    matches!(kind, "User" | "Group")
+}
+
+/// A person or a group as an item, and its JSON.
+pub(crate) fn person_item(person: &WireOwner) -> Option<(Item, String)> {
+    let home = person.home()?;
+    let avatar = person.avatar.as_deref().filter(|url| links::is_web(url));
+    let item = Item {
+        title: person.name.as_deref().map(|name| one_line(name).into()),
+        thumb: avatar.map(|url| Thumb {
+            url: url.into(),
+            tint: None,
+            aspect: 1.0,
+        }),
+        slug: Some(home),
+        count: person.counts.as_ref().map_or(0, |counts| counts.channels),
+        ..Item::empty(person.id?, Kind::Person)
+    };
+    Some((item, "{}".into()))
+}
+
+/// One item, as the server wrote it.
+pub(crate) fn parse_one(json: &str) -> Result<Item, serde_json::Error> {
+    serde_json::from_str(json).map(parse_item)
+}
+
 pub(crate) fn kind_of(name: &str) -> Kind {
     match name {
         "Image" => Kind::Image,
@@ -548,6 +613,7 @@ pub(crate) fn kind_of(name: &str) -> Kind {
         "Attachment" => Kind::Attachment,
         "Embed" => Kind::Embed,
         "Channel" => Kind::Channel,
+        _ if is_person(name) => Kind::Person,
         "PendingBlock" => Kind::Pending,
         _ => Kind::Other,
     }
@@ -556,6 +622,11 @@ pub(crate) fn kind_of(name: &str) -> Kind {
 fn parse_item(value: serde_json::Value) -> Item {
     let id = value.get("id").and_then(|id| id.as_u64()).unwrap_or(0);
     let author = value.pointer("/user/id").and_then(|id| id.as_u64());
+    if value["type"].as_str().is_some_and(is_person) {
+        let person = serde_json::from_value::<WireOwner>(value).ok();
+        let person = person.as_ref().and_then(person_item);
+        return person.map_or(Item::empty(id, Kind::Other), |(person, _)| person);
+    }
     let Ok(wire) = serde_json::from_value::<WireItem>(value) else {
         return Item::empty(id, Kind::Other);
     };
@@ -599,16 +670,17 @@ fn parse_item(value: serde_json::Value) -> Item {
             .flatten()
             .map(Into::into),
         author,
+        news: None,
     }
 }
 
 /// The caption is one line, and a line break in it would add a second one.
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The first `max` characters of `text`.
-fn cut(text: &str, max: usize) -> &str {
+pub(crate) fn cut(text: &str, max: usize) -> &str {
     text.char_indices()
         .nth(max)
         .map_or(text, |(end, _)| &text[..end])

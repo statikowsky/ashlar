@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use ashlar_core::connect::RECENT;
 use ashlar_core::{
-    BlockOrder, Edit, Item, Key, Kind, Link, Linking, Piece, Refusal, Removal, Shift, Target,
-    ThumbKey, Visibility, Where,
+    BlockOrder, Edit, Item, Key, Link, Linking, Piece, Refusal, Removal, Shift, Target, ThumbKey,
+    Visibility, Where,
 };
 use gpui::prelude::*;
 use gpui::{Context, Entity, Focusable, Pixels, Point, SharedString, Window};
@@ -405,7 +405,7 @@ impl Browser {
 
     pub(super) fn can_connect(&self, item: &Arc<Item>) -> Option<Arc<Item>> {
         // A block without a number is one that Ashlar cannot read.
-        let is_block = item.kind != Kind::Channel && item.id != 0 && !item.key().is_draft();
+        let is_block = item.is_block() && item.id != 0;
         (is_block && self.sidebar.is_some()).then(|| item.clone())
     }
 
@@ -1153,6 +1153,8 @@ impl Browser {
 
 #[cfg(all(test, feature = "shots"))]
 mod tests {
+    use ashlar_core::Kind;
+
     use super::super::tests::*;
     use super::*;
     use crate::browser::OpenSearch;

@@ -708,7 +708,7 @@ impl Browser {
         self.can_like()
             && (self.search.is_some() || self.finds_similar())
             && self.grid.cell >= LIKE_CELL
-            && item.kind != Kind::Channel
+            && item.is_block()
             && item.thumb.is_some()
     }
 

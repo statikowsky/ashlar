@@ -82,6 +82,11 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - `follow.rs` in the core has the channels that the user follows. The sidebar asks for a page when its rows are on the screen (`WantFollowed`), one time until a refresh. `Sidebar::channels` has only the user's own channels, because many parts use it to find out what the user can change.
 - The API cannot follow or unfollow.
 - `page.rs` in the core has the addresses of the pages that are not a channel, such as `@user/7`. An address is in the place of a slug: `Client::contents` and `Client::channel` ask for another path, and the grid, the local pages, the history and the block view work without other code. `Browser::shows_page` is true for them: they have no order, no filter and no owner. Such a page never opens at the start (`Shared::mark_opened`).
+- `news.rs` in the core has the feed and the notifications. The server gives them in parts with a cursor, without page numbers and without a total. A `Tape` makes full pages of them, and it is only in memory. `Engine::open` goes on with the same tape, so "Back" sends no request; `Engine::renew_news` starts a new one. The total has always one page more, until the end is known: do not show it.
+- The UI thread must not wait for a request: `Shared::news` holds the lock of the tapes only before and after it.
+- An item of the news is the block, the channel or the person that a cell shows, and `Item::news` says what somebody did with it. The local page has the JSON of the item, and not of the activity, so that the block view finds it.
+- `Kind::Person` has the address of its page in `Item::slug`. Use `Item::page` and `Item::is_block` to find out what a click does: a person can have the same number as a block.
+- A notification becomes "read" only after a click of the user (`Browser::read_news`).
 - The list of a person can have fewer channels than the number in the profile, because that number has the private ones too.
 
 ## Rules for the block view

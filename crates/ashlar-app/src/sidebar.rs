@@ -4,6 +4,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use ashlar_core::news::{FEED, NOTICES};
 use ashlar_core::{Account, ChannelOrder, Item, PER_PAGE, follow};
 use gpui::{
     Context, EventEmitter, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
@@ -24,6 +25,9 @@ pub struct OpenChannel(pub Arc<str>);
 
 /// A right click on a channel.
 pub struct ChannelMenu(pub Item, pub Point<Pixels>);
+
+/// The user wants the feed or the notifications.
+pub struct OpenNews(pub &'static str);
 
 /// The user looks at this page of the channels that they follow.
 pub struct WantFollowed(pub u32);
@@ -83,6 +87,8 @@ pub struct Sidebar {
     /// The positions of the channels, in the order on the screen.
     places: Vec<usize>,
     followed: Followed,
+    /// The number of notifications that the user did not read.
+    unread: u32,
     selected: Option<Arc<str>>,
     /// The state of the offline copy.
     sync: Mark,
@@ -92,6 +98,7 @@ pub struct Sidebar {
 
 impl EventEmitter<OpenChannel> for Sidebar {}
 impl EventEmitter<ChannelMenu> for Sidebar {}
+impl EventEmitter<OpenNews> for Sidebar {}
 impl EventEmitter<WantFollowed> for Sidebar {}
 impl EventEmitter<ShowFollowed> for Sidebar {}
 
@@ -108,6 +115,7 @@ impl Sidebar {
                 asked: Vec::new(),
                 failed: false,
             },
+            unread: 0,
             selected: None,
             sync: Mark::default(),
             scroll: UniformListScrollHandle::new(),
@@ -175,6 +183,53 @@ impl Sidebar {
 
     pub fn channels(&self) -> &[Item] {
         self.channels.as_deref().unwrap_or_default()
+    }
+
+    pub fn unread(&self) -> u32 {
+        self.unread
+    }
+
+    pub fn set_unread(&mut self, unread: u32, cx: &mut Context<Self>) {
+        if self.unread != unread {
+            self.unread = unread;
+            cx.notify();
+        }
+    }
+
+    /// A line above the channels, which opens the feed or the notifications.
+    fn news(
+        &self,
+        address: &'static str,
+        shape: &'static str,
+        name: &'static str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let selected = self.selected.as_deref() == Some(address);
+        let count = (address == NOTICES && self.unread > 0).then_some(self.unread);
+        let bright = selected || count.is_some();
+        let color = if bright { theme.text } else { theme.text_muted };
+        let row = div()
+            .id(address)
+            .debug_selector(|| address.into())
+            .size_full()
+            .px_2()
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .cursor_pointer()
+            .text_color(color)
+            .when(selected, |row| row.bg(theme.selected))
+            .hover(|style| style.text_color(theme.text))
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenNews(address))))
+            // The icon is in the place of the colors of the channels.
+            .child(div().ml(px(-3.0)).child(icon(shape, 13.0, color)))
+            .child(div().flex_1().child(name))
+            .children(count.map(|count| {
+                let number = div().text_size(px(11.0)).debug_selector(|| "unread".into());
+                number.child(count.to_string())
+            }));
+        div().w_full().h(px(ROW)).px_2().child(row)
     }
 
     /// The channels that the user follows, as far as they are here.
@@ -411,6 +466,9 @@ impl Render for Sidebar {
             .pt(px(HEADER))
             .bg(theme.sidebar)
             .text_size(px(13.0))
+            .child(self.news(FEED, tools::FEED, "Feed", &theme, cx))
+            .child(self.news(NOTICES, tools::BELL, "Notifications", &theme, cx))
+            .child(div().flex_none().h_2())
             .when(empty, |this| {
                 this.child(
                     div()

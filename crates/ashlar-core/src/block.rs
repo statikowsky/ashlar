@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::film::{self, Film};
 use crate::links;
-use crate::model::{Kind, kind_of};
+use crate::model::{Kind, is_person, kind_of};
 use crate::originals::{self, Media, Original};
 use crate::page;
 use crate::rich::{self, Part};
@@ -145,11 +145,14 @@ impl Block {
 pub(crate) fn find(page: &[u8], id: u64) -> Option<Block> {
     let page: WirePage = serde_json::from_slice(page).ok()?;
     let of = |value: &Value| value.get("id").and_then(Value::as_u64);
-    // A channel and a block can have the same number.
-    let channel = |value: &Value| value.get("type").and_then(Value::as_str) == Some("Channel");
+    // A channel or a person can have the same number as a block.
+    let other = |value: &Value| {
+        let kind = value.get("type").and_then(Value::as_str);
+        kind.is_some_and(|kind| kind == "Channel" || is_person(kind))
+    };
     let mut blocks = page.data.into_iter();
     blocks
-        .find(|value| of(value) == Some(id) && !channel(value))
+        .find(|value| of(value) == Some(id) && !other(value))
         .and_then(|value| parse(value).ok())
 }
 

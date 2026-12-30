@@ -22,9 +22,10 @@ use crate::connect::{self, Linking, Refusal};
 use crate::describe::{Describer, Home, Reader};
 use crate::model::{self, Account, ChannelInfo, Item, Key};
 use crate::moving::Reels;
+use crate::news::Tapes;
 use crate::order::{BlockOrder, ChannelOrder};
 use crate::originals::{Folder, Originals};
-use crate::page;
+use crate::page::{self, Page};
 use crate::queue::{Job, Queue};
 use crate::revise::Texts;
 use crate::search::{Index, Results, SearchJob};
@@ -125,6 +126,8 @@ pub enum Event {
     },
     /// The page did not come.
     FollowingFailed(u32),
+    /// The number of notifications that the user did not read.
+    Unread(u32),
     /// The offline copy.
     Sync(SyncState),
     /// The search in images: its options and its progress.
@@ -278,6 +281,9 @@ pub(crate) struct Shared {
     index: Mutex<Index>,
     /// The blocks that the user removes in this moment, with their channels.
     hidden: Mutex<Vec<(Arc<str>, u64)>>,
+    /// The feed and the notifications.
+    pub(crate) tapes: Tapes,
+    pub(crate) news_requests: Mutex<()>,
     /// The number of changes and uploads that are not complete.
     pub(crate) open_changes: AtomicUsize,
     /// The additions whose files are not in the storage.
@@ -356,6 +362,8 @@ impl Engine {
             searches: Queue::default(),
             index: Mutex::default(),
             hidden: Mutex::default(),
+            tapes: Mutex::default(),
+            news_requests: Mutex::default(),
             open_changes: AtomicUsize::new(0),
             uploads: Mutex::default(),
             watches: Mutex::default(),
@@ -613,6 +621,9 @@ impl Engine {
     pub fn open(&self, slug: Arc<str>, order: BlockOrder) -> u64 {
         let open = self.opens.fetch_add(1, Ordering::Relaxed) + 1;
         self.in_background(move |shared| {
+            if Page::of(&slug) == Some(Page::News) {
+                return shared.open_news(open, &slug);
+            }
             if let Ok(Some(info)) = shared.store.info(&slug) {
                 let total = info.total;
                 (shared.sink)(Event::Info {
@@ -762,8 +773,8 @@ impl Shared {
     /// Finds the account of `token`, then its channels. A `new` token becomes
     /// the token of the app only if the server accepts it.
     fn connect(&self, token: &str, new: bool) {
-        let account = match self.client.account(token) {
-            Ok(account) => account,
+        let (account, unread) = match self.client.account(token) {
+            Ok(answer) => answer,
             Err(error) => return (self.sink)(Event::SignInFailed(error)),
         };
         if new {
@@ -783,6 +794,7 @@ impl Shared {
             account: account.clone(),
             new_token: new.then(|| token.to_owned()),
         });
+        (self.sink)(Event::Unread(unread));
         if let Err(error) = self.sync_channels(&account) {
             (self.sink)(Event::ChannelsFailed(error));
         }
@@ -800,6 +812,7 @@ impl Shared {
         let hidden = self.hidden.lock();
         hidden.unwrap_or_else(|poison| poison.into_inner()).clear();
         self.uploads().clear();
+        self.tapes().clear();
         self.watches().clear();
         self.opened.wipe();
         if let Err(error) = self.disk.wipe() {
@@ -819,7 +832,14 @@ impl Shared {
     /// the server gives only the public channels. Thus this checks it first.
     pub(crate) fn list_again(&self) -> Result<(), Error> {
         match self.client.known_token() {
-            Some(token) => self.sync_channels(&self.client.account(&token)?),
+            Some(token) => {
+                let session = self.store.session();
+                let (account, unread) = self.client.account(&token)?;
+                if self.store.session() == session {
+                    (self.sink)(Event::Unread(unread));
+                }
+                self.sync_channels(&account)
+            }
             None => Ok(()),
         }
     }
@@ -901,6 +921,9 @@ impl Shared {
             page,
         } = *job;
         let session = self.store.session();
+        if Page::of(slug) == Some(Page::News) {
+            return self.fetch_news(open, slug, page);
+        }
         if page == INFO_PAGE {
             return match self.client.channel(slug) {
                 Ok(info) => {

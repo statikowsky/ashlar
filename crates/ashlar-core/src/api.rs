@@ -12,6 +12,7 @@ use ureq::{Agent, Body, SendBody};
 use crate::PER_PAGE;
 use crate::block::{self, Block};
 use crate::model::{self, Account, ChannelInfo, Item, Key, Linked, Visibility};
+use crate::news;
 use crate::order::BlockOrder;
 use crate::page::Page;
 use crate::revise::{Fields, Texts};
@@ -266,7 +267,9 @@ impl Client {
 
     /// The account of `token`. This does not use or change the token of the
     /// client.
-    pub fn account(&self, token: &str) -> Result<Account, Error> {
+    ///
+    /// The number of notifications that the user did not read comes with it.
+    pub fn account(&self, token: &str) -> Result<(Account, u32), Error> {
         let answer = self.get("/me", None, Some(token))?;
         model::parse_me(&answer.body).map_err(bad_json)
     }
@@ -307,6 +310,38 @@ impl Client {
     pub fn channels_of(&self, user: u64, page: u32, etag: Option<&str>) -> Result<Contents, Error> {
         let path = format!("/users/{user}/{CHANNELS_OF}");
         self.page(&path, page, etag)
+    }
+
+    /// A part of the feed or of the notifications, and the cursor of the next
+    /// part.
+    pub(crate) fn news(
+        &self,
+        address: &str,
+        next: Option<&str>,
+    ) -> Result<(Vec<news::Entry>, Option<String>), Error> {
+        let name = if address == news::NOTICES {
+            "notifications"
+        } else {
+            "feed"
+        };
+        let next = next.map(|next| format!("&next={}", encoded(next)));
+        let next = next.unwrap_or_default();
+        let path = format!("/me/{name}?limit={PER_PAGE}{next}");
+        let answer = self.get(&path, None, self.token().as_deref());
+        news::parse(&answer.map_err(Error::of_page)?.body).map_err(bad_json)
+    }
+
+    /// Marks a notification as read, or all of them. Gives the number of the
+    /// others.
+    pub(crate) fn read_news(&self, id: Option<u64>, token: &str) -> Result<u32, Error> {
+        let path = match id {
+            Some(id) => format!("/me/notifications/{id}/read"),
+            None => "/me/notifications/read".into(),
+        };
+        let answer = self.write(&path, &json!({}), token)?;
+        let json: Value = serde_json::from_slice(&answer).map_err(bad_json)?;
+        let left = json.pointer("/meta/notifications").and_then(Value::as_u64);
+        Ok(left.unwrap_or(0) as u32)
     }
 
     /// The channels that a user follows, the last followed one first.
@@ -722,6 +757,20 @@ impl Client {
         to.seek(SeekFrom::Start(start))?;
         copy(&mut response, to, |count| goes_on(start + count))
     }
+}
+
+/// A text as a part of an address.
+fn encoded(text: &str) -> String {
+    let mut encoded = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                encoded.push(byte.into());
+            }
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
 }
 
 fn arrived(status: u16) -> Result<(), FileError> {

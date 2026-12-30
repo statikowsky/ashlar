@@ -440,7 +440,7 @@ impl Entry {
         };
         let extension = file.map(originals::extension).unwrap_or_default();
         let kind = match item.kind {
-            Kind::Channel | Kind::Other | Kind::Pending => return None,
+            Kind::Channel | Kind::Person | Kind::Other | Kind::Pending => return None,
             Kind::Text => Type::Text,
             Kind::Image if extension == "gif" => Type::Gif,
             Kind::Image => Type::Image,

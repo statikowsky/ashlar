@@ -8,6 +8,7 @@ mod add;
 mod care;
 mod connect;
 mod menu;
+mod news;
 mod order;
 mod revise;
 mod search;
@@ -43,7 +44,9 @@ use crate::place;
 use crate::scrollbar::Scrollbar;
 use crate::secrets;
 use crate::settings::{Mark, Settings, plural};
-use crate::sidebar::{self, ChannelMenu, OpenChannel, ShowFollowed, Sidebar, WantFollowed};
+use crate::sidebar::{
+    self, ChannelMenu, OpenChannel, OpenNews, ShowFollowed, Sidebar, WantFollowed,
+};
 use crate::slider::{Slide, Slider};
 use crate::system;
 use crate::theme::Theme;
@@ -57,6 +60,7 @@ pub use care::{Care, Places};
 use connect::Links;
 use menu::{Act, Menu};
 pub use menu::{order_blocks, order_channels};
+pub use news::{OpenFeed, OpenNotices, ReadNotices};
 use order::{Card, Carried};
 use revise::Revisions;
 use search::{BARS, Search};
@@ -488,6 +492,10 @@ impl Browser {
         if self.sidebar.is_none() {
             let shows_followed = self.engine.shows_following();
             let sidebar = cx.new(|_| Sidebar::new(account, self.channel_order, shows_followed));
+            cx.subscribe(&sidebar, |this, _, OpenNews(address), cx| {
+                this.open_news(address, cx);
+            })
+            .detach();
             cx.subscribe(&sidebar, |this, _, WantFollowed(page), _| {
                 this.engine.find_following(*page);
             })
@@ -667,6 +675,11 @@ impl Browser {
                 self.set_channels(channels, cx);
                 self.ask_search(false, cx);
             }
+            Event::Unread(unread) => {
+                if let Some(sidebar) = &self.sidebar {
+                    sidebar.update(cx, |sidebar, cx| sidebar.set_unread(unread, cx));
+                }
+            }
             Event::Following {
                 page,
                 channels,
@@ -842,6 +855,7 @@ impl Browser {
             height: size.height.as_f32() - self.above(),
             caption: match self.search {
                 Some(_) => search::CAPTION,
+                None if self.shows_news() => search::CAPTION,
                 None => cell::CAPTION,
             },
             items: self.list().len(),
@@ -1130,8 +1144,9 @@ impl Browser {
         let Some(item) = self.list().item(index).cloned() else {
             return;
         };
-        match (&item.slug, item.kind) {
-            (Some(slug), Kind::Channel) => self.open(slug.clone(), cx),
+        self.read_news(index, cx);
+        match item.page() {
+            Some(page) => self.open(page.clone(), cx),
             // The server does not have it yet.
             _ if item.key().is_draft() => {}
             _ if outside => {
@@ -1203,7 +1218,7 @@ impl Browser {
                 return None;
             }
             let item = self.list().item(index);
-            if item.is_none_or(|item| item.kind != Kind::Channel && !item.key().is_draft()) {
+            if item.is_none_or(|item| item.is_block()) {
                 return Some(index);
             }
         }
@@ -1316,7 +1331,7 @@ impl Browser {
         }
         // The page of the block came, and the block is a channel.
         let item = self.list().item(self.at);
-        if item.is_some_and(|item| item.kind == Kind::Channel) {
+        if item.is_some_and(|item| item.page().is_some()) {
             let next = self.neighbor(self.at, self.step);
             match next.or_else(|| self.neighbor(self.at, -self.step)) {
                 Some(index) => self.at = index,
@@ -1500,6 +1515,13 @@ impl Browser {
                 commands.insert(0, ("New Text…", Box::new(NewText)));
             }
             commands.insert(0, ("Search in Your Channels", Box::new(OpenSearch)));
+        }
+        if signed_in {
+            commands.push(("Feed", Box::new(OpenFeed)));
+            commands.push(("Notifications", Box::new(OpenNotices)));
+        }
+        if self.unread(cx) > 0 {
+            commands.push(("Mark All Notifications as Read", Box::new(ReadNotices)));
         }
         let block = self.block_is_open(cx);
         if self.item_to_like(cx).is_some() {
@@ -1708,6 +1730,12 @@ impl Browser {
     }
 
     fn refresh(&mut self, _: &Refresh, _: &mut Window, cx: &mut Context<Self>) {
+        if self.shows_news()
+            && !self.block_is_open(cx)
+            && let Some(slug) = self.slug.clone()
+        {
+            self.open_news(&slug, cx);
+        }
         self.channel.mark_stale();
         self.thumbs.retry();
         self.engine.refresh_channels();
@@ -1795,6 +1823,8 @@ impl Browser {
         let right = self.message.clone().or_else(|| {
             let total = self.channel.len();
             let name = if self.shows_page() { "channel" } else { "item" };
+            // The news have no number: the server does not know it.
+            let info = info.filter(|_| !self.shows_news());
             info.map(|_| plural(total, name).into())
         });
         div()
@@ -1821,6 +1851,7 @@ impl Browser {
                     .text_color(theme.text_muted)
                     .child(text)
             }))
+            .children(self.read_button(theme, cx).map(control))
             .child(
                 div()
                     .flex_none()
@@ -2171,6 +2202,8 @@ impl Browser {
         let like = self.like_button(index, &item, place, theme, cx);
         let carried = self.carried.as_ref();
         let is_carried = carried.is_some_and(|carried| carried.key == item.key());
+        let news = item.news.as_ref();
+        let news = news.map(|news| self.news_line(index, news, sides, theme, cx));
         let card = (self.orders && !item.key().is_draft()).then(|| image.clone());
         cell.cursor_pointer()
             .debug_selector(|| format!("block-{index}"))
@@ -2200,7 +2233,8 @@ impl Browser {
             .children(like)
             .child(
                 cell::caption(&item, self.grid.caption, sides, theme)
-                    .children(self.result_channel(index, sides, theme, cx)),
+                    .children(self.result_channel(index, sides, theme, cx))
+                    .children(news),
             )
     }
 
@@ -2279,8 +2313,13 @@ impl Browser {
                     key_for(&Paste, cx).unwrap_or_default()
                 )
                 .into(),
-                (None, Some(_)) if self.shows_page() && self.channel.is_loaded() => {
-                    "There are no channels here".into()
+                (None, Some(_)) if self.shows_page() => {
+                    match (self.channel.is_fresh(1), self.shows_news()) {
+                        (true, true) => "There is no news",
+                        (true, false) => "There are no channels here",
+                        _ => "",
+                    }
+                    .into()
                 }
                 (None, Some(_)) if self.channel.is_loaded() => match self.channel_to_fill(cx) {
                     Some(_) => "This channel is empty. Paste something, or drop files here.",
@@ -2489,6 +2528,9 @@ impl Render for Browser {
             .on_action(cx.listener(Self::check_data))
             .on_action(cx.listener(Self::repair_data))
             .on_action(cx.listener(Self::toggle_activity))
+            .on_action(cx.listener(Self::open_feed))
+            .on_action(cx.listener(Self::open_notices))
+            .on_action(cx.listener(Self::read_notices))
             .on_action(cx.listener(Self::toggle_play))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::open_palette))
@@ -2690,6 +2732,7 @@ mod tests {
             visibility: Visibility::Private,
             updated: None,
             author: None,
+            news: None,
         }
     }
 
@@ -2832,10 +2875,9 @@ mod tests {
     fn the_sidebar_opens_channels_and_back_returns(cx: &mut TestAppContext) {
         let (browser, cx) = window(cx);
         sign_in(&browser, cx);
-        // The third row of the list.
-        click(100.0, 48.0 + 2.5 * 28.0, cx);
+        press("channel-2", cx);
         assert_eq!(slug(&browser, cx).as_deref(), Some("c2"));
-        click(100.0, 48.0 + 4.5 * 28.0, cx);
+        press("channel-4", cx);
         assert_eq!(slug(&browser, cx).as_deref(), Some("c4"));
         cx.simulate_keystrokes("escape");
         assert_eq!(slug(&browser, cx).as_deref(), Some("c2"));

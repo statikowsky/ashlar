@@ -199,6 +199,7 @@ mod tests {
             visibility: Visibility::Public,
             updated: None,
             author: None,
+            news: None,
         }
     }
 

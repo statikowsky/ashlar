@@ -5,6 +5,8 @@
 
 use std::sync::Arc;
 
+use crate::news;
+
 const PERSON: &str = "@user/";
 const GROUP: &str = "@group/";
 
@@ -15,18 +17,23 @@ pub enum Page<'a> {
     Person(&'a str),
     /// The channels of a group.
     Group(&'a str),
+    /// The feed or the notifications: see [`crate::news`].
+    News,
 }
 
 impl<'a> Page<'a> {
     /// There is no page if this is the slug of a channel.
     pub fn of(address: &'a str) -> Option<Self> {
         let person = address.strip_prefix(PERSON).map(Self::Person);
-        person.or_else(|| address.strip_prefix(GROUP).map(Self::Group))
+        let group = || address.strip_prefix(GROUP).map(Self::Group);
+        let news = || news::title(address).map(|_| Self::News);
+        person.or_else(group).or_else(news)
     }
 
-    /// The path in the API of a person or a group.
+    /// The path in the API.
     pub(crate) fn path(self) -> String {
         match self {
+            Self::News => "/me/feed".into(),
             Self::Person(id) => format!("/users/{id}"),
             Self::Group(id) => format!("/groups/{id}"),
         }
@@ -61,6 +68,7 @@ mod tests {
             assert!(is_page(&address));
             assert_eq!(Page::of(&address), Some(page));
         }
+        assert_eq!(Page::of(news::FEED), Some(Page::News));
         assert_eq!(Page::Group("3").path(), "/groups/3");
     }
 }

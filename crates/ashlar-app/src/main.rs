@@ -45,10 +45,10 @@ use gpui::{
 use crate::browser::{
     Back, Bottom, Browser, Connect, CopyImage, DeleteChannel, EditBlock, EditChannel,
     FilterChannel, JumpBack, JumpForward, MoreLikeThis, MoveToBottom, MoveToTop, NewChannel,
-    NewText, NextBlock, OpenPalette, OpenSearch, OpenSettings, OrderBlocks, OrderChannels,
-    PageDown, PageUp, Paste, PlayOrScroll, PreviousBlock, Quit, Refresh, RemoveBlock,
-    ShowDataFolder, SignIn, SignOut, ToggleInfo, TogglePlay, ToggleSidebar, ToggleSound,
-    ToggleSync, Top, Undo, ZoomIn, ZoomOut, ZoomReset, order_blocks, order_channels,
+    NewText, NextBlock, OpenFeed, OpenNotices, OpenPalette, OpenSearch, OpenSettings, OrderBlocks,
+    OrderChannels, PageDown, PageUp, Paste, PlayOrScroll, PreviousBlock, Quit, Refresh,
+    RemoveBlock, ShowDataFolder, SignIn, SignOut, ToggleInfo, TogglePlay, ToggleSidebar,
+    ToggleSound, ToggleSync, Top, Undo, ZoomIn, ZoomOut, ZoomReset, order_blocks, order_channels,
 };
 
 use measure::Step;
@@ -356,6 +356,8 @@ fn commands(cx: &mut App) {
         ]),
         Menu::new("View").items([
             MenuItem::action("Commands…", OpenPalette),
+            MenuItem::action("Feed", OpenFeed),
+            MenuItem::action("Notifications", OpenNotices),
             MenuItem::action("Show or Hide the Sidebar", ToggleSidebar),
             MenuItem::submenu(
                 Menu::new("Order of the Blocks").items(

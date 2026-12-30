@@ -260,6 +260,25 @@ impl ChannelState {
         self.info.is_some() || !self.items.is_empty()
     }
 
+    /// True after the server gave this page.
+    pub fn is_fresh(&self, page: u32) -> bool {
+        let page = self.pages.get(page as usize);
+        page.is_some_and(|page| page.fresh)
+    }
+
+    /// Shows a notification as read, or all of them.
+    pub fn read_news(&mut self, id: Option<u64>) {
+        for item in self.items.iter_mut().flatten() {
+            let news = item.news.as_ref();
+            if news.is_some_and(|news| news.unread && id.is_none_or(|id| id == news.id))
+                && let Some(news) = &mut Arc::make_mut(item).news
+            {
+                Arc::make_mut(news).unread = false;
+            }
+        }
+        self.edit();
+    }
+
     fn page(&mut self, page: u32) -> &mut Page {
         let index = page as usize;
         if self.pages.len() <= index {
@@ -362,6 +381,7 @@ mod tests {
             visibility: Default::default(),
             updated: None,
             author: None,
+            news: None,
         })
         .collect()
     }

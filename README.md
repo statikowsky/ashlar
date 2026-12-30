@@ -51,6 +51,16 @@ A click on a block opens it in Ashlar, with its information at the right.
 
 A right click on an image, in the grid or in an open block, copies the original image for other apps. The copy is a PNG, and a GIF gives its first picture.
 
+### Feed and notifications
+
+`Feed` and `Notifications` are at the top of the sidebar. They need a sign-in.
+
+- Both are grids. A cell shows the block, the channel or the person, and the line below it says who did it, what, and when: `Eva → Signs · 3 h` is a new connection. A click on a name opens the person or the channel.
+- A block opens as in a channel: you can connect it, copy it, and go to the next one.
+- Ashlar gets the news only when you open them. A click on `Feed`, or ⌘R, gets the newest ones.
+- The number at `Notifications` is how many you did not open. It comes with the check of your account at the start, with ⌘R, and with the check of the offline copy.
+- A notification is "read" only after you click it. `Mark all as read` is in the header.
+
 ### Make and change channels
 
 ⌘N, or the `+` button above the sidebar, makes a channel. Give it a title, a description, and who can see it: private (the start value), closed or public. Then it opens, and you can add blocks.

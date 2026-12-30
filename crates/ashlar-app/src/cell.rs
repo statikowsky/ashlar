@@ -54,6 +54,10 @@ pub fn square(item: &Item, image: Option<Arc<RenderImage>>, sides: Sides, theme:
                     .top(px((side - sides.text) / 2.0))
                     .size(text_side),
             ),
+        (_, Kind::Person) => square
+            .border_1()
+            .border_color(theme.line)
+            .child(person(item, image, theme).size_full()),
         (Some(thumb), _) => {
             let place = image_place(side, thumb.aspect);
             let place = div()
@@ -103,6 +107,39 @@ fn channel(item: &Item) -> Div {
         )
 }
 
+/// The side of the image of a person. The server has only a small one.
+const FACE: f32 = 72.0;
+
+fn person(item: &Item, image: Option<Arc<RenderImage>>, theme: &Theme) -> Div {
+    let name = SharedString::from(item.title.clone().unwrap_or_default());
+    let face = div().flex_none().size(px(FACE)).bg(theme.empty);
+    let face = item.thumb.is_some().then(|| match image {
+        Some(image) => face.child(img(ImageSource::Render(image)).size_full()),
+        None => face,
+    });
+    let channels = if item.count == 1 {
+        "channel"
+    } else {
+        "channels"
+    };
+    let count = (item.count > 0).then(|| {
+        let count = div().text_size(px(12.0)).text_color(theme.text_muted);
+        count.child(format!("{} {channels}", item.count))
+    });
+    let name = div().w_full().text_size(px(15.0)).truncate().child(name);
+    div()
+        .p_3()
+        .flex()
+        .flex_col()
+        .justify_center()
+        .items_center()
+        .text_center()
+        .gap_2()
+        .children(face)
+        .child(name)
+        .children(count)
+}
+
 fn text(item: &Item, theme: &Theme) -> Div {
     let body = div().p_3().text_color(theme.text);
     match &item.text {
@@ -129,9 +166,12 @@ pub fn below(sides: Sides) -> Div {
 
 pub fn caption(item: &Item, height: f32, sides: Sides, theme: &Theme) -> Div {
     let title = match item.kind {
-        Kind::Channel => None,
+        Kind::Channel | Kind::Person => None,
         _ => item.title.clone(),
     };
+    // The words of a comment are more interesting than the title.
+    let words = item.news.as_ref().and_then(|news| news.words.as_deref());
+    let title = words.map(|words| format!("“{words}”").into()).or(title);
     let line = |title: Arc<str>| {
         let line = below(sides).truncate().text_center();
         line.child(SharedString::from(title))
@@ -154,6 +194,7 @@ fn kind_name(kind: Kind) -> &'static str {
         Kind::Attachment => "File",
         Kind::Embed => "Embed",
         Kind::Channel => "Channel",
+        Kind::Person => "Person",
         Kind::Other => "Not available",
         Kind::Pending => "In process…",
     }

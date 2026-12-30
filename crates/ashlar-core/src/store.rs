@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::PER_PAGE;
 use crate::model::{self, Account, ChannelInfo, Item, Key};
+use crate::news::NOTICES;
 use crate::order::{BlockOrder, ChannelOrder};
 use crate::sight::Sight;
 use crate::thumbs::ThumbKey;
@@ -379,6 +380,24 @@ impl Store {
         {
             info.title = title.clone();
             self.save_info(session, &info)?;
+        }
+        Ok(())
+    }
+
+    /// Marks a local notification as read, or all of them.
+    pub(crate) fn read_news(&self, session: u64, id: Option<u64>) -> Result<()> {
+        for (page, mut items) in self.pages(NOTICES)? {
+            for news in items.iter_mut().filter_map(|item| item.news.as_mut()) {
+                if news.unread && id.is_none_or(|id| id == news.id) {
+                    Arc::make_mut(news).unread = false;
+                }
+            }
+            if let Some(db) = self.db_in(session) {
+                db.execute(
+                    "UPDATE pages SET items = ?3 WHERE slug = ?1 AND page = ?2",
+                    params![NOTICES, page, json(&items)?],
+                )?;
+            }
         }
         Ok(())
     }
@@ -1080,6 +1099,7 @@ mod tests {
             visibility: Visibility::Private,
             updated: None,
             author: None,
+            news: None,
         }
     }
 

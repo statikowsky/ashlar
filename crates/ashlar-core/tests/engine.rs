@@ -543,7 +543,7 @@ fn route(request: &Request) -> (u16, Vec<u8>) {
         return match signed_in {
             true => (
                 200,
-                br#"{"id":7,"name":"Ana","slug":"ana","email":"ana@example.com"}"#.into(),
+                br#"{"id":7,"name":"Ana","slug":"ana","email":"ana@example.com","counts":{"channels":1,"notifications":2}}"#.into(),
             ),
             false => (401, b"{}".into()),
         };
@@ -567,6 +567,29 @@ fn route(request: &Request) -> (u16, Vec<u8>) {
             )
             .into(),
         );
+    }
+    if let Some(query) = path.strip_prefix("/v3/me/feed?limit=50") {
+        return (200, feed_part(query).into());
+    }
+    if path.starts_with("/v3/me/notifications?") {
+        let who = r#"{"id":8,"type":"User","name":"Eva"}"#;
+        let news = [1, 2, 3].map(|id| {
+            format!(
+                r#"{{"id":{id},"type":"Notification","kind":"followed_user","actor":{who},
+                "item":{who},"target":null,"parent":null,"is_read":{}}}"#,
+                id == 3
+            )
+        });
+        let news = news.join(",");
+        let answer =
+            format!(r#"{{"data":[{news}],"meta":{{"next_cursor":null,"has_more":false}}}}"#);
+        return (200, answer.into());
+    }
+    if path == "/v3/me/notifications/2/read" {
+        return (200, br#"{"meta":{"notifications":1},"data":{}}"#.into());
+    }
+    if path == "/v3/me/notifications/read" {
+        return (200, br#"{"meta":{"notifications":0}}"#.into());
     }
     // A person and a group with 60 channels. The rows of a page have the
     // opposite order.
@@ -646,6 +669,34 @@ fn route(request: &Request) -> (u16, Vec<u8>) {
         );
     }
     (404, b"{}".into())
+}
+
+/// The feed has 130 connections in parts of 40, and each part also has news
+/// that Ashlar does not know. The cursor is the number of the next one.
+fn feed_part(query: &str) -> String {
+    let start = query
+        .strip_prefix("&next=c%2F")
+        .map_or(0, |next| next.parse().unwrap());
+    let end = 130.min(start + 40);
+    let news = (start..end).map(|id| {
+        format!(
+            r#"{{"id":{id},"type":"Activity","kind":"added_block_to_channel","created_at":"1970-01-01T00:00:09Z",
+            "actor":{{"id":8,"type":"User","name":"Eva"}},"target":{{"id":4,"type":"Channel","slug":"s","title":"S"}},
+            "item":{{"id":{},"type":"Text","content":{{"plain":"text","markdown":"**text** {id}"}}}},"parent":null}}"#,
+            id + 1000
+        )
+    });
+    let news = news.collect::<Vec<_>>().join(",");
+    let next = if end < 130 {
+        format!(r#""c/{end}""#)
+    } else {
+        "null".into()
+    };
+    let more = end < 130;
+    format!(
+        r#"{{"data":[{{"id":0,"kind":"danced","actor":null}},{news}],
+        "meta":{{"limit":50,"next_cursor":{next},"prev_cursor":null,"has_more":{more}}}}}"#
+    )
 }
 
 /// A channel with 60 blocks: the block 60 is at the top, and the block 7 came
@@ -764,6 +815,107 @@ fn the_followed_channels_come_only_page_by_page() {
     let failed = |event| matches!(event, Event::FollowingFailed(1)).then_some(());
     wait(&events, failed);
     assert_eq!(server.requests("/following").len(), 3);
+}
+
+fn next_page(events: &Receiver<Event>) -> (u32, Vec<Item>, usize, bool) {
+    wait(events, |event| match event {
+        Event::Page {
+            page,
+            items,
+            total,
+            fresh,
+            ..
+        } => Some((page, items, total, fresh)),
+        _ => None,
+    })
+}
+
+#[test]
+fn the_feed_has_pages_as_a_channel() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = signed_in(&server, dir.path());
+    let (feed, order): (Arc<str>, _) = ("@feed".into(), BlockOrder::Channel);
+    let open = engine.open(feed.clone(), order);
+    engine.want_pages(open, &feed, order, &[1]);
+    let get = |events: &Receiver<Event>| {
+        let (page, items, total, fresh) = next_page(events);
+        let ids: Vec<_> = items.iter().map(|item| item.id - 1000).collect();
+        let is_row = ids.iter().zip(ids[0]..).all(|(a, b)| *a == b);
+        assert!(is_row, "{ids:?}");
+        (page, ids[0], ids.len(), total, fresh)
+    };
+    // The parts of the server have another size than the pages. There is one
+    // page more, until the end is known.
+    assert_eq!(get(&events), (1, 0, 50, 100, true));
+    assert_eq!(server.requests("/me/feed").len(), 2);
+    engine.want_pages(open, &feed, order, &[2]);
+    assert_eq!(get(&events), (2, 50, 50, 150, true));
+    engine.want_pages(open, &feed, order, &[3]);
+    assert_eq!(get(&events), (3, 100, 30, 130, true));
+    assert_eq!(server.requests("/me/feed").len(), 4);
+    // The full data of a block is in the local page.
+    engine.want_blocks(vec![BlockJob {
+        slug: feed.clone(),
+        order,
+        page: 2,
+        id: 1060,
+    }]);
+    let block = wait(&events, |event| match event {
+        Event::Block(block) => Some(block),
+        _ => None,
+    });
+    assert_eq!(block.text[0].text, "text 60");
+    assert!(server.requests("/v3/blocks/").is_empty());
+    // The user goes back to the list: it is as before, without a request.
+    let open = engine.open(feed.clone(), order);
+    engine.want_pages(open, &feed, order, &[2]);
+    assert_eq!(get(&events), (2, 50, 50, 130, true));
+    assert_eq!(server.requests("/me/feed").len(), 4);
+    // The user opens it again: the old start shows until the new one comes.
+    engine.renew_news("@feed");
+    let open = engine.open(feed.clone(), order);
+    assert_eq!(get(&events), (1, 0, 50, 50, false));
+    engine.want_pages(open, &feed, order, &[1]);
+    assert_eq!(get(&events), (1, 0, 50, 100, true));
+    assert_eq!(engine.last_opened(), None);
+}
+
+#[test]
+fn a_notification_is_read_only_after_the_user_opened_it() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = server.engine(dir.path());
+    engine.sign_in(TOKEN.into());
+    let left = |events: &Receiver<Event>| {
+        wait(events, |event| match event {
+            Event::Unread(left) => Some(left),
+            _ => None,
+        })
+    };
+    assert_eq!(left(&events), 2);
+    let (list, order): (Arc<str>, _) = ("@notifications".into(), BlockOrder::Channel);
+    let unread = |events: &Receiver<Event>| {
+        let open = engine.open(list.clone(), order);
+        engine.want_pages(open, &list, order, &[1]);
+        let (_, items, total, _) = next_page(events);
+        assert_eq!((items.len(), total), (3, 3));
+        let news = items.iter().filter_map(|item| item.news.as_ref());
+        let unread = news.filter(|news| news.unread).map(|news| news.id);
+        unread.collect::<Vec<_>>()
+    };
+    assert_eq!(unread(&events), [1, 2]);
+    assert!(server.changes().is_empty());
+    engine.read_news(Some(2));
+    assert_eq!(left(&events), 1);
+    assert_eq!(unread(&events), [1]);
+    engine.read_news(None);
+    assert_eq!(left(&events), 0);
+    assert!(unread(&events).is_empty());
+    let paths = server.changes().into_iter().map(|request| request.path);
+    let paths: Vec<_> = paths.collect();
+    assert_eq!(
+        paths,
+        ["/v3/me/notifications/2/read", "/v3/me/notifications/read"]
+    );
 }
 
 #[test]

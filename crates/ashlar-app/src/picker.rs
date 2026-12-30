@@ -748,6 +748,7 @@ mod tests {
             visibility: Visibility::Private,
             updated: None,
             author: None,
+            news: None,
         };
         Channels {
             all: (0..).zip(titles).map(channel).collect(),

@@ -34,6 +34,11 @@ pub const FILTER: &str = icon!(r#"<path d="M1.5 4h13M4 8h8M6.5 12h3"/>"#);
 pub const CLOSE: &str = icon!(r#"<path d="M4 4l8 8M12 4l-8 8"/>"#);
 pub const PICTURE: &str =
     icon!(r#"<rect x="2" y="3" width="12" height="10"/><path d="M2 11l4-4 3 3 2-2 3 3"/>"#);
+pub const FEED: &str = icon!(
+    r#"<rect x="2" y="2.5" width="4.5" height="4.5"/><rect x="2" y="9" width="4.5" height="4.5"/><path d="M9 4.75h5M9 11.25h5"/>"#
+);
+pub const BELL: &str =
+    icon!(r#"<path d="M2.5 11.5h11M4 11.5v-4.5a4 4 0 0 1 8 0v4.5M6.5 13.75h3"/>"#);
 /// A group that is open, and one that is closed.
 pub const OPENED: &str = icon!(r#"<path d="M4 6l4 4 4-4"/>"#);
 pub const CLOSED: &str = icon!(r#"<path d="M6 4l4 4-4 4"/>"#);
