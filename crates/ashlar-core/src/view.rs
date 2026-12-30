@@ -13,7 +13,7 @@ use fast_image_resize::Resizer;
 use crate::api::{Error, FileError};
 use crate::block::{self, Block};
 use crate::engine::{Engine, Event, Shared};
-use crate::order::BlockOrder;
+use crate::order::{BlockOrder, ConnectionOrder};
 use crate::originals::{Original, mark_as_download, size_of};
 use crate::queue::Job;
 use crate::thumbs::{Decoded, ThumbKey, decode_original, to_png};
@@ -78,16 +78,31 @@ impl Engine {
         self.shared.pictures.replace(jobs);
     }
 
-    /// Asks for the channels that have the block: one API request.
-    pub fn find_channels(&self, block: u64) {
+    /// Asks for a page of the channels that have the block: one API request.
+    /// [`Event::AlsoIn`] has the answer.
+    pub fn find_channels(&self, block: u64, order: ConnectionOrder, page: u32) {
         self.in_background(move |shared| {
-            if let Ok((channels, total)) = shared.client.channels_with(block) {
-                (shared.sink)(Event::AlsoIn {
+            let session = shared.store.session();
+            let answer = shared.client.channels_with(block, order, page);
+            // The user signed out during the request.
+            if shared.store.session() != session {
+                return;
+            }
+            (shared.sink)(match answer {
+                Ok((channels, total)) => Event::AlsoIn {
                     block,
+                    order,
+                    page,
                     channels,
                     total,
-                });
-            }
+                },
+                Err(error) => Event::AlsoFailed {
+                    block,
+                    order,
+                    page,
+                    error,
+                },
+            });
         });
     }
 

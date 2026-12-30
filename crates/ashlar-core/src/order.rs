@@ -54,6 +54,58 @@ impl ChannelOrder {
     }
 }
 
+/// The order of the channels that have a block.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ConnectionOrder {
+    /// The last channel that got the block is first.
+    #[default]
+    Newest,
+    Oldest,
+    Name,
+    /// The channel with the most blocks is first.
+    Size,
+    /// The last changed one is first.
+    Changed,
+}
+
+impl ConnectionOrder {
+    pub const ALL: [Self; 5] = [
+        Self::Newest,
+        Self::Oldest,
+        Self::Name,
+        Self::Size,
+        Self::Changed,
+    ];
+
+    /// Are.na does not have this order: all channels must be here for it.
+    pub fn needs_all(self) -> bool {
+        !matches!(self, Self::Newest | Self::Oldest)
+    }
+
+    /// The name of the order in the API.
+    pub(crate) fn sort(self) -> &'static str {
+        match self {
+            Self::Oldest => "created_at_asc",
+            _ => "created_at_desc",
+        }
+    }
+
+    /// The places of the channels in this order. The first two orders are
+    /// the ones of the server, so they change nothing.
+    pub(crate) fn places(self, channels: &[Item]) -> Vec<usize> {
+        match self {
+            Self::Name => ChannelOrder::Name.places(channels),
+            Self::Size => ChannelOrder::Size.places(channels),
+            Self::Newest | Self::Oldest => (0..channels.len()).collect(),
+            Self::Changed => {
+                let mut places: Vec<usize> = (0..channels.len()).collect();
+                places.sort_by(|&a, &b| channels[b].updated.cmp(&channels[a].updated));
+                places
+            }
+        }
+    }
+}
+
 /// The order of the blocks in a channel. The order "last changed" of Are.na is
 /// not here: it uses the time when a connection changed, which nobody sees.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

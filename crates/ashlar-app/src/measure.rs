@@ -17,7 +17,7 @@ use ashlar_core::{
 use gpui::{
     Action, App, ClipboardItem, Entity, ExternalPaths, FileDropEvent, InputEvent as _, Keystroke,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Point,
-    TouchPhase, Window,
+    ScrollDelta, ScrollEvent, TouchPhase, Window, point, px,
 };
 
 use crate::browser::{Browser, MoreLikeThis};
@@ -465,6 +465,8 @@ pub enum Step {
     Press(Keystroke, Option<Point<Pixels>>),
     /// The mouse stays there until the note of a button shows.
     Hover(Point<Pixels>),
+    /// The wheel moves the content up by this much.
+    Scroll(Point<Pixels>, Pixels),
     /// A text or an image file, without the clipboard: the user needs that.
     Paste(ClipboardItem),
     /// Moves a block with the mouse, from one place to another one. With
@@ -539,6 +541,15 @@ impl Step {
                     window.dispatch_event(event.to_platform_input(), cx);
                 }
                 window.dispatch_keystroke(key, cx);
+                return STEP;
+            }
+            Self::Scroll(position, by) => {
+                let event = ScrollEvent {
+                    position,
+                    delta: ScrollDelta::Pixels(point(px(0.0), -by)),
+                    ..Default::default()
+                };
+                window.dispatch_event(event.to_platform_input(), cx);
                 return STEP;
             }
             Self::Click(at, button) => (at, Some(button)),

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ashlar_core::page::Scope;
-use ashlar_core::{BlockJob, BlockOrder, ChannelOrder, Item, Kind};
+use ashlar_core::{BlockJob, BlockOrder, ChannelOrder, ConnectionOrder, Item, Kind};
 use gpui::prelude::*;
 use gpui::{
     Action, Anchor, AnyElement, Bounds, ClipboardEntry, ClipboardItem, Context, Image, ImageFormat,
@@ -16,7 +16,8 @@ use super::explore::{LookIn, SortResults};
 use super::export::{self, SHOW};
 use super::{
     Browser, Connect, CopyImage, CopyLink, DeleteChannel, EditBlock, EditChannel, MoveToBottom,
-    MoveToTop, OrderBlocks, OrderChannels, RemoveBlock, SaveFile, SelectBlock, SignInPanel, Undo,
+    MoveToTop, OrderBlocks, OrderChannels, OrderOthers, RemoveBlock, SaveFile, SelectBlock,
+    SignInPanel, Undo,
 };
 use crate::theme::Theme;
 use crate::tools::key_for;
@@ -46,6 +47,8 @@ pub enum Menu {
     Channels(Bounds<Pixels>),
     /// The order of the blocks.
     Blocks(Bounds<Pixels>),
+    /// The order of the other channels of the open block.
+    Others(Bounds<Pixels>),
     /// The order of the results from Are.na.
     Sorts(Bounds<Pixels>),
     /// Where the search in Are.na looks.
@@ -74,6 +77,16 @@ fn block_order(order: BlockOrder) -> &'static str {
         BlockOrder::Channel => "Order of the channel",
         BlockOrder::Newest => "Newest first",
         BlockOrder::Oldest => "Oldest first",
+    }
+}
+
+fn other_order(order: ConnectionOrder) -> &'static str {
+    match order {
+        ConnectionOrder::Newest => "Newest first",
+        ConnectionOrder::Oldest => "Oldest first",
+        ConnectionOrder::Name => channel_order(ChannelOrder::Name),
+        ConnectionOrder::Size => channel_order(ChannelOrder::Size),
+        ConnectionOrder::Changed => channel_order(ChannelOrder::Changed),
     }
 }
 
@@ -386,6 +399,14 @@ impl Browser {
                 });
                 (below(*button), lines.into())
             }
+            Menu::Others(button) => {
+                let (now, choices) = self.viewer.read(cx).channel_orders()?;
+                let lines = choices.into_iter().map(|it| {
+                    let name = other_order(it);
+                    order(name, name, it == now, Box::new(OrderOthers(it)))
+                });
+                (below(*button), lines.collect())
+            }
             Menu::Sorts(button) => {
                 let (now, choices) = self.sorts()?;
                 let lines = choices.iter().map(|&it| {
@@ -469,6 +490,16 @@ impl Browser {
         self.show_edits(cx);
         self.start_list(0.0);
         cx.notify();
+    }
+
+    pub(super) fn order_others(
+        &mut self,
+        order: &OrderOthers,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.viewer
+            .update(cx, |viewer, cx| viewer.order_channels(order.0, cx));
     }
 
     fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {

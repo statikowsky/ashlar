@@ -10,11 +10,12 @@ use ureq::http::{HeaderMap, Response};
 use ureq::{Agent, Body, SendBody};
 
 use crate::PER_PAGE;
+use crate::also;
 use crate::block::{self, Block};
 use crate::comments::{self, Comment, Comments};
 use crate::model::{self, Account, ChannelInfo, Item, Key, Linked, Visibility};
 use crate::news;
-use crate::order::BlockOrder;
+use crate::order::{BlockOrder, ConnectionOrder};
 use crate::page::Page;
 use crate::revise::{Fields, Texts};
 use crate::shift::Movement;
@@ -404,10 +405,16 @@ impl Client {
         self.delete(&format!("/comments/{comment}"), token)
     }
 
-    /// The channels that have the block, the newest connection first, and
-    /// their number. The list has at most one page.
-    pub fn channels_with(&self, block: u64) -> Result<(Vec<Item>, usize), Error> {
-        let path = format!("/blocks/{block}/connections?per={PER_PAGE}");
+    /// A page of the channels that have the block, and the number of all of
+    /// them. The order is [`ConnectionOrder::Newest`] or the opposite one.
+    pub fn channels_with(
+        &self,
+        block: u64,
+        order: ConnectionOrder,
+        page: u32,
+    ) -> Result<(Vec<Item>, usize), Error> {
+        let (sort, per) = (order.sort(), also::PER);
+        let path = format!("/blocks/{block}/connections?sort={sort}&per={per}&page={page}");
         let answer = self.get(&path, None, self.token().as_deref())?;
         model::parse_page(&answer.body).map_err(bad_json)
     }

@@ -241,7 +241,8 @@ fn picture(image: WireImage) -> Option<Picture> {
 }
 
 /// "2024-08-03T01:37:15Z" is "3 Aug 2024".
-fn day(time: &str) -> Option<String> {
+/// The day of a time that the server wrote.
+pub fn day(time: &str) -> Option<String> {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];

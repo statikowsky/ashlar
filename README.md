@@ -52,7 +52,7 @@ A click on a block opens it in Ashlar, with its information at the right.
 - Links and other web pages: the preview, and a button that opens the page in the browser.
 - Other files: the preview, and a button that opens a local copy in its app. For a type that is not a document, a picture, a sound or a video, Ashlar only shows the file in its folder: anybody can add a file to an open channel.
 
-`Also in` shows the other channels of the block. It needs one API request, so it comes only when you stay at a block.
+`Also in` shows the other channels of the block. It needs one API request, so it comes only when you stay at a block. `and 282 more` opens the full list, and a click on its title closes it. The button next to the title changes the order: the newest or the oldest connection first, by name, the most blocks first, or the last changed one first. Are.na does not have the last three orders, so Ashlar gets all channels for them, and only up to 500.
 
 A right click on an image, in the grid or in an open block, copies the original image for other apps. The copy is a PNG, and a GIF gives its first picture.
 

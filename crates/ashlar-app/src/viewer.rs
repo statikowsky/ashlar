@@ -9,15 +9,15 @@ use std::time::{Duration, Instant};
 use ashlar_core::api::Error;
 use ashlar_core::thumbs::Decoded;
 use ashlar_core::{
-    Block, BlockJob, Engine, Event, FileState, Item, Kind, Media as Type, Next, PictureJob,
-    ThumbJob, ThumbKey, links,
+    Also, Block, BlockJob, ConnectionOrder, Engine, Event, FileState, Item, Kind, Media as Type,
+    Next, PictureJob, ThumbJob, ThumbKey, links,
 };
 use ashlar_media::Source;
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, EventEmitter, FocusHandle, ImageSource, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, NativeView, ObjectFit, ParentElement, PinchEvent,
-    Pixels, Point, Render, RenderImage, ScrollEvent, ScrollHandle, SharedString, Styled, Window,
-    div, img, point, prelude::*, px, relative, rgb,
+    AnyElement, Bounds, ClickEvent, Context, Entity, EventEmitter, FocusHandle, ImageSource,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, NativeView, ObjectFit, ParentElement,
+    PinchEvent, Pixels, Point, Render, RenderImage, ScrollEvent, ScrollHandle, SharedString,
+    Styled, Window, div, img, point, prelude::*, px, relative, rgb,
 };
 
 use crate::browser::talk::{OpenPerson, Talk};
@@ -34,6 +34,9 @@ use crate::slider::{Slide, Slider};
 use crate::theme::Theme;
 use crate::thumbs::{Pause, Playing, render_image};
 use crate::tools::tip_for;
+
+mod also;
+use also::Shelf;
 
 /// The width of the information.
 const INFO: f32 = 280.0;
@@ -60,8 +63,6 @@ const SETTLE: Duration = Duration::from_millis(400);
 const FULL: u32 = 8192;
 const STEP: u32 = 512;
 const ZOOM_STEP: f32 = 1.5;
-/// More channels than this are a number.
-const MAX_CHANNELS: usize = 20;
 
 /// What the user wants from the browser.
 pub enum Go {
@@ -73,6 +74,8 @@ pub enum Go {
     Open(Arc<Block>),
     /// The menu of its image, at this place of the window.
     Menu(Point<Pixels>),
+    /// The menu for the order of its channels, below this button.
+    Order(Bounds<Pixels>),
 }
 
 /// What the browser knows of the open block.
@@ -156,8 +159,9 @@ pub struct Viewer {
     id: Option<u64>,
     blocks: HashMap<u64, Arc<Block>>,
     errors: HashMap<u64, SharedString>,
-    /// The other channels of a block, and the number of all of them.
-    also: HashMap<u64, (Vec<Item>, usize)>,
+    /// The other channels of a block.
+    also: HashMap<u64, Also>,
+    shelf: Shelf,
     /// The changes of the user to `also`: the block, a channel, and if the
     /// block is in it now.
     changed: Vec<(u64, Item, bool)>,
@@ -224,6 +228,7 @@ impl Viewer {
             blocks: HashMap::new(),
             errors: HashMap::new(),
             also: HashMap::new(),
+            shelf: Shelf::default(),
             changed: Vec::new(),
             pictures: HashMap::new(),
             failed: HashSet::new(),
@@ -504,6 +509,7 @@ impl Viewer {
         self.shut();
         self.talk.update(cx, |talk, cx| talk.clear(cx));
         self.also.clear();
+        self.shelf = Shelf::default();
         self.changed.clear();
     }
 
@@ -551,6 +557,7 @@ impl Viewer {
             self.look = self.look.moved(0.0, 0.0, self.stage(), fit);
         }
         self.ask();
+        self.ask_channels();
         if self.starts && self.media().is_some() && self.toggle_play(cx) {
             self.starts = false;
         }
@@ -567,7 +574,8 @@ impl Viewer {
         if self.playing.as_ref().map(|(key, _)| *key) != moving {
             self.stop();
         }
-        if self.open != self.grow.to || self.glide.is_some() {
+        let slides = self.slide_list(now);
+        if self.open != self.grow.to || self.glide.is_some() || slides {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
     }
@@ -587,6 +595,7 @@ impl Viewer {
         self.details.set_offset(Point::default());
         let near: Vec<u64> = self.scene.near.iter().map(|(item, _)| item.id).collect();
         self.blocks.retain(|id, _| near.contains(id));
+        self.change_list();
         let Some(id) = self.id.filter(|id| !self.also.contains_key(id)) else {
             return;
         };
@@ -594,7 +603,7 @@ impl Viewer {
             cx.background_executor().timer(SETTLE).await;
             let _ = this.update(cx, |this, _| {
                 if this.id() == Some(id) {
-                    this.engine.find_channels(id);
+                    this.engine.find_channels(id, ConnectionOrder::Newest, 1);
                 }
             });
         })
@@ -693,14 +702,17 @@ impl Viewer {
             Event::Found { block, path } => self.open_media(block, path),
             Event::AlsoIn {
                 block,
+                order,
+                page,
                 channels,
                 total,
-            } => {
-                let mut also = (channels, total);
-                let changed = self.changed.iter().filter(|(id, ..)| *id == block);
-                changed.for_each(|(_, channel, there)| change(&mut also, channel, *there));
-                self.also.insert(block, also);
-            }
+            } => self.take_channels(block, (order, page), channels, total),
+            Event::AlsoFailed {
+                block,
+                order,
+                page,
+                error,
+            } => self.miss_channels(block, (order, page), &error),
             _ => {}
         }
     }
@@ -718,7 +730,7 @@ impl Viewer {
         self.changed.retain(|changed| !same(changed));
         self.changed.push((block, channel.clone(), there));
         if let Some(also) = self.also.get_mut(&block) {
-            change(also, channel, there);
+            also.put(channel, there);
         }
         cx.notify();
     }
@@ -1163,9 +1175,13 @@ impl Viewer {
         }
         let id = item.id;
         let comments = block.and_then(|block| block.comments);
+        // This list comes late, so it is below the buttons.
+        let list = self.list(theme, cx);
+        let end = if list.is_some() { 8.0 } else { PADDING };
         let column = div()
-            .p(px(PADDING))
+            .px(px(PADDING))
             .pt(px(20.0))
+            .pb(px(end))
             .flex()
             .flex_col()
             .gap_4()
@@ -1220,81 +1236,27 @@ impl Viewer {
                             .update(cx, |talk, cx| talk.title(comments, theme, cx)),
                     )
                     .children(self.talk.read(cx).is_open().then(|| self.talk.clone())),
-            )
-            // This list comes late, so it must not move the buttons.
-            .children(self.other_channels(id, theme, cx));
-        div()
+            );
+        let parts = div()
             .id("information")
             .debug_selector(|| "information".into())
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.details)
+            .on_scroll(cx.listener(|this, _, _, _| this.stop_list()))
+            .child(column)
+            .children(list.into_iter().flatten());
+        div()
+            .relative()
             .w(px(INFO))
             .h_full()
             .flex_none()
             .border_l_1()
             .border_color(theme.line)
             .bg(theme.sidebar)
-            .overflow_y_scroll()
-            .track_scroll(&self.details)
-            .child(column)
+            .child(parts)
+            .children(self.fixed_title(theme, cx))
             .into_any_element()
-    }
-
-    fn other_channels(
-        &self,
-        id: u64,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        let (channels, total) = self.also.get(&id)?;
-        let here = self.scene.slug.as_ref();
-        let others: Vec<&Item> = channels
-            .iter()
-            .filter(|channel| channel.slug.as_ref() != here)
-            .collect();
-        let total = total - (channels.len() - others.len()).min(*total);
-        if others.is_empty() {
-            return None;
-        }
-        let shown = others.len().min(MAX_CHANNELS);
-        let rows = others.into_iter().take(shown).enumerate();
-        let rows = rows.map(|(index, channel)| {
-            let slug = channel.slug.clone();
-            div()
-                .id(("also", index))
-                .debug_selector(move || format!("also-{index}"))
-                .h(px(26.0))
-                .flex()
-                .items_center()
-                .gap_2()
-                .cursor_pointer()
-                .hover(|style| style.text_color(theme.text_muted))
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    if let Some(slug) = slug.clone() {
-                        cx.emit(Go::Channel(slug));
-                    }
-                }))
-                .child(
-                    div()
-                        .size(px(7.0))
-                        .flex_none()
-                        .bg(theme.channel(channel.visibility)),
-                )
-                .child(div().min_w_0().truncate().child(SharedString::from(
-                    channel.title.clone().unwrap_or_default(),
-                )))
-        });
-        let more = (total > shown).then(|| {
-            div()
-                .pt_1()
-                .text_color(theme.text_muted)
-                .child(format!("and {} more", total - shown))
-        });
-        let list = div()
-            .flex()
-            .flex_col()
-            .child(div().pb_1().text_color(theme.text_muted).child("Also in"))
-            .children(rows)
-            .children(more);
-        Some(list)
     }
 
     /// A message in the middle.
@@ -1735,22 +1697,6 @@ impl Viewer {
                 .border_color(theme.line_hover)
                 .opacity(1.0 - self.open)
         })
-    }
-}
-
-/// Puts a channel into the list of a block, or takes it out.
-fn change((list, total): &mut (Vec<Item>, usize), channel: &Item, there: bool) {
-    let place = list.iter().position(|old| old.id == channel.id);
-    match (place, there) {
-        (None, true) => {
-            list.insert(0, channel.clone());
-            *total += 1;
-        }
-        (Some(place), false) => {
-            list.remove(place);
-            *total = total.saturating_sub(1);
-        }
-        _ => {}
     }
 }
 

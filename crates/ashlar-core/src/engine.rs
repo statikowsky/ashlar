@@ -24,7 +24,7 @@ use crate::describe::{Describer, Home, Reader};
 use crate::model::{self, Account, ChannelInfo, Item, Key};
 use crate::moving::Reels;
 use crate::news::Tapes;
-use crate::order::{BlockOrder, ChannelOrder};
+use crate::order::{BlockOrder, ChannelOrder, ConnectionOrder};
 use crate::originals::{Folder, Original, Originals};
 use crate::page::{self, Page};
 use crate::queue::{Job, Queue};
@@ -169,11 +169,20 @@ pub enum Event {
     PictureFailed {
         key: ThumbKey,
     },
-    /// The channels that have a block; `total` can be more than the list.
+    /// A page of the channels that have a block, after
+    /// [`Engine::find_channels`]. `total` is the number of all channels.
     AlsoIn {
         block: u64,
+        order: ConnectionOrder,
+        page: u32,
         channels: Vec<Item>,
         total: usize,
+    },
+    AlsoFailed {
+        block: u64,
+        order: ConnectionOrder,
+        page: u32,
+        error: Error,
     },
     /// A page of the comments on a block, the oldest one first. The first
     /// page has the newest ones.

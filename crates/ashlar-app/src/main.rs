@@ -73,7 +73,7 @@ macro_rules! main_key {
 const MODELS: &str = "https://github.com/statikowsky/ashlar-model/releases/download/v1";
 
 const USAGE: &str = "usage: ashlar [channel link or slug] [--show grid|sign-in|settings|check|activity|commands|connect] \
-     [--search text] [--block number] [--play] [--like] [--click x,y] [--menu x,y] [--hover x,y] [--press key] \
+     [--search text] [--block number] [--play] [--like] [--click x,y] [--menu x,y] [--hover x,y] [--scroll x,y pixels] [--press key] \
      [--paste text] [--hold file] [--drop file] \
      [--ghost] [--measure] [--shot file.png]";
 
@@ -157,6 +157,11 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
                 options.mouse.push(Step::Carry(from, to, ends));
             }
             "--hover" => options.mouse.push(Step::Hover(place(args.next())?)),
+            "--scroll" => {
+                let at = place(args.next())?;
+                let by = args.next().and_then(|by| by.parse().ok()).ok_or(USAGE)?;
+                options.mouse.push(Step::Scroll(at, px(by)));
+            }
             "--paste" => {
                 let text = args.next().ok_or(USAGE)?;
                 let item = match std::fs::read(&text) {
@@ -267,7 +272,7 @@ fn main() {
     let changes = |step: &Step| {
         !matches!(
             step,
-            Step::Action(_) | Step::Hover(_) | Step::Click(_, MouseButton::Left)
+            Step::Action(_) | Step::Hover(_) | Step::Scroll(..) | Step::Click(_, MouseButton::Left)
         )
     };
     if config.api == real && options.mouse.iter().any(changes) {
@@ -662,6 +667,7 @@ mod tests {
         };
         assert_eq!((at.y, before), (px(24.5), Some(at)));
         assert!(parse(&["--press"]).is_err());
+        assert!(parse(&["--scroll", "7,7"]).is_err());
         assert!(parse(&["--click", "7"]).is_err());
         let search = parse(&["--search", "dry wall"]).unwrap().search;
         assert_eq!(search.as_deref(), Some("dry wall"));

@@ -1422,7 +1422,7 @@ mod tests {
     use super::super::tests::*;
     use super::*;
     use crate::browser::OpenSearch;
-    use ashlar_core::{Account, Event};
+    use ashlar_core::{Account, ConnectionOrder, Event};
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
     const UNDO: &str = if cfg!(target_os = "macos") {
@@ -1823,6 +1823,8 @@ mod tests {
         // The answer to the list is from before the change.
         let event = Event::AlsoIn {
             block: 100,
+            order: ConnectionOrder::Newest,
+            page: 1,
             channels: Vec::new(),
             total: 0,
         };

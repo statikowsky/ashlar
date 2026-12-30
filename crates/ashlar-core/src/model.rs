@@ -151,7 +151,7 @@ impl Item {
         }
     }
 
-    fn empty(id: u64, kind: Kind) -> Self {
+    pub(crate) fn empty(id: u64, kind: Kind) -> Self {
         Self {
             id,
             kind,

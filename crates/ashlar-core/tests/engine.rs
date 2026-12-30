@@ -13,11 +13,11 @@ use ashlar_core::api::Error;
 use ashlar_core::page::{self, Look, Sort};
 use ashlar_core::store::Store;
 use ashlar_core::{
-    Addition, Block, BlockJob, BlockOrder, Call, Checkup, Config, Deletion, Describer, Engine,
-    Event, Eyes, Fields, FileState, Groups, Item, Key, Kind, Limits, Link, Linking, Missing, Model,
-    ModelFile, NewChannel, Outcome, Part, PictureJob, Piece, Progress, Query, Refusal, Remark,
-    Removal, Report, Revision, Shift, Sight, Sights, Step, SyncState, Target, ThumbJob, ThumbKey,
-    Visibility, Where,
+    Addition, Block, BlockJob, BlockOrder, Call, Checkup, Config, ConnectionOrder, Deletion,
+    Describer, Engine, Event, Eyes, Fields, FileState, Groups, Item, Key, Kind, Limits, Link,
+    Linking, Missing, Model, ModelFile, NewChannel, Outcome, Part, PictureJob, Piece, Progress,
+    Query, Refusal, Remark, Removal, Report, Revision, Shift, Sight, Sights, Step, SyncState,
+    Target, ThumbJob, ThumbKey, Visibility, Where,
 };
 
 const TOKEN: &str = "good-token";
@@ -692,7 +692,19 @@ fn route(request: &Request) -> (u16, Vec<u8>) {
         );
     }
     if path.starts_with("/v3/blocks/1/connections?") {
-        return (200, br#"{"data":[{"id":5,"type":"Channel","slug":"a","title":"A"}],"meta":{"total_count":60}}"#.into());
+        // 150 channels, and the one with the highest number is the newest.
+        let mut ids: Vec<u32> = (1..=150).collect();
+        if path.contains("sort=created_at_desc") {
+            ids.reverse();
+        }
+        let start = if path.ends_with("&page=2") { 100 } else { 0 };
+        let rows = ids.iter().skip(start).take(100);
+        let rows: Vec<_> = rows
+            .map(|id| format!(r#"{{"id":{id},"type":"Channel","slug":"c{id}","title":"C {id}"}}"#))
+            .collect();
+        let rows = rows.join(",");
+        let json = format!(r#"{{"data":[{rows}],"meta":{{"total_count":150}}}}"#);
+        return (200, json.into());
     }
     if path.starts_with("/v3/channels/c1/contents") {
         return (200, br#"{"data":[{"id":1,"type":"Text","content":{"plain":"private words"}}],"meta":{"total_count":1}}"#.into());
@@ -1728,20 +1740,40 @@ fn a_block_opens_from_the_local_page() {
     // A block that is not on the local page comes from the server.
     assert_eq!(block(&engine, &events, 777).text[0].text, "new");
     assert_eq!(server.requests("/blocks/777").len(), 1);
+}
 
-    engine.find_channels(1);
-    let (names, total) = wait(&events, |event| match event {
-        Event::AlsoIn {
-            block: 1,
-            channels,
-            total,
-        } => Some((channels, total)),
+#[test]
+fn the_channels_of_a_block_come_in_pages() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let (engine, events) = open_view(&server, dir.path());
+    let get = |order, page| {
+        engine.find_channels(1, order, page);
+        wait(&events, |event| match event {
+            Event::AlsoIn {
+                block: 1,
+                order: its_order,
+                page: its_page,
+                channels,
+                total,
+            } if (its_order, its_page) == (order, page) => {
+                Some((channels[0].id, channels.len(), total))
+            }
+            _ => None,
+        })
+    };
+    assert_eq!(get(ConnectionOrder::Newest, 1), (150, 100, 150));
+    assert_eq!(get(ConnectionOrder::Newest, 2), (50, 50, 150));
+    assert_eq!(get(ConnectionOrder::Oldest, 1), (1, 100, 150));
+    assert_eq!(server.requests("/blocks/1/connections").len(), 3);
+
+    engine.find_channels(9, ConnectionOrder::Newest, 1);
+    let error = wait(&events, |event| match event {
+        Event::AlsoFailed {
+            block: 9, error, ..
+        } => Some(error),
         _ => None,
     });
-    assert_eq!(
-        (names[0].title.as_deref(), names.len(), total),
-        (Some("A"), 1, 60)
-    );
+    assert!(matches!(error, Error::NotFound));
 }
 
 #[test]

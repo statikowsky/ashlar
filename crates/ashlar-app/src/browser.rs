@@ -26,9 +26,9 @@ use ashlar_core::api::Error;
 use ashlar_core::channel::INFO_PAGE;
 use ashlar_core::grid::{Bands, Grid, load_order};
 use ashlar_core::{
-    Account, Block, BlockJob, BlockOrder, ChannelOrder, ChannelState, Engine, Event, FileState,
-    Item, Kind, Original, Originals, Sight, Sights, SyncState, ThumbJob, ThumbKey, links, page,
-    sync::Part,
+    Account, Block, BlockJob, BlockOrder, ChannelOrder, ChannelState, ConnectionOrder, Engine,
+    Event, FileState, Item, Kind, Original, Originals, Sight, Sights, SyncState, ThumbJob,
+    ThumbKey, links, page, sync::Part,
 };
 use async_channel::Receiver;
 use gpui::{
@@ -145,6 +145,11 @@ pub struct OrderChannels(pub ChannelOrder);
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = ashlar, no_json)]
 pub struct OrderBlocks(pub BlockOrder);
+
+/// Changes the order of the other channels of the open block.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = ashlar, no_json)]
+pub struct OrderOthers(pub ConnectionOrder);
 
 const MARGIN: f32 = 24.0;
 /// The height of the area for files that go into more than one channel.
@@ -346,6 +351,10 @@ impl Browser {
             Go::Channel(slug) => this.open(slug.clone(), cx),
             Go::Open(block) => this.open_outside(block, cx),
             Go::Menu(at) => this.open_menu(this.at, *at, cx),
+            Go::Order(button) => {
+                this.menu = Some(Menu::Others(*button));
+                cx.notify();
+            }
         })
         .detach();
         let field = cx.new(|cx| Field::new(search::HINT, cx));
@@ -859,7 +868,8 @@ impl Browser {
             | Event::Picture { .. }
             | Event::PictureFailed { .. }
             | Event::Found { .. }
-            | Event::AlsoIn { .. } => self.viewer.update(cx, |viewer, _| viewer.apply(event)),
+            | Event::AlsoIn { .. }
+            | Event::AlsoFailed { .. } => self.viewer.update(cx, |viewer, _| viewer.apply(event)),
             _ => {}
         }
     }
@@ -2442,6 +2452,7 @@ impl Browser {
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::order_channels))
             .on_action(cx.listener(Self::order_blocks))
+            .on_action(cx.listener(Self::order_others))
             .on_action(cx.listener(|this, _: &ToggleSilent, _, cx| {
                 this.links.silent = !this.links.silent;
                 this.engine.set_silent(this.links.silent);
@@ -4431,6 +4442,8 @@ mod tests {
         };
         let event = Event::AlsoIn {
             block: 100,
+            order: ConnectionOrder::Newest,
+            page: 1,
             channels: vec![here, channel(2)],
             total: 2,
         };
@@ -4442,6 +4455,104 @@ mod tests {
         assert_eq!(shown(&browser, cx), None);
         cx.simulate_keystrokes("escape");
         assert_eq!(slug(&browser, cx).as_deref(), Some("some-channel"));
+    }
+
+    /// A page of 302 channels that have the first block. The one with the
+    /// highest number is the newest one, and the last one by its name.
+    fn others(order: ConnectionOrder, page: u32) -> Event {
+        let mut ids: Vec<u64> = (1001..=1302).collect();
+        if order == ConnectionOrder::Newest {
+            ids.reverse();
+        }
+        let ids = ids.chunks(100).nth(page as usize - 1).unwrap();
+        Event::AlsoIn {
+            block: 100,
+            order,
+            page,
+            channels: ids.iter().map(|&id| channel(id)).collect(),
+            total: 302,
+        }
+    }
+
+    #[gpui::test]
+    fn all_channels_of_a_block_have_an_order(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        sign_in(&browser, cx);
+        paste("some-channel", cx);
+        fill_kinds(&browser, &[Kind::Image; 3], 3, 1, cx);
+        open_first(&browser, cx);
+        give(&browser, others(ConnectionOrder::Newest, 1), cx);
+        let press = |name: &'static str, cx: &mut VisualTestContext| {
+            let place = cx.debug_bounds(name).expect(name).center();
+            cx.simulate_click(place, Modifiers::default());
+        };
+        let wheel = |rows: f32, cx: &mut VisualTestContext| {
+            let place = cx.debug_bounds("information").unwrap().center();
+            cx.simulate_event(gpui::ScrollEvent {
+                position: place,
+                delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-26.0 * rows))),
+                ..Default::default()
+            });
+        };
+        let orders = |cx: &VisualTestContext| {
+            browser.read_with(cx, |browser, cx| browser.viewer.read(cx).channel_orders())
+        };
+        wheel(100.0, cx);
+        assert!(cx.debug_bounds("also-19").is_some());
+        assert!(cx.debug_bounds("also-20").is_none());
+        assert_eq!(orders(cx), None);
+
+        // The list opens at its start, and draws only what the user sees.
+        press("also-more", cx);
+        let title = cx.debug_bounds("also-close").unwrap();
+        let first = cx.debug_bounds("also-0").unwrap();
+        assert!(first.top() >= title.bottom() && first.top() < title.bottom() + px(30.0));
+        assert!(cx.debug_bounds("also-20").is_some());
+        assert!(cx.debug_bounds("also-60").is_none());
+        // The next page comes near the end of the first one.
+        wheel(85.0, cx);
+        assert!(cx.debug_bounds("also-0").is_none());
+        assert!(cx.debug_bounds("also-95").is_some());
+        assert!(cx.debug_bounds("also-101").is_none());
+        give(&browser, others(ConnectionOrder::Newest, 2), cx);
+        assert!(cx.debug_bounds("also-101").is_some());
+        // The title is still at its place.
+        assert_eq!(cx.debug_bounds("also-close").unwrap(), title);
+
+        // An order that Are.na does not have needs all channels.
+        press("also-order", cx);
+        press("By name", cx);
+        let (order, all) = orders(cx).unwrap();
+        assert_eq!((order, all.len()), (ConnectionOrder::Name, 5));
+        let failed = Event::AlsoFailed {
+            block: 100,
+            order: ConnectionOrder::Newest,
+            page: 3,
+            error: Error::RateLimited,
+        };
+        give(&browser, failed, cx);
+        press("also-again", cx);
+        assert!(cx.debug_bounds("also-again").is_none());
+        give(&browser, others(ConnectionOrder::Newest, 3), cx);
+        assert!(cx.debug_bounds("also-0").is_none());
+        give(&browser, others(ConnectionOrder::Newest, 4), cx);
+        // The new order starts at its first channel.
+        assert_eq!(cx.debug_bounds("also-0").unwrap(), first);
+        press("also-0", cx);
+        assert_eq!(slug(&browser, cx).as_deref(), Some("c1001"));
+
+        // The list is closed after the user was at another block.
+        cx.simulate_keystrokes("escape");
+        fill_kinds(&browser, &[Kind::Image; 3], 3, 1, cx);
+        open_first(&browser, cx);
+        assert_eq!(orders(cx), None);
+        wheel(100.0, cx);
+        press("also-more", cx);
+        assert_eq!(orders(cx).unwrap().0, ConnectionOrder::Name);
+        press("also-close", cx);
+        assert!(cx.debug_bounds("also-20").is_none());
+        assert!(cx.debug_bounds("information").is_some());
     }
 
     #[gpui::test]

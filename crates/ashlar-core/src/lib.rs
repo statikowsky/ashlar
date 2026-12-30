@@ -3,6 +3,7 @@
 //! its own threads and reports through one event sink.
 
 pub mod add;
+pub mod also;
 pub mod api;
 pub mod block;
 pub mod channel;
@@ -36,6 +37,7 @@ pub mod traffic;
 pub mod view;
 
 pub use add::{Addition, Piece};
+pub use also::Also;
 pub use block::Block;
 pub use channel::{ChannelState, Edit, Where};
 pub use checkup::{Checkup, Report};
@@ -48,7 +50,7 @@ pub use film::Film;
 pub use model::{Account, ChannelInfo, Item, Key, Kind, Thumb, Visibility};
 pub use moving::Next;
 pub use news::News;
-pub use order::{BlockOrder, ChannelOrder};
+pub use order::{BlockOrder, ChannelOrder, ConnectionOrder};
 pub use originals::{Media, Original, Originals};
 pub use revise::{Deletion, Fields, NewChannel, Revision, Texts};
 pub use search::{Groups, Place, Query, Results, Shape, Type};
