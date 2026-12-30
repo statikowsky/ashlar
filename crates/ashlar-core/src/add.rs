@@ -355,7 +355,8 @@ impl Shared {
     }
 
     /// The server needs some seconds to make a block from an address or a
-    /// file. This gets the page again until all blocks are complete.
+    /// file. This gets the page again until all blocks are complete. Then the
+    /// offline copy can have their images and files.
     pub(crate) fn watch(self: &Arc<Self>, slug: &Arc<str>) {
         let turn = {
             let mut watches = self.watches();
@@ -377,7 +378,7 @@ impl Shared {
                 let page = shared.store.page(&slug, 1).ok().flatten();
                 let waits = |item: &Item| item.kind == Kind::Pending;
                 if !page.is_some_and(|page| page.items.iter().any(waits)) {
-                    return;
+                    return shared.sync.ring();
                 }
             }
         });

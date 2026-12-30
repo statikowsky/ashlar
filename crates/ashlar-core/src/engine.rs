@@ -354,7 +354,8 @@ impl Engine {
             DOWNLOAD_WORKERS,
             Shared::work_on_downloads,
         );
-        spawn(&shared, "sync", 1, Shared::work_on_sync);
+        let copier = shared.clone();
+        spawn(&shared, "sync", 1, move |_| copier.work_on_sync());
         spawn(&shared, "blocks", 1, Shared::work_on_blocks);
         spawn(&shared, "search", 1, Shared::work_on_searches);
         spawn(&shared, "sights", 1, Shared::work_on_sights);

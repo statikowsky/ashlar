@@ -213,6 +213,12 @@ impl Gaze {
         self.lock().sights
     }
 
+    /// Tells the worker that there can be new images.
+    pub fn ring(&self) {
+        self.lock().due = true;
+        self.changed.notify_all();
+    }
+
     /// Waits for work. Gives the run, and false if only the time is over.
     fn wait(&self) -> (u64, bool) {
         let mut state = self.lock();

@@ -64,14 +64,17 @@ struct New {
 }
 
 impl New {
-    fn json(&self) -> String {
+    fn json(&self, host: &str) -> String {
         let is_address = self.value.starts_with("http");
         let mut json = match (self.waits, is_address) {
             (0, false) => serde_json::json!({
                 "type": "Text", "content": { "plain": self.value, "markdown": self.value },
             }),
             (0, true) if self.value.contains("arena_images-temp") => {
-                serde_json::json!({ "type": "Image" })
+                serde_json::json!({ "type": "Image", "image": {
+                    "src": format!("http://{host}/original/190"), "filename": "new.png",
+                    "small": { "src": format!("http://{host}/image/190"), "width": 4, "height": 4 },
+                } })
             }
             (0, true) => serde_json::json!({ "type": "Link", "source": { "url": self.value } }),
             _ => serde_json::json!({ "type": "PendingBlock", "state": "processing" }),
@@ -103,7 +106,7 @@ impl World {
         self.shelf.iter().map(|(_, item)| *item).collect()
     }
 
-    fn shelf_page(&mut self, query: &str) -> String {
+    fn shelf_page(&mut self, query: &str, host: &str) -> String {
         for block in &mut self.blocks {
             block.waits = block.waits.saturating_sub(1);
         }
@@ -114,7 +117,7 @@ impl World {
             let kind = if *item < 1000 { "Channel" } else { "Text" };
             let position = self.shelf.len() - index;
             if let Some(new) = item.checked_sub(9000) {
-                let new = self.blocks[new as usize].json();
+                let new = self.blocks[new as usize].json(host);
                 return format!(
                     r#"{{"id":{item},"connection":{{"id":{connection},"position":{position},
                     "connected_by":{{"id":7}}}},{new}"#
@@ -371,7 +374,7 @@ fn change(request: &Request, world: &mut World) -> Option<(u16, Vec<u8>)> {
                 title: body["title"].as_str().map(str::to_owned),
                 value,
             };
-            let answer = format!(r#"{{"id":{id},{}"#, new.json());
+            let answer = format!(r#"{{"id":{id},{}"#, new.json(&request.host));
             let is_lost = new.value.contains("lost");
             world.deaf = new.value.contains("deaf");
             world.blocks.push(new);
@@ -453,7 +456,7 @@ fn change(request: &Request, world: &mut World) -> Option<(u16, Vec<u8>)> {
             } else {
                 200
             };
-            Some((status, world.shelf_page(path).into()))
+            Some((status, world.shelf_page(path, &request.host).into()))
         }
         (_, _) if path.contains("type=Channel&sort=created_at_desc") => {
             let is_late = world.late > 0;
@@ -2136,6 +2139,46 @@ fn a_file_becomes_a_block() {
         assert!(result.as_ref().is_err_and(is), "{result:?}");
     }
     assert_eq!(posts(&server), 2);
+}
+
+#[test]
+fn the_offline_copy_waits_for_a_block_in_process() {
+    let (server, dir) = (Server::start(), tempfile::tempdir().unwrap());
+    let eyes = MadeUpEyes {
+        version: 1,
+        looks: Arc::default(),
+    };
+    let (engine, events) = server.start_engine(Config {
+        settle: Duration::from_millis(50),
+        pace: Duration::ZERO,
+        eyes: Some(Box::new(eyes)),
+        ..Config::new(dir.path().into())
+    });
+    engine.sign_in(TOKEN.into());
+    wait_for_channels(&events, 120);
+    {
+        // Another app added it, and the server is not ready.
+        let mut world = server.world.lock().unwrap();
+        world.blocks.push(New {
+            value: "https://s3.amazonaws.com/arena_images-temp/uploads/new.png".into(),
+            title: None,
+            waits: 3,
+        });
+        world.insert(9000, None);
+    }
+    engine.set_sight(Sight::Words, true);
+    engine.set_originals(true);
+    engine.set_sync(true);
+    // The image of the grid, the original file and the words in the image.
+    let original = dir.path().join("Originals/C 30/new.png");
+    wait_until(|| std::fs::read_to_string(&original).is_ok_and(|text| text == "file 190"));
+    assert_eq!(server.requests("/image/190").len(), 1);
+    let sights = wait_for_sights(&events, |sights| {
+        let words = sights.words.unwrap_or_default();
+        words.total == 117 && words.done == 117
+    });
+    assert!(sights.words.is_some());
+    assert_eq!(find(&engine, &events, "new.png"), ["c30"]);
 }
 
 #[test]

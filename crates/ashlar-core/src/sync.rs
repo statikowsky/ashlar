@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crate::PER_PAGE;
 use crate::api::{Contents, Error};
 use crate::engine::{Event, Shared, now};
-use crate::model::{ChannelInfo, Item, Thumb};
+use crate::model::{ChannelInfo, Item, Kind, Thumb};
 use crate::order::BlockOrder;
 use crate::store::CachedPage;
 use crate::thumbs::ThumbKey;
@@ -149,7 +149,7 @@ impl Shared {
         }
     }
 
-    pub(crate) fn work_on_sync(&self) {
+    pub(crate) fn work_on_sync(self: &Arc<Self>) {
         let mut pause = TRY_AGAIN;
         loop {
             let (run, due) = self.sync.wait(pause);
@@ -160,7 +160,11 @@ impl Shared {
             };
             pause = CHECK_AGAIN;
             match result {
-                Ok(Some(missing)) => self.report(run, SyncState::Done(missing)),
+                Ok(Some(missing)) => {
+                    self.report(run, SyncState::Done(missing));
+                    // New images are here.
+                    self.gaze.ring();
+                }
                 Ok(None) | Err(Stop::Off) => {}
                 Err(Stop::Failed(error)) => {
                     self.report(run, SyncState::Failed(error));
@@ -170,7 +174,7 @@ impl Shared {
         }
     }
 
-    fn copy_blocks_and_files(&self, run: u64) -> Result<Missing, Stop> {
+    fn copy_blocks_and_files(self: &Arc<Self>, run: u64) -> Result<Missing, Stop> {
         let mut missing = self.copy_all(run)?;
         if self.store.originals_are_on().map_err(broken)? {
             missing.files = self.copy_originals(run)?;
@@ -179,7 +183,7 @@ impl Shared {
     }
 
     /// Copies the channels that changed.
-    fn copy_all(&self, run: u64) -> Result<Missing, Stop> {
+    fn copy_all(self: &Arc<Self>, run: u64) -> Result<Missing, Stop> {
         let session = self.store.session();
         let channels = self.store.channels_to_copy(now()).map_err(broken)?;
         let size = |channel: &Item| channel.count as usize;
@@ -212,7 +216,7 @@ impl Shared {
 
     /// Gives the number of missing images.
     fn copy_channel(
-        &self,
+        self: &Arc<Self>,
         run: u64,
         session: u64,
         channel: &Item,
@@ -239,6 +243,14 @@ impl Shared {
             let images = self.copy_images(run, session, thumbs)?;
             missing += images.missing;
             complete &= !images.try_again;
+            // The server did not make the image or the file of a new block.
+            // Without this, they are missing until the next change.
+            if data.items.iter().any(|item| item.kind == Kind::Pending) {
+                complete = false;
+                if page == 1 {
+                    self.watch(&slug);
+                }
+            }
             let blocks = page as usize * PER_PAGE;
             progress(blocks);
             if data.items.is_empty() || blocks >= data.total {
