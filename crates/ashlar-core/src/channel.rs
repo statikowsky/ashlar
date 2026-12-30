@@ -311,9 +311,14 @@ impl ChannelState {
         self.page(page).fresh = true;
     }
 
-    pub fn mark_failed(&mut self, page: u32) {
+    /// A page has a few tries, but only one when the error is final. After
+    /// [`Self::mark_stale`] it has all of them again.
+    pub fn mark_failed(&mut self, page: u32, is_final: bool) {
         let page = self.page(page);
-        page.failures = page.failures.saturating_add(1);
+        page.failures = match is_final {
+            true => MAX_FAILURES,
+            false => page.failures.saturating_add(1),
+        };
     }
 
     /// Asks the server for each page again, when it is visible.
@@ -388,9 +393,15 @@ mod tests {
         channel.mark_fresh(INFO_PAGE);
         for _ in 0..MAX_FAILURES {
             assert_eq!(channel.wanted_pages(0..0), [1]);
-            channel.mark_failed(1);
+            channel.mark_failed(1, false);
         }
         assert!(channel.wanted_pages(0..0).is_empty());
+        channel.mark_stale();
+        assert_eq!(channel.wanted_pages(0..0), [1, INFO_PAGE]);
+        // A channel that does not exist does not come with a second try.
+        channel.mark_failed(1, true);
+        assert_eq!(channel.wanted_pages(0..0), [INFO_PAGE]);
+        channel.mark_failed(1, true);
         channel.mark_stale();
         assert_eq!(channel.wanted_pages(0..0), [1, INFO_PAGE]);
     }

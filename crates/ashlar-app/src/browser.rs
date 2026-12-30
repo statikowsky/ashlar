@@ -599,7 +599,7 @@ impl Browser {
             Event::PageFailed { open, page, error } if open == current => {
                 // The budget comes back; the page is wanted again then.
                 if error != Error::RateLimited {
-                    self.channel.mark_failed(page);
+                    self.channel.mark_failed(page, error.is_final());
                 }
                 if page != INFO_PAGE || !self.channel.is_loaded() {
                     self.message = Some(error.to_string().into());
