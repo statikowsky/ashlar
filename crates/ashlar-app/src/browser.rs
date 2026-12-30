@@ -2542,12 +2542,13 @@ impl Render for Browser {
         let searches = self.searches();
         // Only a field on the screen can have the keys.
         let field = self.field.focus_handle(cx);
-        if field.is_focused(window) && (!searches || block) {
+        let hidden = block || self.is_selecting();
+        if field.is_focused(window) && (!searches || hidden) {
             window.focus(&self.focus, cx);
         }
         let explores = self.explores().is_some();
         let finder = self.finder.focus_handle(cx).is_focused(window);
-        if finder && (!explores || block) {
+        if finder && (!explores || hidden) {
             window.focus(&self.focus, cx);
         }
         let writes = self.viewer.read(cx).is_writing(window, cx);

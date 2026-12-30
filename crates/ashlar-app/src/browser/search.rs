@@ -177,6 +177,7 @@ impl Browser {
         }
         self.sign_in = SignInPanel::Closed;
         self.settings_open = false;
+        self.selection = Selection::default();
         self.leave_block(cx);
         if self.search.is_none() {
             self.search = Some(Search {
@@ -1365,6 +1366,36 @@ mod tests {
     fn press(name: &'static str, cx: &mut VisualTestContext) {
         let bounds = cx.debug_bounds(name).expect(name);
         cx.simulate_click(bounds.center(), Modifiers::default());
+    }
+
+    #[gpui::test]
+    fn a_selection_takes_the_keys_from_the_field(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        sign_in(&browser, cx);
+        paste("some-channel", cx);
+        fill(&browser, 5, cx);
+        cx.simulate_keystrokes(SEARCH);
+        cx.simulate_input("wall");
+        answer(&browser, 100..110, cx);
+        let at = cx.debug_bounds("block-1").unwrap().center();
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        // The boxes, because a click on a block takes the keys too.
+        press("select-1", cx);
+        press("select-2", cx);
+        let count =
+            |cx: &mut VisualTestContext| browser.read_with(cx, |b, _| b.selection.keys.len());
+        assert_eq!(count(cx), 2);
+        // The field does not show now, so the keys are for the blocks.
+        cx.simulate_keystrokes("k");
+        assert_eq!(query(&browser, cx).unwrap().text, "wall");
+        assert!(browser.read_with(cx, |b, _| b.links.picker.is_some()));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(count(cx), 2);
+        // Another search is about other blocks.
+        cx.simulate_keystrokes(SEARCH);
+        assert_eq!(count(cx), 0);
+        cx.simulate_input("s");
+        assert_eq!(query(&browser, cx).unwrap().text, "s");
     }
 
     #[gpui::test]
