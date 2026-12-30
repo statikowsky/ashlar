@@ -2,19 +2,7 @@
 
 Ideas for Ashlar, the most useful ones first. Nothing here is decided: ask the owner before you start one. Remove an item when it is done.
 
-## 1. Select many blocks
-
-Now one block can go to many channels, but not many blocks at the same time.
-
-- Select blocks in the grid and in the results of the search.
-- Connect, remove or move all of them in one step, and take that step back with one ⌘Z.
-- Each block is its own request: `POST /v3/connections` takes one block and up to 20 channels. The Free plan permits 30 changes in a minute and 300 in an hour, so a large selection needs time. Show the progress, and what did not work.
-
-## 2. A real installation
-
-- Ashlar opens from `target/`, the build folder. `cargo clean` deletes it. Put the app into the Applications folder.
-
-## 3. More of Are.na
+## 1. More of Are.na
 
 Ashlar shows the user's own channels, and other channels only from a link. This is what the API permits (version 3.0.0, read on 2026-12-30 from `https://api.are.na/v3/openapi`):
 
@@ -38,6 +26,18 @@ A good order:
 5. The search in all of Are.na, only for a plan that has it. It must be separate from the local search, which sends no request.
 
 Load these pages only while the user looks at them. The API forbids bulk downloads, so the offline copy stays only for the user's own channels.
+
+## 2. Select many blocks
+
+Now one block can go to many channels, but not many blocks at the same time.
+
+- Select blocks in the grid and in the results of the search.
+- Connect, remove or move all of them in one step, and take that step back with one ⌘Z.
+- Each block is its own request: `POST /v3/connections` takes one block and up to 20 channels. The Free plan permits 30 changes in a minute and 300 in an hour, so a large selection needs time. Show the progress, and what did not work.
+
+## 3. A real installation
+
+- Ashlar opens from `target/`, the build folder. `cargo clean` deletes it. Put the app into the Applications folder.
 
 ## 4. Only to share the app
 
