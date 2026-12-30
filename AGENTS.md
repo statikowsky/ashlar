@@ -20,6 +20,13 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - Show the cached content first, then ask the server. The ETag makes an unchanged page cheap.
 - For a change to drawing, scrolling or the start, run `./check.sh --measure` before and after, and report both.
 
+## Rules for the memory
+- Scale each image with `thumbs::scale`. A `Resizer` keeps a copy of the largest image that it ever had, and each thread has one: with photos that was 300 MB.
+- Do not keep the file of an image in the memory. `moving.rs` reads a GIF from the disk while it plays.
+- The decoded images of the grid have a limit (`MAX_BYTES` in `thumbs.rs` of the app). Each new place that keeps images needs one too.
+- macOS keeps free memory for the app. `Browser::rest_later` gives it back when no news comes for some seconds. Call it after an action that frees much.
+- `footprint <pid>` shows the same number as the Activity Monitor, and `heap -s -H <pid>` shows the size of the pieces. For the owner of a piece, start a test copy with `MallocStackLogging=lite` and use `malloc_history <pid> -allBySize`.
+
 ## Rules for the token
 - The token goes only to the API host, never to the image hosts, and never into a log, an error text or an argument of a process.
 - `traffic.rs` in the core keeps what the answers say about the limits. It never gets the token or the body of a request, it is only in memory, and `Client::set_token` clears it. Do not send a request to get these numbers.

@@ -277,7 +277,7 @@ impl Shared {
         fs::read(self.local_original(url)?).ok()
     }
 
-    fn local_original(&self, url: &str) -> Option<PathBuf> {
+    pub(crate) fn local_original(&self, url: &str) -> Option<PathBuf> {
         let (folder, name) = self.store.file_from(url).ok().flatten()?;
         let path = self.originals.path(&folder, &name);
         path.exists().then_some(path)

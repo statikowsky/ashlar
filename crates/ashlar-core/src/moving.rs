@@ -1,10 +1,11 @@
 //! The moving images of the grid and of an open block. A long GIF needs hundreds of megabytes when
 //! all its frames are in memory. Thus the worker threads decode each frame a
 //! short time before the UI shows it, again and again, and only for the
-//! images on the screen.
+//! images on the screen. The file stays on the disk too: it can have 40 MB.
 
 use std::collections::{HashMap, VecDeque};
-use std::io::{self, Cursor};
+use std::fs::File;
+use std::io::{self, BufReader, Seek};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use fast_image_resize::Resizer;
@@ -16,6 +17,9 @@ use crate::thumbs::{Still, ThumbJob, ThumbKey, still};
 
 /// The number of frames that wait for the UI, for each image.
 const AHEAD: usize = 3;
+
+/// The part of a file that is in the memory.
+const PART: usize = 64 << 10;
 
 /// The answer of [`Engine::next_frame`].
 #[derive(Debug, PartialEq)]
@@ -139,14 +143,14 @@ impl Reels {
 
 /// Gives the frames of a GIF without an end.
 struct Player {
-    file: Arc<[u8]>,
+    file: File,
     frames: Frames<'static>,
     /// The number of frames since the start of the file.
     count: usize,
 }
 
 impl Player {
-    fn new(file: Arc<[u8]>) -> io::Result<Self> {
+    fn new(file: File) -> io::Result<Self> {
         Ok(Self {
             frames: Self::open(&file)?,
             file,
@@ -154,8 +158,12 @@ impl Player {
         })
     }
 
-    fn open(file: &Arc<[u8]>) -> io::Result<Frames<'static>> {
-        let decoder = GifDecoder::new(Cursor::new(file.clone())).map_err(io::Error::other)?;
+    /// Starts at the first frame. Only one decoder can use the file.
+    fn open(file: &File) -> io::Result<Frames<'static>> {
+        let mut file = file.try_clone()?;
+        file.rewind()?;
+        let file = BufReader::with_capacity(PART, file);
+        let decoder = GifDecoder::new(file).map_err(io::Error::other)?;
         Ok(decoder.into_frames())
     }
 
@@ -212,8 +220,8 @@ impl Shared {
         loop {
             let ThumbJob { key, url, px } = self.reels.next(worker, &mut players);
             if !players.contains_key(&key)
-                && let Some(file) = self.disk.read(key).or_else(|| self.read_original(&url))
-                && let Ok(player) = Player::new(file.into())
+                && let Some(file) = self.open_file(key, &url)
+                && let Ok(player) = Player::new(file)
             {
                 players.insert(key, player);
             }
@@ -222,18 +230,30 @@ impl Shared {
             self.reels.give(worker, key, frame);
         }
     }
+
+    fn open_file(&self, key: ThumbKey, url: &str) -> Option<File> {
+        let file = File::open(self.disk.path(key)).ok();
+        file.or_else(|| File::open(self.local_original(url)?).ok())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::thumbs::tests::gif;
+    use std::io::Write as _;
+
+    fn file(bytes: &[u8]) -> File {
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(bytes).unwrap();
+        file
+    }
 
     #[test]
     fn a_player_starts_again_after_the_last_frame() {
         let mut resizer = Resizer::new();
         // A picture without a good time gets the usual one.
-        let mut player = Player::new(gif(&[50, 0, 70]).into()).unwrap();
+        let mut player = Player::new(file(&gif(&[50, 0, 70]))).unwrap();
         let mut times = Vec::new();
         for px in [40, 40, 20, 20, 20] {
             let frame = player.next(px, &mut resizer).unwrap();
@@ -245,10 +265,10 @@ mod tests {
 
     #[test]
     fn one_frame_does_not_move() {
-        let mut player = Player::new(gif(&[50]).into()).unwrap();
+        let mut player = Player::new(file(&gif(&[50]))).unwrap();
         assert!(player.next(20, &mut Resizer::new()).is_some());
         assert!(player.next(20, &mut Resizer::new()).is_none());
-        assert!(Player::new(b"no image".to_vec().into()).is_err());
+        assert!(Player::new(file(b"no image")).is_err());
     }
 
     #[test]
@@ -275,7 +295,7 @@ mod tests {
                 let ThumbJob { key, px, .. } = reels.next(worker, &mut players);
                 let player = players
                     .entry(key)
-                    .or_insert_with(|| Player::new(gif(&[50, 60]).into()).unwrap());
+                    .or_insert_with(|| Player::new(file(&gif(&[50, 60]))).unwrap());
                 let frame = player.next(px, &mut resizer);
                 reels.give(worker, key, frame);
                 frames += 1;

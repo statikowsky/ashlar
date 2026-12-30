@@ -20,6 +20,7 @@ use sha2::{Digest, Sha256};
 use crate::api::FileError;
 use crate::engine::{Engine, Shared};
 use crate::sight::{Print, REPORT, Sight};
+use crate::thumbs::scale;
 
 /// The model gets an image as a square with this side, in pixels.
 pub const SIDE: u32 = 448;
@@ -433,9 +434,7 @@ pub(crate) fn square(file: &[u8], resizer: &mut Resizer) -> io::Result<Vec<u8>> 
     let from = from.map_err(io::Error::other)?;
     let mut to = Image::new(SIDE, SIDE, PixelType::U8x3);
     let way = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Bilinear));
-    resizer
-        .resize(&from, &mut to, &way)
-        .map_err(io::Error::other)?;
+    scale(&from, &mut to, &way, resizer)?;
     Ok(to.into_vec())
 }
 

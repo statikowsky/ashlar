@@ -151,6 +151,9 @@ const DRAG_PAUSE: Duration = Duration::from_millis(120);
 /// More events than this wait for the next frame.
 const EVENTS_PER_FRAME: usize = 256;
 
+/// After this time without news, the app gives its free memory back.
+const REST: Duration = Duration::from_secs(3);
+
 /// The panel for the token, in place of the grid.
 #[derive(PartialEq)]
 enum SignInPanel {
@@ -191,6 +194,8 @@ pub struct Browser {
     clock: Option<Task<()>>,
     /// Saves the place of the window after its movement.
     place_timer: Option<Task<()>>,
+    /// Gives free memory back to the system when the app has a rest.
+    rest_timer: Option<Task<()>>,
     scroll: UniformListScrollHandle,
     scrollbar: Scrollbar,
     /// The visible items in a drag of the scrollbar, and since when.
@@ -332,6 +337,7 @@ impl Browser {
             play_timer: None,
             clock: None,
             place_timer: None,
+            rest_timer: None,
             scroll: UniformListScrollHandle::new(),
             scrollbar: Scrollbar::default(),
             drag: (0..0, Instant::now()),
@@ -568,10 +574,13 @@ impl Browser {
     /// draws without a pause, for example in a scroll. The task is only for a
     /// window that draws nothing.
     fn take_events(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for _ in 0..EVENTS_PER_FRAME {
+        for index in 0..EVENTS_PER_FRAME {
             let Ok(event) = self.events.try_recv() else {
                 return;
             };
+            if index == 0 {
+                self.rest_later(cx);
+            }
             self.apply(event, window, cx);
         }
         cx.on_next_frame(window, |_, _, cx| cx.notify());
@@ -1045,6 +1054,16 @@ impl Browser {
         watch.detach();
     }
 
+    /// Waits until no news comes for some time: then no scroll needs the
+    /// memory again.
+    fn rest_later(&mut self, cx: &mut Context<Self>) {
+        let timer = cx.background_executor().timer(REST);
+        self.rest_timer = Some(cx.background_spawn(async move {
+            timer.await;
+            system::give_memory_back();
+        }));
+    }
+
     fn start_clock(&mut self, cx: &mut Context<Self>) {
         self.clock = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(1)).await;
@@ -1058,6 +1077,7 @@ impl Browser {
     }
 
     pub fn set_plays(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.rest_later(cx);
         self.plays = on;
         cx.notify();
     }
@@ -1132,6 +1152,7 @@ impl Browser {
     }
 
     pub fn close_block(&mut self, cx: &mut Context<Self>) {
+        self.rest_later(cx);
         self.forget_file(cx);
         let smooth = moves(cx);
         self.viewer
@@ -1141,6 +1162,7 @@ impl Browser {
 
     /// Removes the block without a movement: another page comes.
     fn leave_block(&mut self, cx: &mut Context<Self>) {
+        self.rest_later(cx);
         self.forget_file(cx);
         self.outside = None;
         self.viewer.update(cx, |viewer, _| viewer.shut());

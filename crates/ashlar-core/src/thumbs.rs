@@ -13,12 +13,15 @@ use fast_image_resize::images::Image;
 use fast_image_resize::{PixelType, ResizeOptions, Resizer};
 use image::codecs::png::PngEncoder;
 use image::metadata::Orientation;
-use image::{DynamicImage, Frame, ImageDecoder, ImageEncoder, ImageFormat, ImageReader, RgbaImage};
+use image::{DynamicImage, Frame, ImageDecoder, ImageEncoder, ImageFormat, ImageReader};
 
 use crate::queue::Job;
 
 /// The size of the disk cache after [`DiskCache::prune`].
 pub const MAX_DISK_BYTES: u64 = 1 << 30;
+
+/// How much memory a [`Resizer`] can keep between two images.
+const MAX_SPARE: usize = 1 << 20;
 
 /// Identifies an image file. The URL has the hash of the original image, so
 /// a changed image has another key.
@@ -75,7 +78,7 @@ pub struct Pixels {
 /// Decodes an image file and scales it down to fit in a `px` square.
 pub fn decode(file: &[u8], px: u32, resizer: &mut Resizer) -> io::Result<Pixels> {
     let image = image::load_from_memory(file).map_err(io::Error::other)?;
-    fit(image.into_rgba8(), px, resizer)
+    fit(image, px, resizer)
 }
 
 /// What the first bytes of an image file tell.
@@ -131,7 +134,7 @@ pub fn decode_original(file: &[u8], px: u32, resizer: &mut Resizer) -> io::Resul
     image.apply_orientation(turn);
     Ok(Decoded {
         size: (image.width(), image.height()),
-        pixels: fit(image.into_rgba8(), px, resizer)?,
+        pixels: fit(image, px, resizer)?,
         moves,
     })
 }
@@ -167,7 +170,7 @@ pub(crate) fn to_png(file: &[u8]) -> io::Result<Vec<u8>> {
 pub(crate) fn still(frame: Frame, px: u32, resizer: &mut Resizer) -> io::Result<Still> {
     let time = Duration::from(frame.delay());
     Ok(Still {
-        pixels: fit(frame.into_buffer(), px, resizer)?,
+        pixels: fit(frame.into_buffer().into(), px, resizer)?,
         time: if time > Duration::from_millis(10) {
             time
         } else {
@@ -176,7 +179,25 @@ pub(crate) fn still(frame: Frame, px: u32, resizer: &mut Resizer) -> io::Result<
     })
 }
 
-fn fit(image: RgbaImage, px: u32, resizer: &mut Resizer) -> io::Result<Pixels> {
+/// Scales an image. A `Resizer` keeps a copy of the largest image that it ever
+/// had. That is 50 MB for a photo, in each thread, so a large copy goes away.
+pub(crate) fn scale(
+    from: &Image,
+    to: &mut Image,
+    way: &ResizeOptions,
+    resizer: &mut Resizer,
+) -> io::Result<()> {
+    let result = resizer.resize(from, to, way);
+    if resizer.size_of_internal_buffers() > MAX_SPARE {
+        resizer.reset_internal_buffers();
+    }
+    result.map_err(io::Error::other)
+}
+
+fn fit(image: DynamicImage, px: u32, resizer: &mut Resizer) -> io::Result<Pixels> {
+    // Without this, a photo needs one more copy of all its pixels.
+    let way = ResizeOptions::new().use_alpha(image.color().has_alpha());
+    let image = image.into_rgba8();
     let (width, height) = image.dimensions();
     let scale = f64::from(px) / f64::from(width.max(height).max(1));
     let (width, height, mut bgra) = if scale < 1.0 {
@@ -185,9 +206,7 @@ fn fit(image: RgbaImage, px: u32, resizer: &mut Resizer) -> io::Result<Pixels> {
         let from = Image::from_vec_u8(width, height, image.into_raw(), PixelType::U8x4)
             .map_err(io::Error::other)?;
         let mut to = Image::new(to_width, to_height, PixelType::U8x4);
-        resizer
-            .resize(&from, &mut to, &ResizeOptions::new())
-            .map_err(io::Error::other)?;
+        self::scale(&from, &mut to, &way, resizer)?;
         (to_width, to_height, to.into_vec())
     } else {
         (width, height, image.into_raw())
@@ -308,6 +327,7 @@ fn shard_files(dir: &Path) -> io::Result<Vec<(SystemTime, u64, PathBuf)>> {
 pub(crate) mod tests {
     use super::*;
     use image::Delay;
+    use image::RgbaImage;
     use image::codecs::gif::GifEncoder;
 
     /// A GIF of 40 × 20 pixels with a frame for each delay, in milliseconds.
@@ -340,6 +360,17 @@ pub(crate) mod tests {
         assert_eq!((pixels.width, pixels.height), (256, 128));
         assert_eq!(pixels.bgra.len(), 256 * 128 * 4);
         assert_eq!(pixels.bgra[..4], [30, 20, 10, 255]);
+    }
+
+    #[test]
+    fn a_large_image_does_not_stay_in_the_memory() {
+        let mut resizer = Resizer::new();
+        for alpha in [255, 100] {
+            let file = png(1500, 1500, [10, 20, 30, alpha]);
+            let pixels = decode(&file, 256, &mut resizer).unwrap();
+            assert_eq!((pixels.width, pixels.bgra[3]), (256, alpha));
+            assert!(resizer.size_of_internal_buffers() <= MAX_SPARE);
+        }
     }
 
     #[test]

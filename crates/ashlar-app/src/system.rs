@@ -1,4 +1,22 @@
-//! Settings of the system that gpui does not give.
+//! What gpui does not give: a setting of the system, and its memory.
+
+/// The memory of old images is free, but macOS keeps it for the app: after a
+/// long scroll that is 150 MB and more. This gives it back. It needs some
+/// milliseconds, so do not call it on the UI thread.
+#[cfg(target_os = "macos")]
+pub fn give_memory_back() {
+    use std::ffi::c_void;
+    unsafe extern "C" {
+        fn malloc_zone_pressure_relief(zone: *mut c_void, goal: usize) -> usize;
+    }
+    // SAFETY: this has no conditions. No zone and no goal are "all of it",
+    // and only memory that nobody uses goes back.
+    unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+}
+
+/// Windows takes the memory of large images back at once.
+#[cfg(not(target_os = "macos"))]
+pub fn give_memory_back() {}
 
 /// True when the user asked the system for less movement on the screen.
 #[cfg(target_os = "macos")]
