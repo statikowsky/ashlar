@@ -158,6 +158,8 @@ The settings show if all of the offline copy is here: the channels, the blocks, 
 
 Are.na limits the requests of each account. The settings show your plan, how many requests and changes are left, when all of them are there again, and the last error. These numbers come with the normal answers, so they need no request.
 
+`Show the Requests to Are.na` in the palette opens a list of the last 200 requests, with the answer and the time of each one. The button with the picture adds the last 200 images and files. The list is only in memory. It never has your token, and a sign-out deletes it.
+
 ## Keys
 
 | Key | Action |

@@ -33,7 +33,7 @@ use crate::sync::{self, Switch, SyncState};
 use crate::thumbs::{
     Decoded, DiskCache, MAX_DISK_BYTES, Pixels, Shape, ThumbJob, ThumbKey, decode, shape,
 };
-use crate::traffic::Limits;
+use crate::traffic::{Call, Limits};
 use crate::view::{BlockJob, FileState, Opened, PictureJob};
 
 const PAGE_WORKERS: usize = 3;
@@ -124,6 +124,9 @@ pub enum Event {
     Storage(u64),
     /// The original images and files, after [`Engine::measure_originals`].
     Originals(Originals),
+    /// The list of the requests changed: see [`Engine::calls`]. This comes
+    /// only after [`Engine::watch_calls`].
+    Calls,
     /// The state of the local data, after [`Engine::check_data`].
     Checkup(Checkup),
     /// The API budget is empty for this time.
@@ -323,8 +326,10 @@ impl Engine {
         let cores = thread::available_parallelism().map_or(4, usize::from);
         let decoders = cores.saturating_sub(2).clamp(2, 6);
         let players = decoders.div_ceil(2);
+        let sink = Arc::new(sink);
+        let tell = sink.clone();
         let shared = Arc::new(Shared {
-            client: Client::new(config.api),
+            client: Client::new(config.api, move || tell(Event::Calls)),
             store,
             disk,
             originals: Folder::new(&config.data),
@@ -351,7 +356,7 @@ impl Engine {
             file: AtomicU64::new(0),
             copy: AtomicU64::new(0),
             checkup: AtomicU64::new(0),
-            sink: Box::new(sink),
+            sink: Box::new(move |event| sink(event)),
         });
         spawn(&shared, "pages", PAGE_WORKERS, Shared::work_on_pages);
         spawn(&shared, "decode", decoders, Shared::work_on_files);
@@ -515,6 +520,17 @@ impl Engine {
     /// The folder with all local data.
     pub fn data(&self) -> &Path {
         &self.data
+    }
+
+    /// Tells if somebody looks at the list of the requests.
+    pub fn watch_calls(&self, on: bool) {
+        self.shared.client.traffic.watch(on);
+    }
+
+    /// The last requests, the newest one first; `with_files` adds the images
+    /// and the files.
+    pub fn calls(&self, with_files: bool) -> Vec<Call> {
+        self.shared.client.traffic.calls(with_files)
     }
 
     /// What the last answers of Are.na say about its limits.

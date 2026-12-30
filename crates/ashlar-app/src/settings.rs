@@ -12,8 +12,9 @@ use gpui::{
 };
 
 use crate::browser::{
-    Care, FetchModel, PauseSights, Places, ShowDataFolder, SignIn, SignOut, ToggleAlike,
-    ToggleOriginals, TogglePlay, ToggleScenes, ToggleSilent, ToggleSync, ToggleWords, button,
+    Care, FetchModel, PauseSights, Places, ShowDataFolder, SignIn, SignOut, ToggleActivity,
+    ToggleAlike, ToggleOriginals, TogglePlay, ToggleScenes, ToggleSilent, ToggleSync, ToggleWords,
+    button,
 };
 use crate::theme::Theme;
 
@@ -326,15 +327,20 @@ fn server(limits: &Limits, now: u64, theme: &Theme) -> gpui::Div {
                 .as_ref()
                 .map(|problem| row("Last error", trouble(problem, now))),
         );
-    section("Are.na", theme).child(rows).child(note(
-        "Are.na limits the requests of each account, and other apps with your account use the \
-         same limits. The numbers are from its last answer.",
-        theme,
-    ))
+    let show = button("show-activity", "Show the requests", theme)
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleActivity), cx));
+    section("Are.na", theme)
+        .child(rows)
+        .child(note(
+            "Are.na limits the requests of each account, and other apps with your account use the \
+             same limits. The numbers are from its last answer.",
+            theme,
+        ))
+        .child(div().flex().child(show))
 }
 
 /// "118 of 120 left, all again in 42 s"
-fn left(limit: Limit, now: u64) -> String {
+pub fn left(limit: Limit, now: u64) -> String {
     let left = format!("{} of {} left", limit.left(now), limit.all);
     match limit.wait(now) {
         Some(wait) => format!("{left}, all again in {}", short(wait)),

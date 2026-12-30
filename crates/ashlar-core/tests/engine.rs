@@ -12,10 +12,11 @@ use std::time::{Duration, Instant};
 use ashlar_core::api::Error;
 use ashlar_core::store::Store;
 use ashlar_core::{
-    Addition, Block, BlockJob, BlockOrder, Checkup, Config, Deletion, Describer, Engine, Event,
-    Eyes, Fields, FileState, Groups, Item, Key, Kind, Limits, Link, Linking, Missing, Model,
-    ModelFile, NewChannel, Part, PictureJob, Piece, Progress, Query, Refusal, Removal, Report,
-    Revision, Shift, Sight, Sights, Step, SyncState, Target, ThumbJob, ThumbKey, Visibility, Where,
+    Addition, Block, BlockJob, BlockOrder, Call, Checkup, Config, Deletion, Describer, Engine,
+    Event, Eyes, Fields, FileState, Groups, Item, Key, Kind, Limits, Link, Linking, Missing, Model,
+    ModelFile, NewChannel, Outcome, Part, PictureJob, Piece, Progress, Query, Refusal, Removal,
+    Report, Revision, Shift, Sight, Sights, Step, SyncState, Target, ThumbJob, ThumbKey,
+    Visibility, Where,
 };
 
 const TOKEN: &str = "good-token";
@@ -712,11 +713,24 @@ fn the_answers_tell_the_limits() {
     assert!(limits.changes.is_none() && limits.changes_in_hour.is_some());
     assert_eq!(limits.problem.and_then(|it| it.status), Some(403));
 
+    let calls = engine.calls(false);
+    let has = |method, what: &str, status| {
+        let is = |call: &&Call| call.method == method && call.what.starts_with(what);
+        let call = calls.iter().find(is);
+        let call = call.unwrap_or_else(|| panic!("no {what} in {calls:?}"));
+        assert!(matches!(call.outcome, Outcome::Answer(it, _) if it == status));
+    };
+    // The list starts again with each sign-in, thus after "/me".
+    has("GET", "/users/7/contents?type=Channel", 200);
+    has("POST", "/connections", 403);
+    assert!(!format!("{calls:?}").contains(TOKEN));
+
     engine.sign_out();
     wait(&events, |event| {
         matches!(event, Event::SignedOut).then_some(())
     });
     assert_eq!(engine.limits(), Limits::default());
+    assert!(engine.calls(true).is_empty());
 }
 
 #[test]
@@ -2239,6 +2253,10 @@ fn a_file_becomes_a_block() {
     assert_eq!(blocks[0].body["value"], storage);
     assert_eq!(blocks[0].body["title"], "Žuta kuća.PNG");
     assert_eq!(blocks[1].body["title"], serde_json::Value::Null);
+
+    let files = engine.calls(true);
+    let upload = files.iter().find(|call| call.method == "PUT").unwrap();
+    assert!(upload.what.ends_with("/…image.webp"), "{}", upload.what);
 
     // The page comes again until the server completed the blocks.
     let kinds = || {

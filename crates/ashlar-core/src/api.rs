@@ -7,8 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use ureq::http::{HeaderMap, Response};
-use ureq::typestate::WithBody;
-use ureq::{Agent, Body, RequestBuilder, SendBody};
+use ureq::{Agent, Body, SendBody};
 
 use crate::PER_PAGE;
 use crate::block::{self, Block};
@@ -16,7 +15,7 @@ use crate::model::{self, Account, ChannelInfo, Item, Key, Linked, Visibility};
 use crate::order::BlockOrder;
 use crate::revise::{Fields, Texts};
 use crate::shift::Movement;
-use crate::traffic::{Sent, Traffic, Way};
+use crate::traffic::{Sent, Traffic, Way, place};
 
 pub const BASE: &str = "https://api.are.na/v3";
 const USER_AGENT: &str = concat!("Ashlar/", env!("CARGO_PKG_VERSION"));
@@ -166,7 +165,8 @@ pub struct Client {
 impl Client {
     /// The requests wait for the first [`Client::set_token`]: a request
     /// without the token would report a private channel as missing.
-    pub fn new(base: String) -> Self {
+    /// `tell` runs when the list of the requests changed.
+    pub fn new(base: String, tell: impl Fn() + Send + Sync + 'static) -> Self {
         let agent = |connections| {
             Agent::config_builder()
                 .timeout_global(Some(TIMEOUT))
@@ -192,7 +192,7 @@ impl Client {
             auth_known: Condvar::new(),
             budget: Mutex::default(),
             writes: Mutex::default(),
-            traffic: Traffic::default(),
+            traffic: Traffic::new(tell),
         }
     }
 
@@ -340,8 +340,8 @@ impl Client {
         if let Some(visibility) = fields.visibility {
             body["visibility"] = visibility.name().into();
         }
-        let path = format!("{}{}", self.base, path_of(item));
-        let answer = self.send(self.agent.put(path), &body, token)?;
+        let path = path_of(item);
+        let answer = self.send("PUT", &path, &body, token)?;
         let new = match item.is_channel {
             true => model::parse_new_channel(&answer),
             false => model::parse_new_block(&answer),
@@ -429,7 +429,10 @@ impl Client {
             .put(&place.upload_url)
             .header("Content-Type", &place.content_type)
             .header("Content-Length", length);
-        let answer = request.send(SendBody::from_reader(file))?;
+        let sent = self.note_file("PUT", &place.upload_url);
+        let answer = request.send(SendBody::from_reader(file));
+        self.note(sent, &answer);
+        let answer = answer?;
         match answer.status().as_u16() {
             200..=299 => Ok(format!("{STORAGE}{}", place.key)),
             408 | 429 | 500..=599 => Err(Error::Network("the storage did not take it".into())),
@@ -462,7 +465,7 @@ impl Client {
     fn delete(&self, path: &str, token: &str) -> Result<(), Error> {
         self.take_write()?;
         let request = self.agent.delete(format!("{}{path}", self.base));
-        let sent = self.traffic.send(Way::Change);
+        let sent = self.traffic.send(Way::Change, "DELETE", path, now());
         let answer = request
             .header("Authorization", format!("Bearer {token}"))
             .call();
@@ -470,17 +473,23 @@ impl Client {
     }
 
     fn write(&self, path: &str, body: &Value, token: &str) -> Result<Vec<u8>, Error> {
-        self.send(self.agent.post(format!("{}{path}", self.base)), body, token)
+        self.send("POST", path, body, token)
     }
 
     fn send(
         &self,
-        request: RequestBuilder<WithBody>,
+        method: &'static str,
+        path: &str,
         body: &Value,
         token: &str,
     ) -> Result<Vec<u8>, Error> {
         self.take_write()?;
-        let sent = self.traffic.send(Way::Change);
+        let address = format!("{}{path}", self.base);
+        let request = match method {
+            "PUT" => self.agent.put(address),
+            _ => self.agent.post(address),
+        };
+        let sent = self.traffic.send(Way::Change, method, path, now());
         let answer = request
             .header("Authorization", format!("Bearer {token}"))
             .content_type("application/json")
@@ -494,10 +503,19 @@ impl Client {
         sent: Sent,
         answer: Result<Response<Body>, ureq::Error>,
     ) -> Result<Response<Body>, Error> {
+        self.note(sent, &answer);
+        Ok(answer?)
+    }
+
+    fn note(&self, sent: Sent, answer: &Result<Response<Body>, ureq::Error>) {
         let about = answer.as_ref().ok();
         let about = about.map(|answer| (answer.status().as_u16(), answer.headers()));
         self.traffic.end(sent, about, now());
-        Ok(answer?)
+    }
+
+    /// Notes a request for an image or a file.
+    fn note_file(&self, method: &'static str, url: &str) -> Sent {
+        self.traffic.send(Way::File, method, &place(url), now())
     }
 
     fn take_write(&self) -> Result<(), Error> {
@@ -560,7 +578,7 @@ impl Client {
         if let Some(etag) = etag {
             request = request.header("If-None-Match", etag);
         }
-        let sent = self.traffic.send(Way::Read);
+        let sent = self.traffic.send(Way::Read, "GET", path, now());
         let mut response = self.heard(sent, request.call())?;
         let headers = response.headers();
         let remaining = number(headers, "x-ratelimit-remaining").map(|n| n as u32);
@@ -589,12 +607,11 @@ impl Client {
     /// Downloads an image. WebP is much smaller than JPEG here. The error has
     /// the kind `NotFound` when another try is of no use.
     pub fn image(&self, url: &str) -> io::Result<Vec<u8>> {
-        let mut response = self
-            .images
-            .get(url)
-            .header("Accept", "image/webp,image/*")
-            .call()
-            .map_err(io::Error::other)?;
+        let sent = self.note_file("GET", url);
+        let request = self.images.get(url);
+        let answer = request.header("Accept", "image/webp,image/*").call();
+        self.note(sent, &answer);
+        let mut response = answer.map_err(io::Error::other)?;
         let kind = match response.status().as_u16() {
             200 => None,
             403 | 404 | 410 => Some(io::ErrorKind::NotFound),
@@ -618,7 +635,9 @@ impl Client {
         to: &mut impl io::Write,
         goes_on: impl Fn() -> bool,
     ) -> Result<(), FileError> {
+        let sent = self.note_file("GET", url);
         let answer = self.files.get(url).call();
+        self.note(sent, &answer);
         let mut response = answer.map_err(|error| FileError::Network(error.to_string()))?;
         arrived(response.status().as_u16())?;
         copy(&mut response, to, |_| goes_on())
@@ -637,7 +656,9 @@ impl Client {
         if start > 0 {
             request = request.header("Range", format!("bytes={start}-"));
         }
+        let sent = self.note_file("GET", url);
         let answer = request.call();
+        self.note(sent, &answer);
         let mut response = answer.map_err(|error| FileError::Network(error.to_string()))?;
         let start = match response.status().as_u16() {
             206 => start,

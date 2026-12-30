@@ -49,7 +49,7 @@ pub use shift::Shift;
 pub use sight::{Eyes, Progress, Sight, Sights};
 pub use sync::{Missing, Part, SyncState};
 pub use thumbs::{Pixels, ThumbJob, ThumbKey};
-pub use traffic::{Limit, Limits, Problem};
+pub use traffic::{Call, Limit, Limits, Outcome, Problem};
 pub use view::{BlockJob, FileState, PictureJob};
 
 /// The number of items in one API page. 50 items are about 27 KB with gzip.

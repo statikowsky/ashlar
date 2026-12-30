@@ -3,6 +3,7 @@
 //! Each frame does the same small work at any channel size: it draws the
 //! visible rows, and it tells the engine which pages and images it wants.
 
+mod activity;
 mod add;
 mod care;
 mod connect;
@@ -50,6 +51,7 @@ use crate::tools::{self, Spot, TOOL, key_for, tip, tip_for, tool};
 use crate::viewer::{Go, Scene, Viewer};
 use crate::zoom::{At, GAP, Layout, Space, Zoom};
 
+use activity::Activity;
 pub use care::{Care, Places};
 use connect::Links;
 use menu::{Act, Menu};
@@ -103,6 +105,7 @@ actions!(
         ShowDataFolder,
         CheckData,
         RepairData,
+        ToggleActivity,
         NextBlock,
         PreviousBlock,
         ToggleInfo,
@@ -258,6 +261,7 @@ pub struct Browser {
     /// The original images and files, for the settings page.
     originals: Option<Originals>,
     care: Care,
+    activity: Option<Activity>,
     places: Places,
     /// One block in the full window.
     viewer: Entity<Viewer>,
@@ -381,6 +385,7 @@ impl Browser {
             storage: None,
             originals: None,
             care: Care::default(),
+            activity: None,
             places: Places::default(),
             viewer,
             at: 0,
@@ -663,6 +668,7 @@ impl Browser {
                 self.set_sights(sights, cx);
                 self.care_for_sights(old, cx);
             }
+            Event::Calls => self.read_calls(),
             Event::Checkup(checkup) => self.take_checkup(checkup),
             Event::Storage(bytes) => self.storage = Some(bytes),
             Event::Originals(originals) => self.originals = Some(originals),
@@ -1406,6 +1412,13 @@ impl Browser {
             ),
             ("Settings", Box::new(OpenSettings)),
             ("Show the Data Folder", Box::new(ShowDataFolder)),
+            (
+                match self.activity {
+                    Some(_) => "Hide the Requests to Are.na",
+                    None => "Show the Requests to Are.na",
+                },
+                Box::new(ToggleActivity),
+            ),
         ];
         if self.search.is_none() && self.own_channel(cx).is_some() {
             commands.insert(0, ("Filter This Channel", Box::new(FilterChannel)));
@@ -2129,10 +2142,8 @@ impl Browser {
         if self.sign_in != SignInPanel::Closed {
             return self.sign_in_panel(theme, cx);
         }
-        self.clock = None;
         if self.settings_open {
             self.go_to_check(window, cx);
-            self.start_clock(cx);
             let sidebar = self.sidebar.as_ref();
             let page = Settings {
                 account: sidebar.map(|sidebar| sidebar.read(cx).account().name.clone().into()),
@@ -2247,6 +2258,10 @@ impl Render for Browser {
         self.prepare_block(window, cx);
         self.prepare_picker(cx);
         self.play(cx);
+        self.clock = None;
+        if self.settings_open || self.activity.is_some() {
+            self.start_clock(cx);
+        }
         self.scroll_with_block(window, cx);
         self.orders = self.can_order(cx);
         let viewer = self.viewer.read(cx);
@@ -2370,6 +2385,7 @@ impl Render for Browser {
             .on_action(cx.listener(Self::toggle_originals))
             .on_action(cx.listener(Self::check_data))
             .on_action(cx.listener(Self::repair_data))
+            .on_action(cx.listener(Self::toggle_activity))
             .on_action(cx.listener(Self::toggle_play))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::open_palette))
@@ -2435,6 +2451,7 @@ impl Render for Browser {
             .children(tools)
             .children(main)
             .children(viewer)
+            .children(self.activity(&theme, cx))
             .children(self.palette.clone())
             .children(self.adder.clone())
             .children(self.revisions.form())
