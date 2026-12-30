@@ -47,6 +47,7 @@ pub use revise::{Deletion, Fields, NewChannel, Revision, Texts};
 pub use search::{Groups, Place, Query, Results, Shape, Type};
 pub use shift::Shift;
 pub use sight::{Eyes, Progress, Sight, Sights};
+pub use store::WindowPlace;
 pub use sync::{Missing, Part, SyncState};
 pub use thumbs::{Pixels, ThumbJob, ThumbKey};
 pub use traffic::{Call, Limit, Limits, Outcome, Problem};

@@ -15,6 +15,7 @@ mod look;
 mod measure;
 mod palette;
 mod picker;
+mod place;
 mod player;
 mod rich;
 mod scrollbar;
@@ -36,9 +37,9 @@ use std::time::{Duration, Instant};
 
 use ashlar_core::{BlockOrder, ChannelOrder, Config, Engine, Event, links};
 use gpui::{
-    Action, App, AppContext as _, Bounds, ClipboardItem, ExternalPaths, Focusable as _, Image,
-    ImageFormat, KeyBinding, Keystroke, Menu, MenuItem, MouseButton, Pixels, Point,
-    TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
+    Action, App, AppContext as _, ClipboardItem, ExternalPaths, Focusable as _, Image, ImageFormat,
+    KeyBinding, Keystroke, Menu, MenuItem, MouseButton, Pixels, Point, TitlebarOptions,
+    WindowOptions, point, px, size,
 };
 
 use crate::browser::{
@@ -287,6 +288,7 @@ fn main() {
         let engine = Arc::new(engine);
         let changes = engine.clone();
         cx.on_app_quit(move |_| {
+            changes.save_window();
             changes.finish_changes(QUIT_TIME);
             async {}
         })
@@ -539,10 +541,14 @@ fn open_window(
     start: Instant,
     cx: &mut App,
 ) {
-    let bounds = Bounds::centered(None, size(px(1280.0), px(840.0)), cx);
+    // A measurement and a picture always have the same size.
+    let is_fixed = options.measure || options.shot.is_some();
+    let saved = engine.window().filter(|_| !is_fixed);
+    let (bounds, display_id) = place::start(saved.as_ref(), cx);
     let mut window_options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        window_min_size: Some(size(px(360.0), px(320.0))),
+        window_bounds: Some(bounds),
+        display_id,
+        window_min_size: Some(size(px(place::MIN_WIDTH), px(place::MIN_HEIGHT))),
         focus: !options.ghost,
         // The header is the title bar on macOS. Without this, macOS moves the
         // window when the user drags the slider.
@@ -573,6 +579,9 @@ fn open_window(
             .observe_window_appearance(|window, _| window.refresh())
             .detach();
         browser.update(cx, |browser, cx| {
+            if !is_fixed {
+                browser.watch_place(window, cx);
+            }
             if options.measure {
                 match measure::channel(&data_dir(true)) {
                     Ok(channel) => {

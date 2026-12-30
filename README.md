@@ -14,6 +14,8 @@ cargo run --release -- arena-influences        # full speed
 
 The argument is a channel link or a slug. Without one, Ashlar opens the last channel.
 
+The window opens at its last place and with its last size. If its screen is not there now, it opens in the middle of the main screen. After full screen, it opens as a normal window.
+
 ## Sign in
 
 Click `Sign in`, create a [personal access token](https://www.are.na/settings/personal-access-tokens) with the permission `write`, copy it, and press ⌘V. The permission `read` is sufficient if you do not want to change your channels. Ashlar keeps the token in the macOS Keychain or in the Windows Credential Manager. Without a sign-in, you can open public channels.

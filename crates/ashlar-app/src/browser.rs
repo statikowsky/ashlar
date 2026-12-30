@@ -39,6 +39,7 @@ use crate::cell::{self, Sides};
 use crate::field::{Changed, Field};
 use crate::look::Rect;
 use crate::palette::{self, Choice, Palette};
+use crate::place;
 use crate::scrollbar::Scrollbar;
 use crate::secrets;
 use crate::settings::{Mark, Settings};
@@ -188,6 +189,8 @@ pub struct Browser {
     play_timer: Option<Task<()>>,
     /// Draws the window each second, while it shows how old something is.
     clock: Option<Task<()>>,
+    /// Saves the place of the window after its movement.
+    place_timer: Option<Task<()>>,
     scroll: UniformListScrollHandle,
     scrollbar: Scrollbar,
     /// The visible items in a drag of the scrollbar, and since when.
@@ -328,6 +331,7 @@ impl Browser {
             moving: Vec::new(),
             play_timer: None,
             clock: None,
+            place_timer: None,
             scroll: UniformListScrollHandle::new(),
             scrollbar: Scrollbar::default(),
             drag: (0..0, Instant::now()),
@@ -1023,6 +1027,22 @@ impl Browser {
                 let _ = this.update(cx, |_, cx| cx.notify());
             })
         });
+    }
+
+    /// Remembers where the window is, for the next start.
+    pub fn watch_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.engine.keep_window(place::of(window, cx));
+        let watch = cx.observe_window_bounds(window, |this, window, cx| {
+            this.engine.keep_window(place::of(window, cx));
+            // A movement gives many places, and only the last one is of use.
+            let (engine, wait) = (this.engine.clone(), Duration::from_millis(500));
+            let timer = cx.background_executor().timer(wait);
+            this.place_timer = Some(cx.background_spawn(async move {
+                timer.await;
+                engine.save_window();
+            }));
+        });
+        watch.detach();
     }
 
     fn start_clock(&mut self, cx: &mut Context<Self>) {
@@ -2690,6 +2710,27 @@ mod tests {
     pub(super) fn paste(text: &str, cx: &mut VisualTestContext) {
         cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
         cx.dispatch_action(Paste);
+    }
+
+    #[gpui::test]
+    fn the_app_remembers_the_place_of_the_window(cx: &mut TestAppContext) {
+        let (browser, cx) = window(cx);
+        let engine = browser.read_with(cx, |b, _| b.engine.clone());
+        browser.update_in(cx, |b, window, cx| b.watch_place(window, cx));
+        cx.simulate_resize(size(px(900.0), px(500.0)));
+        cx.simulate_resize(size(px(1000.0), px(600.0)));
+        // Not at each step of the movement.
+        assert_eq!(engine.window(), None);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        let place = engine.window().unwrap();
+        assert_eq!((place.width, place.height), (1000.0, 600.0));
+        // The app can end directly after a change.
+        cx.simulate_resize(size(px(800.0), px(500.0)));
+        engine.save_window();
+        assert_eq!(engine.window().unwrap().width, 800.0);
+        let (start, _) = cx.update(|_, cx| place::start(engine.window().as_ref(), cx));
+        assert_eq!(start.get_bounds().size, size(px(800.0), px(500.0)));
     }
 
     #[gpui::test]

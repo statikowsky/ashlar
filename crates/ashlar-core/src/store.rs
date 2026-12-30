@@ -12,6 +12,7 @@ use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Result, params};
+use serde::{Deserialize, Serialize};
 
 use crate::PER_PAGE;
 use crate::model::{self, Account, ChannelInfo, Item, Key};
@@ -90,6 +91,18 @@ fn names(sight: Sight) -> (&'static str, &'static str) {
         Sight::Alike => ("alike", "prints"),
         Sight::Words => ("words", "words"),
     }
+}
+
+/// Where a window is on its screen, and its size.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WindowPlace {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub is_maximized: bool,
+    /// The name of the screen that the system gives.
+    pub display: Option<String>,
 }
 
 pub struct Store {
@@ -540,6 +553,28 @@ impl Store {
             .execute(
                 "REPLACE INTO settings (name, value) VALUES (?1, ?2)",
                 params![name, value],
+            )
+            .map(|_| ())
+    }
+
+    /// The place of the window at the last end of the app.
+    pub fn window(&self) -> Result<Option<WindowPlace>> {
+        let row = self.db().query_row(
+            "SELECT value FROM settings WHERE name = 'window'",
+            [],
+            |row| row.get::<_, String>(0),
+        );
+        let json = row.optional()?;
+        Ok(json.and_then(|json| serde_json::from_str(&json).ok()))
+    }
+
+    pub fn set_window(&self, place: &WindowPlace) -> Result<()> {
+        // SQLite keeps a text in a column for numbers.
+        let json = serde_json::to_string(place).unwrap_or_default();
+        self.db()
+            .execute(
+                "REPLACE INTO settings (name, value) VALUES ('window', ?1)",
+                [json],
             )
             .map(|_| ())
     }
@@ -1288,6 +1323,28 @@ mod tests {
         );
         store.wipe().unwrap();
         assert!(!store.sync_is_on().unwrap());
+    }
+
+    #[test]
+    fn the_window_has_a_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("cache.db")).unwrap();
+        assert_eq!(store.window().unwrap(), None);
+        let mut place = WindowPlace {
+            x: -20.0,
+            y: 38.5,
+            width: 900.0,
+            height: 700.0,
+            is_maximized: false,
+            display: Some("a-1".into()),
+        };
+        store.set_window(&place).unwrap();
+        place.is_maximized = true;
+        store.set_window(&place).unwrap();
+        assert_eq!(store.window().unwrap(), Some(place));
+        // Another version of the app can write something else.
+        store.set_number("window", 7.0).unwrap();
+        assert!(store.window().is_err() || store.window().unwrap().is_none());
     }
 
     #[test]

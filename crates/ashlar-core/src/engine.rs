@@ -28,7 +28,7 @@ use crate::queue::{Job, Queue};
 use crate::revise::Texts;
 use crate::search::{Index, Results, SearchJob};
 use crate::sight::{Eyes, Gaze, Sights};
-use crate::store::{CachedPage, MY_CHANNELS, Store};
+use crate::store::{CachedPage, MY_CHANNELS, Store, WindowPlace};
 use crate::sync::{self, Switch, SyncState};
 use crate::thumbs::{
     Decoded, DiskCache, MAX_DISK_BYTES, Pixels, Shape, ThumbJob, ThumbKey, decode, shape,
@@ -299,6 +299,8 @@ pub struct Engine {
     pub(crate) changes: Sender<connect::Job>,
     /// The new files, in their order.
     pub(crate) uploads: Sender<add::Upload>,
+    /// Where the window is now.
+    place: Mutex<Option<WindowPlace>>,
 }
 
 impl Engine {
@@ -402,6 +404,7 @@ impl Engine {
             data: config.data,
             opens: AtomicU64::new(0),
             searches: AtomicU64::new(0),
+            place: Mutex::default(),
         })
     }
 
@@ -490,6 +493,35 @@ impl Engine {
     /// The size of the blocks from the last time, in points.
     pub fn block_size(&self) -> Option<f32> {
         self.shared.store.block_size().ok().flatten()
+    }
+
+    /// Where the window was at the last end of the app.
+    pub fn window(&self) -> Option<WindowPlace> {
+        self.shared.store.window().ok().flatten()
+    }
+
+    /// The window has this place now. [`Engine::save_window`] saves it.
+    pub fn keep_window(&self, place: WindowPlace) {
+        *self.place() = Some(place);
+    }
+
+    /// This works with the disk, so do not call it on the UI thread before
+    /// the end of the app.
+    pub fn save_window(&self) {
+        let place = self.place().clone();
+        if place.is_some()
+            && place != self.window()
+            && let Some(place) = place
+            && let Err(error) = self.shared.store.set_window(&place)
+        {
+            eprintln!("ashlar: the place of the window is not saved: {error}");
+        }
+    }
+
+    fn place(&self) -> MutexGuard<'_, Option<WindowPlace>> {
+        self.place
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
     }
 
     pub fn save_block_size(&self, size: f32) {
