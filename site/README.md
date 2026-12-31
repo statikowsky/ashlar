@@ -9,7 +9,7 @@ node site/film/draw.mjs # draw the films again
 ```
 
 - `index.html` has all texts, and `style.css` the design.
-- `download.html` starts the download after a click on the homepage (`download.js`), and shows the three steps for the first start, because Ashlar has no certificate from Apple. Keep it on one screen. Its words are from macOS 15: look at them again when a new macOS comes.
+- `download.html` starts the download after a click on the homepage (`download.js`), and shows the three steps for the first start, because Ashlar has no certificate from Apple. Keep it on one screen. The steps are the same on macOS 15, 26 and 27 (Apple's guide has the same text for them). On macOS 13 and 14 the first dialog has other words, but `Open Anyway` is at the same place. Look at this again when a new macOS comes.
 - `window.js` is the small app that works, with the made-up blocks of `blocks.js`. It needs space: a phone shows only a picture.
 - `films.js` plays the three films.
 - `film` draws the films from pictures of the app. The app showed made-up channels, at three times the normal size.

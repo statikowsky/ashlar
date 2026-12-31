@@ -16,7 +16,7 @@ The owner wants this. Ashlar looks for a new version, gets it, and starts it at 
 
 The homepage is ready in `site`. Each of these steps needs the word of the owner, because it makes something public:
 
-1. The first start: `./bundle.sh zip` makes the download, and it works. macOS blocks its first start, because it has no signature from Apple. The page `site/public/download.html` explains the way through the system settings (`Open Anyway`). Do these steps one time with a real window, on macOS 15 and on the newest one, and correct the page if macOS says something else.
+1. The first start: `./bundle.sh zip` makes the download, and it works. macOS blocks its first start, because it has no signature from Apple. The page `site/public/download.html` explains the way through the system settings (`Open Anyway`). The first dialog is correct on a real Mac. Steps 2 and 3 still need a test with Ashlar itself.
 2. The public repository. The full history was checked on 2026-12-31: no tokens, no private paths and no real channels. Check the commits after that day.
 3. The first release. The file must have the name `Ashlar.zip`. Then the links on the homepage work. Change `Get it` in `README.md` on the same day.
 4. The homepage on GitHub Pages, from `site/public`. Then add its address and a picture for shared links (`og:image`).

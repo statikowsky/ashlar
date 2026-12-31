@@ -20,16 +20,19 @@
 .step p { margin-top: 6px; font-size: 16px; line-height: 1.45; color: var(--quiet); text-wrap: pretty; }
 
 .scene { flex: 1 1 auto; display: grid; place-items: center; padding: 32px 16px; font: 14px/1.35 var(--system); -webkit-font-smoothing: auto; }
-.dialog { width: min(100%, 280px); padding: 20px 18px 18px; border-radius: 16px; background: #2b2b2b; box-shadow: 0 0 0 1px rgba(255, 255, 255, .14), 0 24px 60px rgba(0, 0, 0, .45); text-align: center; }
-.dialog img { display: block; margin: 0 auto 10px; }
+.dialog { width: min(100%, 290px); padding: 20px 16px 16px; border-radius: 14px; background: #5b5b5b; color: #fff; box-shadow: 0 0 0 1px rgba(255, 255, 255, .2), 0 24px 60px rgba(0, 0, 0, .45); text-align: center; }
+.dialog svg { display: block; width: 60px; height: 54px; margin: 0 auto 12px; fill: #f2c43d; stroke: #f2c43d; stroke-width: 7; stroke-linejoin: round; stroke-linecap: round; }
+.dialog .mark { stroke: #3a3a3a; stroke-width: 5; }
 .dialog b { font-weight: 600; }
-.dialog p { margin: 7px 0 14px; font-size: 12.5px; }
-.dialog i { display: block; padding: 6px 12px; border-radius: 7px; background: #4b4b4b; font-style: normal; }
-.dialog i + i { margin-top: 7px; }
-.dialog .this { background: var(--ink); color: var(--ground); font-weight: 500; }
-.settings { text-align: left; }
+.dialog p { margin: 7px 0 16px; font-size: 12.5px; }
+.dialog div { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.dialog i { display: block; padding: 6px 8px; border-radius: 7px; background: #929292; font-style: normal; font-weight: 500; white-space: nowrap; }
+.dialog > i + i { margin-top: 10px; }
+.dialog .blue { background: #2f6fd8; }
+.dialog .this { outline: 3px solid #ff8f4d; outline-offset: 2px; }
+.settings { background: #2b2b2b; text-align: left; }
 .settings p { font-size: 14px; text-wrap: balance; }
-.settings i { width: fit-content; margin-left: auto; }
+.settings i { width: fit-content; padding-inline: 12px; background: #5e5e5e; margin-left: auto; }
 
 @media (min-width: 740px) {
   .steps { grid-template-columns: repeat(3, 1fr); }
