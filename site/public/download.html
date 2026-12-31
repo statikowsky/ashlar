@@ -22,24 +22,53 @@
   <div class="words">
     <div>
       <a class="home" href="./"><img class="icon" src="images/icon.webp" alt="Ashlar for Are.na, the homepage" width="80" height="80"></a>
-      <div class="title"><h1>Download Ashlar for Are.na.</h1></div>
+      <div class="title">
+        <h1>Download Ashlar for Are.na.</h1>
+        <p>Then open it in three steps.</p>
+      </div>
       <a class="download" href="https://github.com/statikowsky/ashlar/releases/latest/download/Ashlar.zip">Download for Mac</a>
       <p class="small">Tiny: 14 MB. Apple silicon only.</p>
     </div>
     <div>
-      <p>Ashlar has no certificate from Apple, so macOS blocks it the first time. To allow it:</p>
-      <ol>
-        <li>Open Ashlar, and click Done.</li>
-        <li>In System Settings, go to Privacy &amp; Security, and click Open Anyway.</li>
-      </ol>
+      <p>Why three steps? A certificate from Apple costs 99 USD each year, and Ashlar is free. Without it, macOS blocks an app until you allow it.</p>
       <p class="small">Do this only for apps that you trust. You can <a href="https://github.com/statikowsky/ashlar">read our code</a>.</p>
     </div>
   </div>
-  <div class="picture">
-    <img class="cover" src="images/ferns-wall.webp" alt="">
-    <!-- What the system settings show. -->
-    <div class="settings" aria-hidden="true"><span>“Ashlar” was blocked to protect your Mac.</span><b>Open Anyway</b></div>
-  </div>
+  <!-- The drawings show what macOS says. The bright button is the one to click. -->
+  <ol class="steps">
+    <li>
+      <div class="scene" aria-hidden="true">
+        <div class="dialog">
+          <img src="images/icon.webp" alt="" width="60" height="60">
+          <b>“Ashlar” Not Opened</b>
+          <p>Apple could not verify “Ashlar” is free of malware that may harm your Mac or compromise your privacy.</p>
+          <i class="this">Done</i><i>Move to Trash</i>
+        </div>
+      </div>
+      <div class="step"><h2>Open Ashlar, and click Done.</h2><p>macOS blocks it the first time.</p></div>
+    </li>
+    <li>
+      <div class="scene" aria-hidden="true">
+        <div class="dialog settings">
+          <b>Security</b>
+          <p>“Ashlar” was blocked to protect your Mac.</p>
+          <i class="this">Open Anyway</i>
+        </div>
+      </div>
+      <div class="step"><h2>Click Open Anyway.</h2><p>It is in System Settings, at the end of Privacy &amp; Security.</p></div>
+    </li>
+    <li>
+      <div class="scene" aria-hidden="true">
+        <div class="dialog">
+          <img src="images/icon.webp" alt="" width="60" height="60">
+          <b>Open “Ashlar”?</b>
+          <p>Apple is not able to verify that it is free from malware that could harm your Mac or compromise your privacy.</p>
+          <i class="this">Open Anyway</i><i>Move to Trash</i><i>Done</i>
+        </div>
+      </div>
+      <div class="step"><h2>Confirm it one time.</h2><p>Click Open Anyway again, and use your password or Touch ID.</p></div>
+    </li>
+  </ol>
 </section>
 </main>
 </body>

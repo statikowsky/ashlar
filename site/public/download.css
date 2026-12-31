@@ -1,31 +1,45 @@
 /* The page with the download. `style.css` has the parts that it shares with the homepage. */
 
 .home { display: inline-block; }
-.words ol { margin: 14px 0 0; padding-left: 1.2em; }
-.words li + li { margin-top: 8px; }
-.words ol + .small { margin-top: 24px; }
 
-.settings {
-  position: absolute;
-  inset: 0;
-  width: min(100% - 40px, 600px);
-  height: fit-content;
-  margin: auto;
-  padding: 22px 24px;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px 24px;
-  border-radius: 14px;
-  background: #242424;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, .14), 0 30px 70px rgba(0, 0, 0, .42);
-  font: 17px/1.35 var(--system);
+/* One wall is behind all steps, as behind the window on the homepage. */
+.steps {
+  flex: 1 1 auto;
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+  background: #4a6fa5 url('images/ferns-wall.webp') center / cover;
 }
-.settings b { padding: 7px 16px; border-radius: 8px; background: var(--ink); color: var(--ground); font-weight: 500; white-space: nowrap; }
+.steps li { display: flex; flex-direction: column; counter-increment: step; }
+.step { padding: 20px 24px 26px; background: var(--panel); border: solid var(--ground); border-width: 4px 0; }
+.steps li:last-child .step { border-bottom: 0; }
+.steps h2 { font-size: 20px; line-height: 1.3; letter-spacing: -.02em; }
+.steps h2::before { content: counter(step) '. '; }
+.step p { margin-top: 6px; font-size: 16px; line-height: 1.45; color: var(--quiet); text-wrap: pretty; }
 
+.scene { flex: 1 1 auto; display: grid; place-items: center; padding: 32px 16px; font: 14px/1.35 var(--system); -webkit-font-smoothing: auto; }
+.dialog { width: min(100%, 280px); padding: 20px 18px 18px; border-radius: 16px; background: #2b2b2b; box-shadow: 0 0 0 1px rgba(255, 255, 255, .14), 0 24px 60px rgba(0, 0, 0, .45); text-align: center; }
+.dialog img { display: block; margin: 0 auto 10px; }
+.dialog b { font-weight: 600; }
+.dialog p { margin: 7px 0 14px; font-size: 12.5px; }
+.dialog i { display: block; padding: 6px 12px; border-radius: 7px; background: #4b4b4b; font-style: normal; }
+.dialog i + i { margin-top: 7px; }
+.dialog .this { background: var(--ink); color: var(--ground); font-weight: 500; }
+.settings { text-align: left; }
+.settings p { font-size: 14px; text-wrap: balance; }
+.settings i { width: fit-content; margin-left: auto; }
+
+@media (min-width: 740px) {
+  .steps { grid-template-columns: repeat(3, 1fr); }
+  .step { flex: none; min-height: 132px; border-bottom: 0; }
+  .steps li + li .step { border-left-width: 4px; }
+}
 @media (max-width: 1051px) {
   .screen { min-height: calc(100svh - 8px); }
-  .first .picture { min-height: 300px; }
-  .words { flex: none; gap: 48px; }
+  .words { flex: none; gap: 40px; }
+}
+@media (min-width: 1052px) {
+  .steps { flex: 14 1 700px; }
 }
