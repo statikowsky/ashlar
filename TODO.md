@@ -6,7 +6,6 @@ Ideas for Ashlar, the most useful ones first. Ask the owner before you start one
 
 Version 0.1.0 is public since 2026-12-31, with the homepage. Version 0.2.0 came on the same day and can get new versions by itself. Users of 0.1.0 must download it by hand.
 
-- **A copy of the secret key for the updates.** It is only in the Keychain of the owner. Without it, nobody can send an update.
 - **One test of the full way** from the public homepage, on a Mac that never had Ashlar. The steps after the first dialog had no test with Ashlar itself.
 - **A test of the updates on the newest macOS.** On macOS 15 they work, and the owner saw the windows of Sparkle there.
 - **The owner's Homebrew tap,** as a second way to install it. It is not tested.
