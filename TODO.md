@@ -8,7 +8,7 @@ Version 0.1.0 is public since 2026-12-31, with the homepage. Version 0.2.0 came 
 
 - **A copy of the secret key for the updates.** It is only in the Keychain of the owner. Without it, nobody can send an update.
 - **One test of the full way** from the public homepage, on a Mac that never had Ashlar. The steps after the first dialog had no test with Ashlar itself.
-- **A test of the updates on the newest macOS,** and a look at the windows of Sparkle. The tests were on macOS 15, without windows.
+- **A test of the updates on the newest macOS.** On macOS 15 they work, and the owner saw the windows of Sparkle there.
 - **The owner's Homebrew tap,** as a second way to install it. It is not tested.
 
 ## 2. More of Are.na
