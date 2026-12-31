@@ -63,9 +63,14 @@ async function visit(width, height, { calm = false, file = '' } = {}) {
   const { browserContextId } = await send('Target.createBrowserContext');
   const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId, width, height });
   const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
-  const page = { requests: [], errors: [] };
+  const page = { requests: [], errors: [], downloads: [] };
   page.hear = (method, params) => {
-    if (method === 'Network.requestWillBeSent') page.requests.push(params.request.url);
+    if (method === 'Fetch.requestPaused') {
+      // In place of GitHub: the test sends nothing there.
+      page.downloads.push(params.request.url);
+      const responseHeaders = [{ name: 'Content-Disposition', value: 'attachment; filename=Ashlar.zip' }, { name: 'Content-Type', value: 'application/zip' }];
+      send('Fetch.fulfillRequest', { requestId: params.requestId, responseCode: 200, responseHeaders, body: 'AAAA' }, sessionId);
+    } else if (method === 'Network.requestWillBeSent' && !params.request.url.startsWith('https://github.com/')) page.requests.push(params.request.url);
     if (method === 'Network.responseReceived' && params.response.status >= 400) page.errors.push(`${params.response.status} ${params.response.url}`);
     if (method === 'Runtime.exceptionThrown') page.errors.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
     if (method === 'Log.entryAdded' && params.entry.level === 'error') page.errors.push(params.entry.text);
@@ -73,6 +78,8 @@ async function visit(width, height, { calm = false, file = '' } = {}) {
   pages.set(sessionId, page);
   const to = (method, params) => send(method, params, sessionId);
   await Promise.all(['Page', 'Runtime', 'Network', 'Log'].map((name) => to(`${name}.enable`)));
+  await to('Fetch.enable', { patterns: [{ urlPattern: 'https://*' }] });
+  await send('Browser.setDownloadBehavior', { behavior: 'deny', browserContextId });
   await to('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 700 });
   await to('Emulation.setFocusEmulationEnabled', { enabled: true });
   if (calm) await to('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
@@ -195,6 +202,7 @@ async function sizes(width, height, file = '') {
   check(`${name}: all images are here`, await page.until('[...document.images].every((it) => !it.getAttribute("src") || (it.complete && it.naturalWidth))'));
   check(`${name}: the font is here`, await page.run('document.fonts.check("500 36px \'Host Grotesk\'")'));
   if (width < 640) check(`${name}: the app does not load`, !page.requests.some((url) => url.includes('/small/')));
+  check(`${name}: no download without a click`, !page.downloads.length);
   isQuiet(page, name);
   await page.shot(name.replace(/\W+/g, '-'), true);
 }
@@ -202,8 +210,18 @@ async function sizes(width, height, file = '') {
 async function links() {
   const page = await visit(1440, 900);
   await page.click('.download');
-  check('the button opens the page with the download', await page.until('location.pathname.endsWith("/download.html") && document.querySelectorAll(".steps li").length === 3'));
-  check('it has the address of the zip file', await page.run('document.querySelector(".download").href.endsWith("/releases/latest/download/Ashlar.zip")'));
+  check('the button opens the page with the steps', await page.until('location.pathname.endsWith("/download.html") && document.querySelectorAll(".steps li").length === 3'));
+  await wait(1000);
+  const ZIP = 'https://github.com/statikowsky/ashlar/releases/latest/download/Ashlar.zip';
+  check('and the download starts, one time', page.downloads.join() === ZIP);
+  check('the page stays and says so', await page.run('document.querySelector("h1").textContent === "The download starts now." && location.hash === ""'));
+  await page.shot('download-started');
+  await page.run('location.reload()');
+  await wait(1000);
+  check('a reload does not start it again', page.downloads.length === 1 && await page.run('document.querySelector("h1").textContent.startsWith("Download Ashlar")'));
+  await page.click('.download');
+  await wait(300);
+  check('the button there gives the same file', page.downloads.join() === `${ZIP},${ZIP}`);
   await page.click('.home');
   check('and a way back', await page.until('location.pathname.endsWith("/ashlar/") && document.querySelector(".promises")'));
   isQuiet(page, 'links');

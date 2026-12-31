@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Download Ashlar for Are.na</title>
 <meta name="description" content="Download Ashlar for Are.na, and open it for the first time.">
-<!-- The browser loads only the files of this page: "No tracking" is also true here. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; font-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+<!-- The browser loads only the files of this page: "No tracking" is also true here. Only the download comes from GitHub. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; font-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#121212">
@@ -15,6 +15,7 @@
 <link rel="preload" href="fonts/host-grotesk.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="download.css">
+<script type="module" src="download.js"></script>
 </head>
 <body>
 <main>
@@ -24,7 +25,7 @@
       <a class="home" href="./"><img class="icon" src="images/icon.webp" alt="Ashlar for Are.na, the homepage" width="80" height="80"></a>
       <div class="title">
         <h1>Download Ashlar for Are.na.</h1>
-        <p>Then open it in three steps.</p>
+        <p>Then open Ashlar in three steps.</p>
       </div>
       <a class="download" href="https://github.com/statikowsky/ashlar/releases/latest/download/Ashlar.zip">Download for Mac</a>
       <p class="small">Tiny: 14 MB. Apple silicon only.</p>
@@ -45,7 +46,7 @@
           <i class="this">Done</i><i>Move to Trash</i>
         </div>
       </div>
-      <div class="step"><h2>Open Ashlar, and click Done.</h2><p>macOS blocks it the first time.</p></div>
+      <div class="step"><h2>Open Ashlar, and click Done.</h2><p>Move it to Applications first. macOS blocks it one time.</p></div>
     </li>
     <li>
       <div class="scene" aria-hidden="true">
