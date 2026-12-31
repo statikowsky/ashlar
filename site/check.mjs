@@ -210,7 +210,7 @@ async function sizes(width, height, file = '') {
 async function links() {
   const page = await visit(1440, 900);
   await page.click('.download');
-  check('the button opens the page with the steps', await page.until('location.pathname.endsWith("/download.html") && document.querySelectorAll(".steps li").length === 3'));
+  check('the button opens the page with the steps', await page.until('location.pathname.endsWith("/download.html") && document.querySelectorAll(".steps li").length === 5'));
   await wait(1000);
   const ZIP = 'https://github.com/statikowsky/ashlar/releases/latest/download/Ashlar.zip';
   check('and the download starts, one time', page.downloads.join() === ZIP);
@@ -222,6 +222,8 @@ async function links() {
   await page.click('.download');
   await wait(300);
   check('the button there gives the same file', page.downloads.join() === `${ZIP},${ZIP}`);
+  await page.run('scrollTo(0, document.documentElement.scrollHeight)');
+  check('the button stays during the scroll', await page.until('scrollY > 300 && document.querySelector(".download").getBoundingClientRect().top > 0', 2000));
   await page.click('.home');
   check('and a way back', await page.until('location.pathname.endsWith("/ashlar/") && document.querySelector(".promises")'));
   isQuiet(page, 'links');
