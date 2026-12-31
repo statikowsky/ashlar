@@ -201,7 +201,7 @@ dependencies = [
 
 [[package]]
 name = "ashlar-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ashlar-core",
  "ashlar-media",
@@ -221,7 +221,7 @@ dependencies = [
 
 [[package]]
 name = "ashlar-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "fast_image_resize",
  "flate2",
@@ -240,7 +240,7 @@ dependencies = [
 
 [[package]]
 name = "ashlar-media"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "block2 0.6.2",
  "objc2 0.6.5",
@@ -257,7 +257,7 @@ dependencies = [
 
 [[package]]
 name = "ashlar-vision"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "objc2 0.6.5",
  "objc2-core-ml",
