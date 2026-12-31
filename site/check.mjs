@@ -59,7 +59,7 @@ const send = (method, params = {}, sessionId) => new Promise((done) => {
 });
 
 /** Opens the page in its own tab. */
-async function visit(width, height, { calm = false } = {}) {
+async function visit(width, height, { calm = false, file = '' } = {}) {
   const { browserContextId } = await send('Target.createBrowserContext');
   const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId, width, height });
   const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
@@ -105,13 +105,13 @@ async function visit(width, height, { calm = false } = {}) {
     if (whole) await wait(700);
     writeFileSync(path.join(shots, `${name}.png`), Buffer.from((await to('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
   };
-  await to('Page.navigate', { url: HOME });
+  await to('Page.navigate', { url: HOME + file });
   await page.until('document.readyState === "complete"');
   return page;
 }
 
 const isQuiet = (page, name) => {
-  check(`${name}: only files of the page`, page.requests.length > 5 && page.requests.every((url) => url.startsWith(HOME) || url.startsWith('data:')));
+  check(`${name}: only files of the page`, page.requests.length > 4 && page.requests.every((url) => url.startsWith(HOME) || url.startsWith('data:')));
   check(`${name}: no error${page.errors.length ? `: ${page.errors.join(' | ')}` : ''}`, !page.errors.length);
 };
 const FILMS = '[...document.querySelectorAll("video")].map((it) => it.paused ? "rests" : "plays").join()';
@@ -187,18 +187,31 @@ async function calm() {
   isQuiet(page, 'less movement');
 }
 
-async function sizes(width, height) {
-  const page = await visit(width, height);
+async function sizes(width, height, file = '') {
+  const page = await visit(width, height, { file });
+  const name = `${file || 'page'} ${width}`;
   await page.run('(async () => { for (const it of document.querySelectorAll("section, footer")) { it.scrollIntoView(); await new Promise((done) => setTimeout(done, 250)); } scrollTo(0, 0); })()');
-  check(`${width}: nothing is too wide`, await page.run('document.documentElement.scrollWidth <= innerWidth'));
-  check(`${width}: all images are here`, await page.until('[...document.images].every((it) => !it.getAttribute("src") || (it.complete && it.naturalWidth))'));
-  check(`${width}: the font is here`, await page.run('document.fonts.check("500 36px \'Host Grotesk\'")'));
-  if (width < 640) check(`${width}: the app does not load`, !page.requests.some((url) => url.includes('/small/')));
-  isQuiet(page, `${width}`);
-  await page.shot(`page-${width}`, true);
+  check(`${name}: nothing is too wide`, await page.run('document.documentElement.scrollWidth <= innerWidth'));
+  check(`${name}: all images are here`, await page.until('[...document.images].every((it) => !it.getAttribute("src") || (it.complete && it.naturalWidth))'));
+  check(`${name}: the font is here`, await page.run('document.fonts.check("500 36px \'Host Grotesk\'")'));
+  if (width < 640) check(`${name}: the app does not load`, !page.requests.some((url) => url.includes('/small/')));
+  isQuiet(page, name);
+  await page.shot(name.replace(/\W+/g, '-'), true);
 }
 
-await Promise.all([app(), films(), calm()]);
-await Promise.all([sizes(390, 844), sizes(1024, 768), sizes(1440, 900), sizes(1920, 1000)]);
+async function links() {
+  const page = await visit(1440, 900);
+  await page.click('.download');
+  check('the button opens the page with the download', await page.until('location.pathname.endsWith("/download.html") && document.querySelectorAll(".steps li").length === 4'));
+  check('it has the address of the zip file', await page.run('document.querySelector(".download").href.endsWith("/releases/latest/download/Ashlar.zip")'));
+  await page.click('.home');
+  check('and a way back', await page.until('location.pathname.endsWith("/ashlar/") && document.querySelector(".promises")'));
+  isQuiet(page, 'links');
+}
+
+await Promise.all([app(), films(), calm(), links()]);
+const SIZES = [[390, 844], [1024, 768], [1440, 900], [1920, 1000]];
+await Promise.all(SIZES.map((size) => sizes(...size)));
+await Promise.all(SIZES.map((size) => sizes(...size, 'download.html')));
 console.log(failures ? `${failures} checks failed` : 'All checks passed');
 await quit(failures ? 1 : 0);

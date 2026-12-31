@@ -1,0 +1,61 @@
+/* The page with the download. `style.css` has the parts that it shares with the homepage. */
+
+.home { display: inline-block; }
+.name a { text-decoration: none; }
+
+.steps { flex: 1 1 auto; display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; counter-reset: step; }
+.steps li { display: flex; flex-direction: column; padding-bottom: 24px; background: var(--panel); counter-increment: step; }
+.steps h2, .steps li > p { padding: 0 24px; }
+.steps h2 { margin: 18px 0 6px; font-size: 21px; line-height: 1.25; letter-spacing: -.02em; }
+.steps h2::before { content: counter(step) '. '; }
+.steps li > p { font-size: 17px; line-height: 1.45; color: #c4c4c4; text-wrap: pretty; }
+
+/* What macOS shows, in front of the same wall as the window on the homepage. */
+.scene {
+  flex: 1 1 auto;
+  min-height: 292px;
+  overflow: hidden;
+  padding: 20px;
+  display: grid;
+  place-items: center;
+  background: #4a6fa5 url('images/ferns-wall.webp') 20% 30% / 1100px;
+  font: 13px/1.35 var(--system);
+  -webkit-font-smoothing: auto;
+}
+li:nth-child(2) .scene { background-position: 90% 20%; }
+li:nth-child(3) .scene { background-position: 10% 85%; }
+li:nth-child(4) .scene { background-position: 85% 90%; }
+.scene b { font-weight: 600; }
+.scene i { display: block; padding: 5px 12px; border-radius: 6px; background: #4b4b4b; font-style: normal; text-align: center; white-space: nowrap; }
+.scene .this { background: var(--ink); color: var(--ground); font-weight: 500; }
+
+.move { grid-template-columns: 1fr auto 1fr; gap: 12px; }
+.move span { display: grid; justify-items: center; gap: 8px; min-width: 104px; padding: 14px 10px 10px; border-radius: 12px; background: rgba(18, 18, 18, .82); font-weight: 500; }
+.move span:first-child { justify-self: end; }
+.move span:last-child { justify-self: start; }
+.folder { display: block; width: 80px; height: 80px; fill: #8c8c8c; }
+.folder .front { fill: #c9c9c9; }
+.arrow { width: 56px; height: 20px; fill: none; stroke: #fff; stroke-width: 3; }
+
+.dialog { width: 252px; padding: 16px; border-radius: 14px; background: #2b2b2b; box-shadow: 0 0 0 1px rgba(255, 255, 255, .14), 0 18px 44px rgba(0, 0, 0, .45); text-align: center; }
+.dialog img { display: block; margin: 0 auto 8px; }
+.dialog p { margin: 6px 0 12px; font-size: 11.5px; }
+.dialog i + i { margin-top: 6px; }
+
+.settings { width: min(100%, 460px); padding: 16px; border-radius: 12px; background: #242424; box-shadow: 0 0 0 1px rgba(255, 255, 255, .14), 0 18px 44px rgba(0, 0, 0, .45); }
+.settings div { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; margin-top: 10px; padding: 12px; border-radius: 8px; background: #323232; }
+
+.answers { display: grid; gap: 4px; }
+.answers div { padding: 32px; background: var(--panel); font-size: 17px; line-height: 1.5; }
+.answers h2 { margin-bottom: 12px; font-size: 26px; }
+.answers p { max-width: 62ch; text-wrap: pretty; }
+
+@media (min-width: 700px) {
+  .steps { grid-template-columns: 1fr 1fr; }
+  /* Always two lines, so that the pictures in a row have the same height. */
+  .steps li > p { min-height: 2.9em; }
+}
+@media (min-width: 1052px) {
+  .steps { flex: 14 1 700px; }
+  .answers { grid-template-columns: repeat(3, 1fr); }
+}
