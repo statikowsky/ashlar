@@ -28,6 +28,7 @@ mod system;
 mod theme;
 mod thumbs;
 mod tools;
+mod updates;
 mod version;
 mod viewer;
 mod zoom;
@@ -40,8 +41,8 @@ use std::time::{Duration, Instant};
 use ashlar_core::{Config, Engine, Event, links, page};
 use gpui::{
     Action, App, AppContext as _, ClipboardItem, ExternalPaths, Focusable as _, Image, ImageFormat,
-    KeyBinding, Keystroke, MouseButton, Pixels, Point, TitlebarOptions, WindowOptions, point, px,
-    size,
+    KeyBinding, Keystroke, MouseButton, Pixels, Point, TitlebarOptions, WeakEntity, WindowOptions,
+    point, px, size,
 };
 
 use crate::browser::{
@@ -336,6 +337,28 @@ fn commands(cx: &mut App) {
     menus::listen(cx);
 }
 
+/// The updates start after the first images. A new version ends Ashlar only
+/// when Are.na has the changes of the queue.
+fn start_updates(browser: WeakEntity<Browser>, cx: &App) {
+    if !updates::are_here() {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(UPDATES_AFTER).await;
+        let Some(restarts) = cx.update(|_| updates::start()) else {
+            return;
+        };
+        while restarts.recv().await.is_ok() {
+            // Without a window, nothing waits.
+            while let Ok(false) = browser.update(cx, |browser, cx| browser.can_restart(cx)) {
+                cx.background_executor().timer(RESTART_LOOK).await;
+            }
+            updates::restart();
+        }
+    })
+    .detach();
+}
+
 /// The system shortcuts for text.
 #[cfg(target_os = "macos")]
 macro_rules! word_key {
@@ -367,6 +390,11 @@ const REMOVE: &str = if cfg!(target_os = "macos") {
 const TEXT_KEYS: [&str; 4] = ["cmd-up", "cmd-down", "cmd-shift-up", "cmd-shift-down"];
 #[cfg(not(target_os = "macos"))]
 const TEXT_KEYS: [&str; 4] = ["ctrl-home", "ctrl-end", "ctrl-shift-home", "ctrl-shift-end"];
+
+/// The start of the app has more important work.
+const UPDATES_AFTER: Duration = Duration::from_secs(2);
+/// The time between two looks at the queue, before a new version starts.
+const RESTART_LOOK: Duration = Duration::from_millis(300);
 
 /// The app waits this long at its end, if Are.na does not have all changes.
 const QUIT_TIME: Duration = Duration::from_secs(4);
@@ -547,6 +575,11 @@ fn open_window(
         window
             .observe_window_appearance(|window, _| window.refresh())
             .detach();
+        // A test has a server for its own new versions.
+        let is_test = cfg!(debug_assertions) && std::env::var_os("ASHLAR_UPDATES").is_some();
+        if !options.ghost || is_test {
+            start_updates(browser.downgrade(), cx);
+        }
         let of_window = browser.downgrade();
         window.on_window_should_close(cx, move |_, cx| {
             let can_quit = of_window.update(cx, |browser, cx| browser.can_quit(cx));

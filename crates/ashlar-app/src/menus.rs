@@ -12,12 +12,15 @@ use crate::browser::{
     ToggleComments, ToggleInfo, TogglePlay, ToggleSidebar, ToggleSound, ToggleSync, ZoomIn,
     ZoomOut, ZoomReset, order_blocks, order_channels,
 };
-use crate::{field, system};
+use crate::{field, system, updates};
 
 actions!(
     window,
     [
         About,
+        CheckForUpdates,
+        /// The daily look for a new version.
+        ToggleUpdates,
         HideApp,
         HideOthers,
         ShowAll,
@@ -32,10 +35,15 @@ actions!(
 /// What works without a window too.
 pub fn listen(cx: &mut App) {
     cx.on_action(|_: &About, _| system::show_about());
+    cx.on_action(|_: &CheckForUpdates, _| updates::look());
+    cx.on_action(|_: &ToggleUpdates, cx| {
+        updates::toggle();
+        cx.refresh_windows();
+    });
     cx.on_action(|_: &HideApp, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
-    cx.set_menus(menus());
+    cx.set_menus(menus(updates::are_here()));
 }
 
 /// The keys that all apps on a Mac have. Windows has its own ones for its
@@ -56,15 +64,16 @@ pub fn keys() -> Vec<KeyBinding> {
 /// macOS adds its own lines to the menus with the names "Edit" and "Window".
 /// The lines for a text have the system action too, for the panel that asks
 /// where to save a file.
-fn menus() -> Vec<Menu> {
+fn menus(has_updates: bool) -> Vec<Menu> {
     let blocks = BlockOrder::ALL;
     let blocks = blocks.map(|order| MenuItem::action(order_blocks(order), OrderBlocks(order)));
     let channels = ChannelOrder::ALL;
     let channels =
         channels.map(|order| MenuItem::action(order_channels(order), OrderChannels(order)));
+    let about = [MenuItem::action("About Ashlar", About)].into_iter();
+    let updates = has_updates.then(|| MenuItem::action("Check for Updates…", CheckForUpdates));
     vec![
-        Menu::new("Ashlar").items([
-            MenuItem::action("About Ashlar", About),
+        Menu::new("Ashlar").items(about.chain(updates).chain([
             MenuItem::separator(),
             MenuItem::action("Settings…", OpenSettings),
             MenuItem::action("Turn the Offline Copy On or Off", ToggleSync),
@@ -78,7 +87,7 @@ fn menus() -> Vec<Menu> {
             MenuItem::action("Show All", ShowAll),
             MenuItem::separator(),
             MenuItem::action("Quit Ashlar", Quit),
-        ]),
+        ])),
         Menu::new("File").items([
             MenuItem::action("New Channel…", NewChannel),
             MenuItem::action("New Text…", NewText),
@@ -175,7 +184,7 @@ mod tests {
 
     #[test]
     fn each_line_is_in_one_menu() {
-        let menus = menus();
+        let menus = menus(true);
         let all: Vec<String> = menus.iter().flat_map(names).collect();
         let last = |name: &String| name.split_once('/').unwrap().1.to_owned();
         let unique: std::collections::HashSet<String> = all.iter().map(last).collect();
@@ -184,7 +193,12 @@ mod tests {
         for name in ["Edit", "Window", "Help"] {
             assert!(menus.iter().any(|menu| menu.name == name), "{name}");
         }
-        for name in ["Edit/Copy", "File/Close Window", "Ashlar/About Ashlar"] {
+        for name in [
+            "Edit/Copy",
+            "File/Close Window",
+            "Ashlar/About Ashlar",
+            "Ashlar/Check for Updates…",
+        ] {
             assert!(all.iter().any(|it| it == name), "{name}");
         }
     }

@@ -10,6 +10,14 @@ On a Mac, Ashlar has the usual menus and keys: ⌘W closes the window and quits,
 
 `Ashlar > About Ashlar`, and the end of the settings, show the version with the number of the build and its day. A plus there means that the build has changes without a commit.
 
+## New versions
+
+At its second start, Ashlar asks if it can look for new versions. If you say yes, it asks GitHub one time in a day for a small file. When there is a new version, a window shows what is new, and you can install it, skip it or wait. A restart waits until Are.na has your changes.
+
+`Settings > Version` turns this on or off. `Ashlar > Check for Updates…` looks now, also when it is off.
+
+Each new version must have our signature. Ashlar does not install a file with another signature, and no older version. [Sparkle](https://sparkle-project.org) does this work. The app must be in the Applications folder, or in another folder where you can change it.
+
 ## Sign in
 
 Click `Sign in`, create a [personal access token](https://www.are.na/settings/personal-access-tokens) with the permission `write`, copy it, and press ⌘V. The permission `read` is sufficient if you do not want to change your channels. Ashlar keeps the token in the macOS Keychain or in the Windows Credential Manager. Without a sign-in, you can open public channels.

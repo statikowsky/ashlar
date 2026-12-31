@@ -36,8 +36,10 @@ The measurement uses an invisible window that does not take the focus.
 ## A new release
 
 1. Set `version` in `Cargo.toml`, run `./check.sh`, and commit.
-2. `./bundle.sh zip` makes `target/Ashlar.zip` and shows its SHA-256.
-3. `gh release create v<version> target/Ashlar.zip` puts it on GitHub. Keep the name of the file: the homepage uses it. Write the SHA-256 and what is new in the text.
+2. Write what is new in a file, and run `./release.sh <file>`. It makes `Ashlar.zip` and `appcast.xml` in `target/release-files`, both with our signature, and shows the SHA-256.
+3. Publish both files with the command that the script shows. Keep their names: the homepage uses the first one, and each Ashlar reads the second one from the newest release.
+
+The updates come from [Sparkle](https://sparkle-project.org). `bundle.sh` downloads it into `.tools/` and puts it into the app, so a build of `cargo` alone has no updates. The secret key is only in the Keychain of the owner, with the account `ashlar`. Without this key, nobody can make a version that Ashlar installs.
 
 ## Licenses
 

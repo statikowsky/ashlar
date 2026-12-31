@@ -22,7 +22,7 @@ The [guide](GUIDE.md) has all functions and all keys.
 
 ## What you need
 
-- A Mac with an Apple chip (M1 or later). We test on macOS 15.
+- A Mac with an Apple chip (M1 or later) and macOS 12 or later. We test on macOS 15.
 - An Are.na account for your own channels. You can open public channels without one. Explore and the search in all of Are.na need Are.na Premium, because Are.na permits them only with that plan.
 
 The code also runs on Windows, but there we do not test each change.
@@ -32,6 +32,8 @@ The code also runs on Windows, but there we do not test each change.
 [Download Ashlar.zip](https://github.com/statikowsky/ashlar/releases/latest/download/Ashlar.zip) (14 MB), open it, and move Ashlar to your Applications folder.
 
 Ashlar has no certificate from Apple, so macOS blocks its first start. [This page shows the five steps to open it](https://statikowsky.github.io/ashlar/download.html).
+
+At its second start, Ashlar asks if it can look for new versions. You select what it installs, and you do not need the five steps again.
 
 You can also make the app yourself, in some minutes:
 
@@ -59,6 +61,7 @@ Ashlar keeps the token in the Keychain of your Mac. `Ashlar > Sign Out` deletes 
 | Are.na, and where it keeps its files | Always: Ashlar shows your channels from there |
 | YouTube and Vimeo | Only after you click a video of theirs |
 | GitHub | One time, only if you turn on `Find images by description`: Ashlar gets the AI model (197 MB) |
+| GitHub | One time in a day, only if you permit it: Ashlar looks for a new version, and does not say who you are or which version you have |
 
 There is nothing else. We get no data, and your words in the local search never leave your computer. `Show the Requests to Are.na` in the command palette (⇧⌘P) shows the last requests.
 

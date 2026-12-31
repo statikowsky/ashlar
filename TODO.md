@@ -2,15 +2,12 @@
 
 Ideas for Ashlar, the most useful ones first. Ask the owner before you start one: only the first two are decided. Remove an item when it is done.
 
-## 1. Automatic updates
+## 1. The first version with updates
 
-The owner wants this. Ashlar looks for a new version, gets it, and starts it at the next start.
+Ashlar can get new versions now, but `v0.1.0` cannot: its users must download the next version by hand. So publish it soon (`DEVELOPING.md`, "A new release"). Ask the owner first.
 
-- **Where:** the releases on GitHub. The first one is there: `v0.1.0`, with the file `Ashlar.zip`.
-- **Safe:** there is no signature from Apple, so the app must check each update itself, with our own key. The public key is in the app, and the secret key is never in the repository. An update without a correct signature, or with an older version, never starts.
-- **Respect:** the check sends nothing about the user, not more than one time in a day. The settings say when it was and can turn it off. The app never stops its work for an update, and says what is new.
-- **To decide:** a small own part or Sparkle, the usual library for Mac apps; and if updates install themselves or ask first.
-- `README.md` says what goes to the network: add the new address there.
+- **A copy of the secret key.** It is only in the Keychain of the owner. Without it, nobody can send an update.
+- **A test on the newest macOS.** The updates had their tests on macOS 15 only.
 
 ## 2. After the first release
 

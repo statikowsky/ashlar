@@ -68,6 +68,8 @@ pub(super) struct Batch {
     looks: u64,
     /// The user knows that these changes are lost at the end of the app.
     warned: bool,
+    /// The user knows that a new version waits for these changes.
+    restarts: bool,
 }
 
 impl Batch {
@@ -425,6 +427,7 @@ impl Browser {
         self.batch.waits = None;
         if self.batch.left() == 0 {
             self.batch.warned = false;
+            self.batch.restarts = false;
             let count = std::mem::take(&mut self.batch.were_there);
             if count > 0 {
                 let verb = if count == 1 { "was" } else { "were" };
@@ -478,6 +481,17 @@ impl Browser {
             cx,
         );
         false
+    }
+
+    /// A new version waits for the changes in the queue.
+    pub fn can_restart(&mut self, cx: &mut Context<Self>) -> bool {
+        let left = self.batch.left();
+        if left > 0 && !self.batch.restarts {
+            self.batch.restarts = true;
+            let text = "The new version starts when Are.na has all changes.";
+            self.tell_with(text, None, Some(WARNING), cx);
+        }
+        left == 0
     }
 
     /// Takes back what did not go to the server.
@@ -919,6 +933,24 @@ mod tests {
         link(&browser, Linking::Done, cx);
         assert_eq!(way(&browser, cx), (vec![], 0));
         assert!(cx.debug_bounds("batch").is_none());
+    }
+
+    #[gpui::test]
+    fn a_new_version_waits_for_the_queue(cx: &mut TestAppContext) {
+        let (browser, cx) = grid(cx);
+        assert!(browser.update(cx, |b, cx| b.can_restart(cx)));
+        click_with_shift("block-0", cx);
+        click_with_shift("block-3", cx);
+        connect(&browser, Choice::Channel(channel(5)), cx);
+        // Also the second time: this is not the question before the end.
+        assert!(!browser.update(cx, |b, cx| b.can_restart(cx)));
+        assert!(!browser.update(cx, |b, cx| b.can_restart(cx)));
+        assert!(note(&browser, cx).starts_with("The new version starts when"));
+        for _ in 0..4 {
+            link(&browser, Linking::Done, cx);
+        }
+        assert_eq!(way(&browser, cx), (vec![], 0));
+        assert!(browser.update(cx, |b, cx| b.can_restart(cx)));
     }
 
     #[cfg(target_os = "macos")]

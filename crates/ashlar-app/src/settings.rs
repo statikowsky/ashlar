@@ -16,7 +16,9 @@ use crate::browser::{
     ToggleAlike, ToggleOriginals, TogglePlay, ToggleScenes, ToggleSilent, ToggleSync, ToggleWords,
     button,
 };
+use crate::menus::{CheckForUpdates, ToggleUpdates};
 use crate::theme::Theme;
+use crate::updates::Updates;
 use crate::version;
 
 /// What the page shows.
@@ -48,6 +50,8 @@ pub struct Settings<'a> {
     /// The size of the local data, in bytes.
     pub storage: Option<u64>,
     pub folder: &'a Path,
+    /// The look for new versions, if this app can do it.
+    pub updates: Option<Updates>,
 }
 
 pub fn plural(count: usize, name: &str) -> String {
@@ -229,11 +233,7 @@ impl Settings<'_> {
                     .child(note(folder, theme))
                     .child(note("A sign-out deletes all local data.", theme)),
             )
-            .child(
-                section("Version", theme)
-                    .child(format!("Ashlar {}", version::NUMBER))
-                    .child(note(version::details(), theme)),
-            );
+            .child(versions(self.updates, self.now, theme));
         div()
             .id("settings")
             .flex_1()
@@ -406,6 +406,43 @@ fn connections(silent: bool, theme: &Theme) -> gpui::Div {
              This is the normal way of Are.na.",
             theme,
         ))
+}
+
+/// This version, and the look for a new one.
+fn versions(updates: Option<Updates>, now: u64, theme: &Theme) -> gpui::Div {
+    let name = format!("Ashlar {}", version::NUMBER);
+    let details = note(version::details(), theme);
+    let section = section("Version", theme);
+    let Some(updates) = updates else {
+        return section.child(name).child(details);
+    };
+    let check = button("check-updates", "Check now", theme)
+        .debug_selector(|| "check-updates".into())
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(CheckForUpdates), cx));
+    section
+        .child(line(name, check))
+        .child(details)
+        .child(switch(
+            "updates",
+            updates.looks,
+            "Look for new versions",
+            || Box::new(ToggleUpdates),
+            theme,
+        ))
+        .child(note(
+            format!(
+                "Ashlar asks GitHub one time in a day, and sends nothing about you. {}",
+                last_look(updates.last, now)
+            ),
+            theme,
+        ))
+}
+
+fn last_look(last: Option<u64>, now: u64) -> String {
+    match last {
+        Some(last) => format!("The last time was {} ago.", short(now.saturating_sub(last))),
+        None => "It did not look yet.".into(),
+    }
 }
 
 /// How much the original images and files are.
@@ -702,6 +739,14 @@ mod tests {
             slug: "a".into(),
         };
         assert_eq!(status(&copies), "50 of 200 blocks");
+    }
+
+    #[test]
+    fn the_settings_say_when_ashlar_looked_for_a_new_version() {
+        assert_eq!(last_look(None, 9000), "It did not look yet.");
+        assert_eq!(last_look(Some(1800), 9000), "The last time was 2 h ago.");
+        // The clock of the computer can go back.
+        assert_eq!(last_look(Some(9100), 9000), "The last time was 0 s ago.");
     }
 
     #[test]

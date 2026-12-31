@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Writes the license of Ashlar and those of its libraries: ./licenses.py > file
+"""Writes the license of Ashlar and those of its libraries:
+./licenses.py [folder of Sparkle] > file
 
 It takes the libraries that are in the app on this system, and stops when one
 of them has a license that needs a decision of the owner.
@@ -67,6 +68,12 @@ def main():
             found = [own.replace("2026 Ashlar contributors", people or f"the {name} authors")]
         for text in found:
             texts.setdefault(text, []).append(title)
+    # Sparkle is not from crates.io. Its file has the licenses of its parts too:
+    # MIT, BSD-2-Clause and Zlib.
+    for folder in sys.argv[1:]:
+        name = os.path.basename(folder).replace("-", " ")
+        text = open(os.path.join(folder, "LICENSE"), encoding="utf-8").read().strip()
+        texts.setdefault(text, []).append(f"{name} (MIT)\n  https://sparkle-project.org")
     if problems:
         sys.exit("Look at these licenses first:\n" + "\n".join(problems))
     line = "\n\n" + "=" * 78 + "\n\n"

@@ -8,7 +8,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - `crates/ashlar-vision`: finds similar images and the words in images, with the Vision framework of macOS, and runs an AI model with Core ML. On Windows it does nothing.
 - `model/make.py`: makes the files of the AI model from the model of Google. The app does not need it.
 - `site`: the homepage. `site/README.md` explains its files.
-- `crates/ashlar-app`: the GPUI interface. `browser.rs` is the main view, `browser/search.rs` is the search in it, `browser/connect.rs` connects blocks to channels, `picker.rs` is the panel for that, `browser/add.rs` adds new blocks, `adder.rs` is the panel for that, `browser/order.rs` moves blocks in their channel, `browser/revise.rs` makes, changes and deletes channels, and changes blocks, `form.rs` is the panel with the fields for that, `browser/care.rs` shows the check of the local data in the settings, `browser/news.rs` shows the feed and the notifications, `browser/talk.rs` is the part with the comments, `browser/explore.rs` is "Explore" and the search in all of Are.na, `browser/select.rs` changes many blocks in one step, `browser/export.rs` saves a file, copies a link and drags a file out of the window, `browser/activity.rs` is the panel with the last requests, `browser/menu.rs` has the menus, the copy of an image and the notes, `menus.rs` has the menus of the system and the keys for the window, `version.rs` says which build this is, `tools.rs` has the buttons with an icon and the notes with their keys, `place.rs` puts the window at its last place, `viewer.rs` is one block in the full window, `viewer/also.rs` is the list of its other channels, and `player.rs` is its player.
+- `crates/ashlar-app`: the GPUI interface. `browser.rs` is the main view, `browser/search.rs` is the search in it, `browser/connect.rs` connects blocks to channels, `picker.rs` is the panel for that, `browser/add.rs` adds new blocks, `adder.rs` is the panel for that, `browser/order.rs` moves blocks in their channel, `browser/revise.rs` makes, changes and deletes channels, and changes blocks, `form.rs` is the panel with the fields for that, `browser/care.rs` shows the check of the local data in the settings, `browser/news.rs` shows the feed and the notifications, `browser/talk.rs` is the part with the comments, `browser/explore.rs` is "Explore" and the search in all of Are.na, `browser/select.rs` changes many blocks in one step, `browser/export.rs` saves a file, copies a link and drags a file out of the window, `browser/activity.rs` is the panel with the last requests, `browser/menu.rs` has the menus, the copy of an image and the notes, `menus.rs` has the menus of the system and the keys for the window, `version.rs` says which build this is, `updates.rs` gets new versions with Sparkle, `tools.rs` has the buttons with an icon and the notes with their keys, `place.rs` puts the window at its last place, `viewer.rs` is one block in the full window, `viewer/also.rs` is the list of its other channels, and `player.rs` is its player.
 
 ## How data moves
 1. Each frame, `Browser` tells the `Engine` which pages and images it wants, the most important ones first. The new list replaces the old one, so work that scrolled away stops.
@@ -174,6 +174,14 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - `tools::key_for` reads the name of a key from `shortcuts` in `main.rs`. Do not write a key into a text by hand.
 - The icons are our own drawings in `tools.rs`. Do not copy the symbols of Apple: their license does not permit them on Windows.
 
+## Rules for the updates
+- Sparkle looks for a new version, asks the user, checks the signature and changes the app. `updates.rs` only starts it, and `bundle.sh` puts it into the app. Without its framework, as in a build of `cargo`, the UI shows nothing of this.
+- The secret key is in the Keychain of the owner (`generate_keys --account ashlar`). Never show it, never put it into a file or on GitHub, and never make a new one: the apps out there accept only this key. Tests make their own key.
+- Each release needs `appcast.xml` from `./release.sh`: Ashlar reads it from the newest release. Without it, no Ashlar finds a new version.
+- The look sends nothing about the user, and not the version or the language (`setUserAgentString`, `setHttpHeaders`). It comes only after the user permits it. Do not turn on the system profile of Sparkle.
+- Do not call Sparkle from an update of gpui when it can open a window or end the app: both need the state of gpui.
+- A new version of Sparkle needs a new SHA-256 in `bundle.sh`, the new folder in `release.sh`, and a test with a server on this computer: a good update, a changed file, a list without a signature, and an older version. In a debug build in a bundle, `ASHLAR_UPDATES=1` starts the updates also with `--ghost`.
+
 ## Rules for tests
 - Never test the offline copy with the real API: that downloads the channels of other people. Use a local server with made-up data.
 - `crates/ashlar-core/tests/engine.rs` has a small local server in place of Are.na. `browser.rs` has the mouse and keyboard tests; they need `--features shots --target-dir target/shots`.
@@ -205,7 +213,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - On the Mac, `cargo clippy -p ashlar-media --all-targets --target x86_64-pc-windows-msvc -- -D warnings` checks the Windows code of the player, but does not run it.
 - Say it in the report if Windows did not check a change.
 - `bundle.sh` gives the app its build number, which is the number of commits. `cargo` alone makes "a build for development".
-- Share only a download from `./bundle.sh zip`. It takes the paths of this computer out of the program, and stops when one is still there.
+- Share only a download from `./release.sh`, which uses `./bundle.sh zip`. It takes the paths of this computer out of the program, and stops when one is still there.
 
 ## Dependencies
 - `gpui` and `gpui_platform` have an exact version, because GPUI is not at 1.0.

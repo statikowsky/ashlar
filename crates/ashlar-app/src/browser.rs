@@ -43,7 +43,7 @@ use crate::adder::Adder;
 use crate::cell::{self, Sides};
 use crate::field::{self, Changed, Field};
 use crate::look::Rect;
-use crate::menus::{CloseWindow, Minimize, ToggleFullScreen, ZoomWindow};
+use crate::menus::{CheckForUpdates, CloseWindow, Minimize, ToggleFullScreen, ZoomWindow};
 use crate::palette::{self, Choice, Palette};
 use crate::place;
 use crate::scrollbar::Scrollbar;
@@ -57,6 +57,7 @@ use crate::system;
 use crate::theme::Theme;
 use crate::thumbs::Thumbs;
 use crate::tools::{self, Spot, TOOL, key_for, tip, tip_for, tool};
+use crate::updates;
 use crate::viewer::{Go, Scene, Viewer};
 use crate::zoom::{At, GAP, Layout, Space, Zoom};
 
@@ -1778,6 +1779,9 @@ impl Browser {
         if self.guest {
             commands.push(("Sign In", Box::new(SignIn)));
         }
+        if updates::are_here() {
+            commands.push(("Check for Updates…", Box::new(CheckForUpdates)));
+        }
         commands.push(("Quit Ashlar", Box::new(Quit)));
         commands
     }
@@ -2649,6 +2653,7 @@ impl Browser {
                 now: unix_time(),
                 storage: self.storage,
                 folder: self.engine.data(),
+                updates: updates::state(),
             };
             return page.show(theme);
         }
