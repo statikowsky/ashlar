@@ -28,6 +28,10 @@ The notes in [AGENTS.md](AGENTS.md) are for AI agents, but they also explain the
 
 The measurement uses an invisible window that does not take the focus.
 
+## The homepage
+
+`node site/serve.mjs` shows it on this computer. [site/README.md](site/README.md) explains it.
+
 ## Licenses
 
 `./licenses.py` writes the licenses of all libraries in the app, and `bundle.sh` puts them into it. It stops when a new library has a license that does not fit.

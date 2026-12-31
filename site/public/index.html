@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ashlar for Are.na: a fast, native home for your channels</title>
+<meta name="description" content="A native Mac app for Are.na. No new account, no tracking, and the search and the AI run on your Mac. Free and open source.">
+<!-- The browser loads only the files of this page: "No tracking" is also true here. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; media-src 'self'; font-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#121212">
+<meta property="og:title" content="Ashlar for Are.na">
+<meta property="og:description" content="A fast, native home for your channels.">
+<meta property="og:type" content="website">
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preload" href="fonts/host-grotesk.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="films.js"></script>
+<script type="module" src="window.js"></script>
+</head>
+<body>
+<main>
+
+<section class="screen first">
+  <div class="words">
+    <div>
+      <img class="icon" src="images/icon.webp" alt="" width="80" height="80">
+      <div class="title">
+        <h1>Ashlar for Are.na.</h1>
+        <p>A fast, native home for your channels.</p>
+      </div>
+      <a class="download" href="https://github.com/statikowsky/ashlar/releases/latest">Download for Mac</a>
+      <p class="small">Tiny: 14 MB. Apple silicon only.</p>
+    </div>
+    <div class="promises">
+      <p>No new account.<br>No tracking.<br>Search and AI run on your Mac.<br>Free, and <a href="https://github.com/statikowsky/ashlar">open source</a>.</p>
+      <p class="small">Works with your Are.na account. Explore and the search in all of Are.na need Are.na Premium.</p>
+    </div>
+  </div>
+  <div class="picture">
+    <img class="cover" src="images/ferns-wall.webp" alt="">
+    <div class="stage">
+      <!-- `window.js` puts the app that works in front of this picture. -->
+      <div class="window">
+        <img class="still" src="images/window.webp" alt="The Ashlar window: the channels are at the left, and the blocks of one channel fill the grid">
+        <svg class="lights" viewBox="0 0 60 14" aria-hidden="true"><circle cx="7" cy="7" r="6" fill="#ff5f57"/><circle cx="27" cy="7" r="6" fill="#febc2e"/><circle cx="47" cy="7" r="6" fill="#28c840"/></svg>
+      </div>
+    </div>
+    <p class="hint">This window works. Try it.</p>
+  </div>
+</section>
+
+<section class="screen">
+  <div class="words">
+    <div>
+      <h2>Your data stays local.</h2>
+      <p>If you want, Ashlar keeps a full copy of your channels: every block, with its original file, in normal folders.</p>
+      <p>It works offline, and you can open the files without Ashlar.</p>
+    </div>
+    <p class="small">The copy is off until you turn it on. When you sign out, Ashlar deletes it, and also your token from the Keychain.</p>
+  </div>
+  <div class="picture film low">
+    <img class="cover" src="films/local.webp" loading="lazy" alt="Ashlar copies the channel Cut to fit. In front of it, a folder shows the original files: The Great Wave.jpg and Chair no. 3.jpg">
+    <video class="cover" muted loop playsinline preload="none" tabindex="-1" aria-hidden="true">
+      <source src="films/local-small.mp4" type="video/mp4" media="(max-width: 700px)">
+      <source src="films/local-av1.mp4" type='video/mp4; codecs="av01.0.08M.08"'>
+      <source src="films/local.mp4" type="video/mp4">
+    </video>
+  </div>
+</section>
+
+<section class="screen turned">
+  <div class="words">
+    <div>
+      <h2>More like this.</h2>
+      <p>Pick an image, press <span class="keys" role="img" aria-label="Command L"><kbd>⌘</kbd><kbd>L</kbd></span>, and Ashlar finds the ones that look like it.</p>
+      <p>There is nothing to download: macOS can do this already. And it is private, because no image leaves your Mac.</p>
+    </div>
+    <p class="small">You are always in control. It is off until you turn it on, and you can turn it off again.</p>
+  </div>
+  <div class="picture film">
+    <img class="cover" src="films/like.webp" loading="lazy" alt="Ashlar shows images that are similar to a blue fern print: other blue prints of ferns and algae">
+    <video class="cover" muted loop playsinline preload="none" tabindex="-1" aria-hidden="true">
+      <source src="films/like-small.mp4" type="video/mp4" media="(max-width: 700px)">
+      <source src="films/like-av1.mp4" type='video/mp4; codecs="av01.0.08M.08"'>
+      <source src="films/like.mp4" type="video/mp4">
+    </video>
+  </div>
+</section>
+
+<section class="screen">
+  <div class="words">
+    <div>
+      <h2>Fast, local search.</h2>
+      <p>Find words, colors, types and dates in all your channels, while you type.</p>
+      <p>Do you want more? Ashlar can read the words in pictures, and a local AI model finds what you describe, such as “the moon over the sea”. No image leaves your Mac.</p>
+    </div>
+    <p class="small">You are always in control. Both are off until you turn them on. The AI model is one download of about 200 MB.</p>
+  </div>
+  <div class="picture film">
+    <img class="cover" src="films/search.webp" loading="lazy" alt="A search for “the moon over the sea” finds two old Japanese prints of the full moon">
+    <video class="cover" muted loop playsinline preload="none" tabindex="-1" aria-hidden="true">
+      <source src="films/search-small.mp4" type="video/mp4" media="(max-width: 700px)">
+      <source src="films/search-av1.mp4" type='video/mp4; codecs="av01.0.08M.08"'>
+      <source src="films/search.mp4" type="video/mp4">
+    </video>
+  </div>
+</section>
+
+</main>
+<footer>
+  <div class="name"><img src="images/icon.webp" alt="" width="72" height="72" loading="lazy"><p>Ashlar for Are.na</p></div>
+  <div class="again"><p class="small">Tiny: 14 MB. Apple silicon only.</p><a class="download" href="https://github.com/statikowsky/ashlar/releases/latest">Download for Mac</a></div>
+  <div class="about"><p><a href="https://github.com/statikowsky/ashlar">Read the code</a></p><p>Made by Tame Radical, independent of Are.na.</p></div>
+</footer>
+</body>
+</html>

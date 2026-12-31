@@ -1,8 +1,27 @@
 # To do
 
-Ideas for Ashlar, the most useful ones first. Nothing here is decided: ask the owner before you start one. Remove an item when it is done.
+Ideas for Ashlar, the most useful ones first. Ask the owner before you start one: only the first two are decided. Remove an item when it is done.
 
-## 1. More of Are.na
+## 1. Automatic updates
+
+The owner wants this. Ashlar looks for a new version, gets it, and starts it at the next start.
+
+- **Where:** the releases on GitHub. This needs the public repository and the first download (see 2).
+- **Safe:** there is no signature from Apple, so the app must check each update itself, with our own key. The public key is in the app, and the secret key is never in the repository. An update without a correct signature, or with an older version, never starts.
+- **Respect:** the check sends nothing about the user, not more than one time in a day. The settings say when it was and can turn it off. The app never stops its work for an update, and says what is new.
+- **To decide:** a small own part or Sparkle, the usual library for Mac apps; and if updates install themselves or ask first.
+- `README.md` says what goes to the network: add the new address there.
+
+## 2. The first public version
+
+The homepage is ready in `site`. Each of these steps needs the word of the owner, because it makes something public:
+
+1. The first download: a release with the app, and a test of its first start on a Mac without the signature from Apple. The homepage must say how that works.
+2. The public repository: first look for private data in the full history.
+3. The homepage on GitHub Pages, from `site/public`. Then add its address and a picture for shared links (`og:image`).
+4. The owner's Homebrew tap, as a second way to install it. It is not tested.
+
+## 3. More of Are.na
 
 Ashlar has the channels of other people, the feed, the notifications, the comments and the search. This is what is not there (version 3.0.0, read on 2026-12-30 from `https://api.are.na/v3/openapi`):
 
@@ -15,16 +34,15 @@ Ashlar has the channels of other people, the feed, the notifications, the commen
 
 Load these pages only while the user looks at them. The API forbids bulk downloads, so the offline copy stays only for the user's own channels.
 
-## 2. More of macOS
+## 4. More of macOS
 
 - **A Share menu** for a block: AirDrop, Messages, Mail.
 - **Save to Ashlar from other apps**, through their Share menu. It probably needs the signature from Apple first.
 - **VoiceOver**, for people who cannot see the screen.
 
-## 3. Only to share the app
+## 5. Only to share the app
 
 - A signature and a notarization from Apple. Without them, another Mac shows a warning.
-- A check for updates, and then automatic updates. The repository is private, so the app needs a public place that knows the newest version. The settings and `About Ashlar` show only the version that runs.
 - Tests on Windows: nobody tested the newest changes there.
 
 ## Later, if it is necessary

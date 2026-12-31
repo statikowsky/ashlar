@@ -7,6 +7,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - `crates/ashlar-media`: the player for videos and sound files. It uses AVFoundation on macOS and Media Foundation on Windows, and has no UI code. On macOS, `web.rs` plays WebM files and the pages of YouTube and Vimeo in the web view of the system.
 - `crates/ashlar-vision`: finds similar images and the words in images, with the Vision framework of macOS, and runs an AI model with Core ML. On Windows it does nothing.
 - `model/make.py`: makes the files of the AI model from the model of Google. The app does not need it.
+- `site`: the homepage. `site/README.md` explains its files.
 - `crates/ashlar-app`: the GPUI interface. `browser.rs` is the main view, `browser/search.rs` is the search in it, `browser/connect.rs` connects blocks to channels, `picker.rs` is the panel for that, `browser/add.rs` adds new blocks, `adder.rs` is the panel for that, `browser/order.rs` moves blocks in their channel, `browser/revise.rs` makes, changes and deletes channels, and changes blocks, `form.rs` is the panel with the fields for that, `browser/care.rs` shows the check of the local data in the settings, `browser/news.rs` shows the feed and the notifications, `browser/talk.rs` is the part with the comments, `browser/explore.rs` is "Explore" and the search in all of Are.na, `browser/select.rs` changes many blocks in one step, `browser/export.rs` saves a file, copies a link and drags a file out of the window, `browser/activity.rs` is the panel with the last requests, `browser/menu.rs` has the menus, the copy of an image and the notes, `menus.rs` has the menus of the system and the keys for the window, `version.rs` says which build this is, `tools.rs` has the buttons with an icon and the notes with their keys, `place.rs` puts the window at its last place, `viewer.rs` is one block in the full window, `viewer/also.rs` is the list of its other channels, and `player.rs` is its player.
 
 ## How data moves
@@ -188,6 +189,13 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - The public name is "Ashlar for Are.na": use it in full in titles and on the homepage, because other software has the name Ashlar too. In the app and in running text, "Ashlar" is sufficient.
 - `README.md` is for people who want to use Ashlar: keep it short. `GUIDE.md` has all functions and keys: a change to one belongs there. `DEVELOPING.md` is for people who change the code.
 - `README.md` says what goes to the network. A new address in the app must be in that table.
+
+## Rules for the homepage
+- The page says "No tracking", so it loads only its own files: no library, no font and no counter from another server. The rule in the head of `index.html` and `site/check.mjs` prove it.
+- Each sentence on it must be true in the app. After a change to the app, look at the page: the size of the download, the options that are off at first, and what goes to the network.
+- After a change in `site`, run `node site/check.mjs --shots <folder>` and look at the pictures.
+- Nothing moves for a person who asks for less movement, and each film has a key to stop it.
+- The app on the page and in the films has made-up channels. Do not use the owner's channels, and write the source of a new picture in `site/README.md`.
 
 ## Rules for commits
 - Commit and push all finished work to `origin` when `./check.sh` passes. Do not ask before each push.
