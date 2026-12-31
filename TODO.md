@@ -6,23 +6,18 @@ Ideas for Ashlar, the most useful ones first. Ask the owner before you start one
 
 The owner wants this. Ashlar looks for a new version, gets it, and starts it at the next start.
 
-- **Where:** the releases on GitHub. This needs the public repository and the first download (see 2).
+- **Where:** the releases on GitHub. The first one is there: `v0.1.0`, with the file `Ashlar.zip`.
 - **Safe:** there is no signature from Apple, so the app must check each update itself, with our own key. The public key is in the app, and the secret key is never in the repository. An update without a correct signature, or with an older version, never starts.
 - **Respect:** the check sends nothing about the user, not more than one time in a day. The settings say when it was and can turn it off. The app never stops its work for an update, and says what is new.
 - **To decide:** a small own part or Sparkle, the usual library for Mac apps; and if updates install themselves or ask first.
 - `README.md` says what goes to the network: add the new address there.
 
-## 2. The first public version
+## 2. After the first release
 
-The app, the download (`./bundle.sh zip`) and the homepage (`site`) are ready. Each step makes something public, so each one needs the word of the owner. **The next step is 1.**
+Version 0.1.0 is public since 2026-12-31, with the homepage.
 
-1. **The public repository.** The full history was checked on 2026-12-31: no tokens, no private paths and no real channels. Check the commits after that day first.
-2. **The first release, 0.1.0,** from a new `./bundle.sh zip`. The file must have the name `Ashlar.zip`: the homepage uses this address. Write its SHA-256 in the text of the release, and change `Get it` in `README.md` on the same day.
-3. **The homepage on GitHub Pages,** from `site/public`. Then add its address to the repository, and a picture for shared links (`og:image`).
-4. **One test of the full way** from the public homepage, on a Mac that never had Ashlar. The steps after the first dialog had no test with Ashlar itself.
-5. **The owner's Homebrew tap,** as a second way to install it. It is not tested.
-
-Then come the automatic updates (1).
+- **One test of the full way** from the public homepage, on a Mac that never had Ashlar. The steps after the first dialog had no test with Ashlar itself.
+- **The owner's Homebrew tap,** as a second way to install it. It is not tested.
 
 ## 3. More of Are.na
 
