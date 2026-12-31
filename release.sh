@@ -60,4 +60,4 @@ XML
 xmllint --noout "$files/appcast.xml"
 shasum -a 256 "$files/Ashlar.zip"
 echo "Publish both files in one release: without appcast.xml, no Ashlar finds a new version."
-echo "gh release create v$version $files/Ashlar.zip $files/appcast.xml --title \"Ashlar for Are.na $version\" --notes-file \"$1\""
+echo "gh release create v$version $files/Ashlar.zip $files/appcast.xml --target $(git rev-parse HEAD) --title \"Ashlar for Are.na $version\" --notes-file \"$1\""

@@ -4,7 +4,7 @@ A small, fast [Are.na](https://www.are.na) app for the Mac. Free, open source, a
 
 ![A channel in Ashlar: old prints and drawings in a grid, with the list of the channels at the left](assets/readme.jpg)
 
-- **Native and tiny.** No web page in a window. The download has about 14 MB, and the app starts in a moment.
+- **Native and tiny.** No web page in a window. The download has about 15 MB, and the app starts in a moment.
 - **Private.** No tracking, no ads, and no account with us. Your data stays on your computer.
 - **Works offline.** If you want, Ashlar keeps a copy of all your channels, with the original files.
 
@@ -29,7 +29,7 @@ The code also runs on Windows, but there we do not test each change.
 
 ## Get it
 
-[Download Ashlar.zip](https://github.com/statikowsky/ashlar/releases/latest/download/Ashlar.zip) (14 MB), open it, and move Ashlar to your Applications folder.
+[Download Ashlar.zip](https://github.com/statikowsky/ashlar/releases/latest/download/Ashlar.zip) (15 MB), open it, and move Ashlar to your Applications folder.
 
 Ashlar has no certificate from Apple, so macOS blocks its first start. [This page shows the five steps to open it](https://statikowsky.github.io/ashlar/download.html).
 
