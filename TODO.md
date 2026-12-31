@@ -18,7 +18,7 @@ The homepage is ready in `site`. Each of these steps needs the word of the owner
 
 1. The first start: `./bundle.sh zip` makes the download, and it works. macOS blocks its first start, because it has no signature from Apple. The page `site/public/download.html` explains the way through the system settings (`Open Anyway`). Do these steps one time with a real window, on macOS 15 and on the newest one, and correct the page if macOS says something else.
 2. The public repository. The full history was checked on 2026-12-31: no tokens, no private paths and no real channels. Check the commits after that day.
-3. The first release. The file must have the name `Ashlar.zip`, and the text of the release must have its SHA-256: the page with the download says so. Then the links on the homepage work. Change `Get it` in `README.md` on the same day.
+3. The first release. The file must have the name `Ashlar.zip`. Then the links on the homepage work. Change `Get it` in `README.md` on the same day.
 4. The homepage on GitHub Pages, from `site/public`. Then add its address and a picture for shared links (`og:image`).
 5. The owner's Homebrew tap, as a second way to install it. It is not tested.
 

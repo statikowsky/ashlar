@@ -202,7 +202,7 @@ async function sizes(width, height, file = '') {
 async function links() {
   const page = await visit(1440, 900);
   await page.click('.download');
-  check('the button opens the page with the download', await page.until('location.pathname.endsWith("/download.html") && document.querySelectorAll(".steps li").length === 4'));
+  check('the button opens the page with the download', await page.until('location.pathname.endsWith("/download.html") && document.querySelectorAll("ol li").length === 2'));
   check('it has the address of the zip file', await page.run('document.querySelector(".download").href.endsWith("/releases/latest/download/Ashlar.zip")'));
   await page.click('.home');
   check('and a way back', await page.until('location.pathname.endsWith("/ashlar/") && document.querySelector(".promises")'));
