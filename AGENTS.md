@@ -205,6 +205,7 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 - On the Mac, `cargo clippy -p ashlar-media --all-targets --target x86_64-pc-windows-msvc -- -D warnings` checks the Windows code of the player, but does not run it.
 - Say it in the report if Windows did not check a change.
 - `bundle.sh` gives the app its build number, which is the number of commits. `cargo` alone makes "a build for development".
+- Share only a download from `./bundle.sh zip`. It takes the paths of this computer out of the program, and stops when one is still there.
 
 ## Dependencies
 - `gpui` and `gpui_platform` have an exact version, because GPUI is not at 1.0.

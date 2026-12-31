@@ -16,10 +16,11 @@ The owner wants this. Ashlar looks for a new version, gets it, and starts it at 
 
 The homepage is ready in `site`. Each of these steps needs the word of the owner, because it makes something public:
 
-1. The first download: a release with the app, and a test of its first start on a Mac without the signature from Apple. The homepage must say how that works.
-2. The public repository: first look for private data in the full history.
-3. The homepage on GitHub Pages, from `site/public`. Then add its address and a picture for shared links (`og:image`).
-4. The owner's Homebrew tap, as a second way to install it. It is not tested.
+1. The first start: `./bundle.sh zip` makes the download, and it works. macOS blocks its first start, because it has no signature from Apple. Try the way through the system settings (`Open Anyway`) with a real window, and then write it on the homepage and in `README.md`.
+2. The public repository. The full history was checked on 2026-12-31: no tokens, no private paths and no real channels. Check the commits after that day.
+3. The first release, with `Ashlar.zip`. Then the links on the homepage work.
+4. The homepage on GitHub Pages, from `site/public`. Then add its address and a picture for shared links (`og:image`).
+5. The owner's Homebrew tap, as a second way to install it. It is not tested.
 
 ## 3. More of Are.na
 

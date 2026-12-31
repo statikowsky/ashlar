@@ -7,6 +7,7 @@ cargo run --release -- arena-influences        # full speed
 ./dev.sh arena-influences                      # hot reload
 ./bundle.sh                                    # macOS: target/Ashlar.app
 ./bundle.sh install                            # macOS: /Applications/Ashlar.app
+./bundle.sh zip                                # macOS: target/Ashlar.zip, the download
 ```
 
 The argument is a channel link or a slug. Without one, Ashlar opens the last channel.
