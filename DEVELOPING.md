@@ -33,6 +33,12 @@ The measurement uses an invisible window that does not take the focus.
 
 `node site/serve.mjs` shows it on this computer. [site/README.md](site/README.md) explains it.
 
+## A new release
+
+1. Set `version` in `Cargo.toml`, run `./check.sh`, and commit.
+2. `./bundle.sh zip` makes `target/Ashlar.zip` and shows its SHA-256.
+3. `gh release create v<version> target/Ashlar.zip` puts it on GitHub. Keep the name of the file: the homepage uses it. Write the SHA-256 and what is new in the text.
+
 ## Licenses
 
 `./licenses.py` writes the licenses of all libraries in the app, and `bundle.sh` puts them into it. It stops when a new library has a license that does not fit.

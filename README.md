@@ -1,6 +1,6 @@
 # Ashlar for Are.na
 
-A small, fast [Are.na](https://www.are.na) app for the Mac. Free, open source, and yours.
+A small, fast [Are.na](https://www.are.na) app for the Mac. Free, open source, and yours. Look at it on the [homepage](https://statikowsky.github.io/ashlar/).
 
 ![A channel in Ashlar: old prints and drawings in a grid, with the list of the channels at the left](assets/readme.jpg)
 
@@ -29,7 +29,11 @@ The code also runs on Windows, but there we do not test each change.
 
 ## Get it
 
-There is no download yet. You can make the app yourself, in some minutes:
+[Download Ashlar.zip](https://github.com/statikowsky/ashlar/releases/latest/download/Ashlar.zip) (14 MB), open it, and move Ashlar to your Applications folder.
+
+Ashlar has no certificate from Apple, so macOS blocks its first start. [This page shows the five steps to open it](https://statikowsky.github.io/ashlar/download.html).
+
+You can also make the app yourself, in some minutes:
 
 1. Install [Rust](https://rustup.rs), and run `xcode-select --install`.
 2. Get the code, and run this in its folder:

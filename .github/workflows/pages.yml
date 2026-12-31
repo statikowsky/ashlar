@@ -1,0 +1,28 @@
+name: Homepage
+# Puts site/public on https://statikowsky.github.io/ashlar/. Only by hand:
+# gh workflow run pages.yml
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+
+jobs:
+  homepage:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site/public
+      - uses: actions/deploy-pages@v5
+        id: deployment

@@ -14,6 +14,10 @@ node site/film/draw.mjs # draw the films again
 - `films.js` plays the three films.
 - `film` draws the films from pictures of the app. The app showed made-up channels, at three times the normal size.
 
+The page is at <https://statikowsky.github.io/ashlar/>. A push does not change it there: `gh workflow run pages.yml` puts the newest `public` online.
+
+`images/share.jpg` is the picture that other sites show for a link to the page.
+
 The page loads only its own files: a rule in the head of `index.html` tells this to the browser.
 
 ## The pictures

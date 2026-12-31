@@ -193,13 +193,13 @@ A native Are.na client: Rust, GPUI, macOS and Windows. The owner's priorities ar
 ## Rules for the homepage
 - The page says "No tracking", so it loads only its own files: no library, no font and no counter from another server. The rule in the head of `index.html` and `site/check.mjs` prove it.
 - Each sentence on it must be true in the app. After a change to the app, look at the page: the size of the download, the options that are off at first, and what goes to the network.
-- After a change in `site`, run `node site/check.mjs --shots <folder>` and look at the pictures.
+- After a change in `site`, run `node site/check.mjs --shots <folder>` and look at the pictures. Ask the owner before you put it online (`gh workflow run pages.yml`).
 - Nothing moves for a person who asks for less movement, and each film has a key to stop it.
 - The app on the page and in the films has made-up channels. Do not use the owner's channels, and write the source of a new picture in `site/README.md`.
 
 ## Rules for commits
 - Commit and push all finished work to `origin` when `./check.sh` passes. Do not ask before each push.
-- Ask the owner before a force push, a new remote, or a change that makes the repository public.
+- The repository is public: everybody sees a push at once. Ask the owner before a force push, a new remote, a new release, or a change of a release. An old release stays as it is.
 - Before a commit, read `git status`: no temporary code, no tokens and no private data.
 - The Windows checks run on the owner's Windows PC, not on GitHub. The GitHub workflow starts only by hand: ask the owner before you start it.
 - On the Mac, `cargo clippy -p ashlar-media --all-targets --target x86_64-pc-windows-msvc -- -D warnings` checks the Windows code of the player, but does not run it.
